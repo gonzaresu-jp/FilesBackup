@@ -1,5 +1,7 @@
 # FilesBackup
 
+[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 **Windows PC でフォルダを定期的にバックアップ**するためのソフトウェアです。
 
 コピー元からコピー先へ、新しいファイル・更新されたファイルだけをコピーします（差分コピー）。
@@ -8,6 +10,21 @@ Windows のタスク スケジューラに登録して、毎日・毎週・起�
 > ⚠️ 個人用に作っているソフトウェアです。大切なデータの唯一のバックアップ手段にはせず、
 > 「事前チェック」と「プレビュー」で動作を確認してから使ってください。
 > 特に **ミラーモード** はコピー先のファイルを削除します。
+
+## ⬇️ ダウンロード
+
+[最新リリース](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) から
+`FilesBackup-Setup.exe` をダウンロードして実行してください。
+[.NET 8 デスクトップ ランタイム](https://dotnet.microsoft.com/download/dotnet/8.0) が必要です
+（入っていなければインストーラーが案内します）。
+インストーラーを使わない場合は `FilesBackup.zip` でも使えます。
+詳しくは下の「インストール方法」を見てください。
+
+- 対応環境：Windows（.NET 8 デスクトップ ランタイムが必要）
+- 料金：無料（[MIT ライセンス](LICENSE)）
+- 通信：自動アップデートの確認とダウンロード（GitHub の HTTPS のみ）だけです。
+  設定・ログ・履歴や、バックアップ対象のファイルが外部へ送信されることはありません
+- 変更履歴：[CHANGELOG.md](CHANGELOG.md)
 
 ## 🧩 機能
 
@@ -251,7 +268,7 @@ README の画面写真は、サンプルの設定を入れたフォルダを `FI
 
 ## 🚀 リリースの公開（自動アップデートの配信）
 
-`FilesBackup.csproj` の `Version` を上げてコミットし、同じ番号のタグを push すると、
+`FilesBackup.csproj` の `Version` を上げ、`CHANGELOG.md` に変更内容を書いてコミットし、同じ番号のタグを push すると、
 GitHub Actions（`.github/workflows/release.yml`）がテスト・ビルド・インストーラーの作成を行い、
 `FilesBackup-Setup.exe`・`FilesBackup.zip` と、それぞれの `.sha256` を GitHub Releases に公開します。
 インストーラーは Inno Setup（`installer/FilesBackup.iss`）で作ります。
@@ -266,8 +283,12 @@ git push origin v2.1.0
 ```
 
 タグは `v` + バージョン番号（例: `v2.1.0`）にしてください。それ以外のタグやプレリリースは、自動アップデートの対象になりません。
+タグと `FilesBackup.csproj` の `Version` が一致しない場合、Release ワークフローは失敗します。
 
-## 🗺️ 今後の改善点
+## 🗺️ 改善の記録
+
+以下は、初期版からの改善点として挙げ、すでに実装した項目の記録です。
+新しい要望は [Issue](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose) からお願いします。
 
 ### 0. 直近（安定性・安全性の底上げ）
 - [x] **存在しないコピー元はスキップ**し、処理継続
@@ -311,3 +332,16 @@ git push origin v2.1.0
 - [x] **キャンセル/一時停止/再開**
 - [x] **事前チェック**（`dst` が `src` 配下、書込み不可、ドライブなし等）
 - [x] **設定のインポート/エクスポート**（JSON スキーマを上に記載）
+
+## 💬 サポートと支援
+
+- バグ報告・要望：[GitHub Issues](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose)
+  （個人プロジェクトのため、返信まで数日かかることがあります）
+- セキュリティ上の問題：公開 Issue ではなく [SECURITY.md](SECURITY.md) の手順で知らせてください
+- 開発の支援：[Ko-fi](https://ko-fi.com/yuzuki17)（任意です。支援の有無で機能は変わりません）
+
+## 📄 ライセンス
+
+[MIT ライセンス](LICENSE) です。コードの利用・改変・再配布ができます。
+ただし「FilesBackup」の名前とアイコンはライセンスに含まれないため、
+フォークや改変版を配布する場合は別の名前とアイコンを使ってください。

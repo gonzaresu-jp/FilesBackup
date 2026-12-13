@@ -1,0 +1,64 @@
+name: バグ報告
+description: 動作がおかしい、エラーになる、などを報告する
+title: "[バグ] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        報告ありがとうございます。ログやスクリーンショットを貼る場合は、
+        個人のファイル名やフォルダ名が写っていないか確認してください。
+  - type: input
+    id: version
+    attributes:
+      label: FilesBackup のバージョン
+      placeholder: 例 2.4.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows のバージョン
+      placeholder: 例 Windows 11 24H2
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: インストール方法
+      options:
+        - インストーラー（自分だけ）
+        - インストーラー（すべてのユーザー）
+        - zip
+        - 自分でビルド
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: バックアップ設定の概要
+      description: コピー元・コピー先の種類（内蔵 / 外付け / NAS / OneDrive など）、ミラーモードや世代管理の有無。実際のパスは伏せて構いません
+      placeholder: 例 内蔵SSD → NAS（Z:）、ミラーモードあり、世代管理30日
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きたか
+      description: 期待した動作と、実際に起きた動作
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: logs
+    attributes:
+      label: エラーメッセージやログ（任意）
+      description: 履歴の詳細や %LocalAppData%\FilesBackup\Logs の該当部分。個人のファイル名は伏せてください
+      render: text

@@ -17,9 +17,10 @@ AppVersion={#AppVersion}
 AppVerName=FilesBackup {#AppVersion}
 AppPublisher=gonzaresu-jp
 AppPublisherURL=https://github.com/gonzaresu-jp/FilesBackup
-AppSupportURL=https://github.com/gonzaresu-jp/FilesBackup
+AppSupportURL=https://github.com/gonzaresu-jp/FilesBackup/issues
 AppUpdatesURL=https://github.com/gonzaresu-jp/FilesBackup/releases
 VersionInfoVersion={#AppVersion}
+LicenseFile=..\LICENSE
 
 ; 既定は全ユーザー（Program Files、管理者権限が必要）。
 ; 最初の画面で「自分だけ」を選ぶと %LocalAppData%\Programs に入り、管理者権限なしで入れられる（以後のアップデートも UAC なし）

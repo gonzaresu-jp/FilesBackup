@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: セキュリティ上の問題の報告
+    url: https://github.com/gonzaresu-jp/FilesBackup/security/advisories/new
+    about: 脆弱性は公開 Issue ではなく、こちらから非公開で知らせてください
+  - name: Ko-fi で支援する
+    url: https://ko-fi.com/yuzuki17
+    about: 開発の支援はこちらから（任意です）
