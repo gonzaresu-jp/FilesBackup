@@ -21,7 +21,7 @@ namespace FilesBackup.Models
         public List<string> FolderNames { get; set; } = new();
 
         public static bool IsExtension(string entry) =>
-            Regex.IsMatch(entry.Trim(), @"^\*?\.[^\\/*?:]+$");
+            Regex.IsMatch(entry.Trim(), @"^\*?\.[^\\/*?:.]+$");
 
         public static bool IsPattern(string entry) =>
             entry.IndexOfAny(new[] { '*', '?' }) >= 0;
@@ -45,6 +45,14 @@ namespace FilesBackup.Models
                 string e = raw.Trim();
                 if (e.IndexOfAny(new[] { '\\', '/', ':' }) >= 0 || (IsPattern(e) && !IsExtension(e))) continue;
                 string ext = NormalizeExtension(e);
+                if (ext.Length <= 1) continue;
+                if (ext.IndexOf('.', 1) >= 0)
+                {
+                    // ".tar.gz" のような複合拡張子は Path.GetExtension と一致しないためパターンとして扱う
+                    string pattern = "*" + ext;
+                    if (!result.Patterns.Contains(pattern, cmp)) result.Patterns.Add(pattern);
+                    continue;
+                }
                 if (!result.Extensions.Contains(ext, cmp)) result.Extensions.Add(ext);
             }
 
