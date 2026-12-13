@@ -8,8 +8,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <SignAssembly>False</SignAssembly>
     <NeutralLanguage>ja</NeutralLanguage>
-    <Copyright>Yuzuki Honna</Copyright>
+    <Copyright>Copyright (c) 2025-2026 Honna Yuzuki</Copyright>
     <Title>FilesBackup</Title>
+    <Authors>Honna Yuzuki</Authors>
+    <Description>Windows PC でフォルダを定期的にバックアップするためのソフトウェア</Description>
+    <RepositoryUrl>https://github.com/gonzaresu-jp/FilesBackup</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <BaseOutputPath>bin\Release\</BaseOutputPath>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>2.4.0</Version>

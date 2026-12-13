@@ -3,3 +3,12 @@ obj/
 .vs/
 *.user
 installer/Output/
+
+# リリース作成時の生成物
+/publish/
+/artifacts/
+/FilesBackup.zip
+/FilesBackup.zip.sha256
+/FilesBackup-Setup.exe
+/FilesBackup-Setup.exe.sha256
+TestResults/

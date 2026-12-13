@@ -1,0 +1,25 @@
+# ci-templates のセキュリティチェック（public リポジトリ向け）。
+# SAST は ci-templates では実行しないため、リポジトリ設定で
+# CodeQL default setup を有効にすること
+# （Settings -> Code security -> CodeQL analysis -> Default）。
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly deep run: Wednesday 04:17 JST (Tuesday 19:17 UTC).
+    - cron: '17 19 * * 2'
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    uses: gonzaresu-jp/ci-templates/.github/workflows/security.yml@v1
+    with:
+      profile: auto
+      fail-on: none
+    permissions:
+      contents: read
