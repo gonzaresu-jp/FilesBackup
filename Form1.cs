@@ -927,6 +927,12 @@ namespace FilesBackup
             btnTaskDown.Enabled = index < _tasks.Count - 1;
             btnTaskSave.Highlighted = _tasksDirty;
 
+            UpdateTaskLastResult(task);
+        }
+
+        private void UpdateTaskLastResult(BackupTask task)
+        {
+            if (lblTaskLast == null || lblTaskLast.IsDisposed) return;
             var result = LastResultFor(task);
             if (result == null)
             {
@@ -1426,14 +1432,17 @@ namespace FilesBackup
             if (dryRun)
             {
                 sb.AppendLine();
-                foreach (var root in result.TaskResults.Select(t => SafeRoot(t.Destination)).Where(r => r != null).Distinct(StringComparer.OrdinalIgnoreCase))
+                var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var t in result.TaskResults)
                 {
-                    try
-                    {
-                        var drive = new DriveInfo(root!);
-                        if (drive.IsReady) sb.AppendLine($"空き容量 {root}: {FormatBytes(drive.AvailableFreeSpace)}");
-                    }
-                    catch { }
+                    if (string.IsNullOrWhiteSpace(t.Destination)) continue;
+                    string resolved = NetworkPaths.Resolve(t.Destination);
+                    string? root = SafeRoot(resolved);
+                    if (root == null || !seenRoots.Add(root)) continue;
+
+                    long free = NetworkPaths.GetFreeSpace(resolved);
+                    if (free >= 0)
+                        sb.AppendLine($"空き容量 {root}: {FormatBytes(free)}");
                 }
             }
 
@@ -1455,7 +1464,7 @@ namespace FilesBackup
             try
             {
                 string? root = Path.GetPathRoot(Path.GetFullPath(path));
-                return string.IsNullOrEmpty(root) || root.StartsWith(@"\\") ? null : root;
+                return string.IsNullOrEmpty(root) ? null : root;
             }
             catch { return null; }
         }
@@ -1585,8 +1594,10 @@ namespace FilesBackup
         {
             if (h.Cancelled) return "中止";
             int capacity = h.TaskResults.Count(t => t.Status == "容量不足");
+            int postponed = h.TaskResults.Count(t => t.Status == "延期");
             int skipped = h.TaskResults.Count(t => t.Status.StartsWith("スキップ"));
             if (capacity > 0) return $"容量不足（{capacity}件）";
+            if (postponed > 0) return $"延期（{postponed}件）";
             if (skipped > 0) return $"スキップあり（{skipped}件）";
             if (h.Errors > 0) return "エラーあり";
             return "完了";
@@ -1674,7 +1685,11 @@ namespace FilesBackup
                 logPath = new DirectoryInfo(AppPaths.LogDir).GetFiles("*.log").OrderByDescending(f => f.LastWriteTime).FirstOrDefault()?.FullName ?? "";
 
             if (File.Exists(logPath))
-                Process.Start("notepad.exe", logPath);
+            {
+                var psi = new ProcessStartInfo("notepad.exe");
+                psi.ArgumentList.Add(logPath);
+                Process.Start(psi);
+            }
             else
                 MessageBox.Show("ログファイルがありません。", "通知", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -1806,12 +1821,16 @@ namespace FilesBackup
             catch (UnauthorizedAccessException) when (!IsElevated)
             {
                 // 最高特権での登録や、管理者が登録した既存タスクの置き換えには管理者権限が必要
-                try { ConfigStore.SaveSchedule(config); _scheduleDirty = false; } catch { }
+                bool saved = false;
+                try { ConfigStore.SaveSchedule(config); _scheduleDirty = false; saved = true; } catch { }
 
+                string saveNote = saved
+                    ? "設定は保存しました。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを保存」をもう一度押してください。"
+                    : "管理者運用モードのため設定の保存にも管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後にスケジュールを設定し直して「スケジュールを保存」を押してください。";
                 var answer = MessageBox.Show(
                     "タスク スケジューラへの登録に管理者権限が必要です。\n" +
                     "（「最高特権で実行する」がオンの場合や、以前のバージョンが管理者として登録したタスクを置き換える場合）\n\n" +
-                    "設定は保存しました。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを保存」をもう一度押してください。",
+                    saveNote,
                     "管理者権限が必要です", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                 if (answer == DialogResult.Yes)
                     RestartApp(elevated: true);
@@ -2593,7 +2612,27 @@ namespace FilesBackup
         public void ShowWindow()
         {
             _allowVisible = true;
-            if (!_uiBuilt) BuildUi();
+            // 常駐中に自動バックアップが実行された場合も、開いたときに最新の履歴と予定を反映する
+            if (!_backupRunning)
+            {
+                _history = Logger.LoadHistory();
+                _taskStatus = SchedulerService.GetStatus();
+            }
+
+            if (!_uiBuilt)
+            {
+                BuildUi();
+            }
+            else if (!_backupRunning)
+            {
+                UpdateTiles();
+                RefreshSide();
+                if (_page == "history") FillHistory();
+                else if (_page == "schedule") UpdateScheduleStatus();
+                else if (_page == "backup" && _taskIndex >= 0 && _taskIndex < _tasks.Count)
+                    UpdateTaskLastResult(_tasks[_taskIndex]);
+            }
+
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             BringToFront();
