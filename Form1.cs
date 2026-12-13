@@ -1478,6 +1478,7 @@ namespace FilesBackup
             var spacer = new Panel { Dock = DockStyle.Top, Height = S(14), BackColor = Theme.Surface };
 
             var listHost = new RoundedPanel { Dock = DockStyle.Fill, FillColor = Theme.Card, BorderColor = Theme.CardBorder, Radius = 14, Padding = new Padding(S(10)) };
+            var historyRowImages = new ImageList { ImageSize = new Size(1, S(30)) };
             lvHistory = new ListView
             {
                 Dock = DockStyle.Fill,
@@ -1489,8 +1490,9 @@ namespace FilesBackup
                 ForeColor = Theme.Text,
                 Font = Theme.Body,
                 OwnerDraw = true,
-                SmallImageList = new ImageList { ImageSize = new Size(1, S(30)) },
+                SmallImageList = historyRowImages,
             };
+            lvHistory.Disposed += (s, e) => historyRowImages.Dispose();
             lvHistory.Columns.Add("日時", S(128));
             lvHistory.Columns.Add("種別", S(46));
             lvHistory.Columns.Add("所要時間", S(80));

@@ -83,9 +83,18 @@ namespace FilesBackup.UI
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            int hit = HitTest(e.Location);
-            if (hit >= 0) ItemClicked?.Invoke(this, _items[hit].Key);
+            if (e.Button == MouseButtons.Left)
+            {
+                int hit = HitTest(e.Location);
+                if (hit >= 0) ItemClicked?.Invoke(this, _items[hit].Key);
+            }
             base.OnMouseClick(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _tip.Dispose();
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -239,15 +248,24 @@ namespace FilesBackup.UI
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            int hit = HitTest(e.Location);
-            if (hit >= 0)
+            if (e.Button == MouseButtons.Left)
             {
-                var entry = _entries[hit];
-                if (entry.Kind == SideEntryKind.Item) _selected = entry.Key;
-                Invalidate();
-                EntryClicked?.Invoke(this, entry.Key);
+                int hit = HitTest(e.Location);
+                if (hit >= 0)
+                {
+                    var entry = _entries[hit];
+                    if (entry.Kind == SideEntryKind.Item) _selected = entry.Key;
+                    Invalidate();
+                    EntryClicked?.Invoke(this, entry.Key);
+                }
             }
             base.OnMouseClick(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _tip.Dispose();
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)

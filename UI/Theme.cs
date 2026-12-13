@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 
 namespace FilesBackup.UI
 {
@@ -189,19 +190,32 @@ namespace FilesBackup.UI
             return bmp;
         }
 
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
         /// <summary>ウィンドウ・トレイ用のアイコン</summary>
         public static Icon CreateAppIcon(int size = 64)
         {
             // exe に埋め込んだアイコンがあればそれを使う（無ければ描いて作る）
             try
             {
-                var embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                using var embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
                 if (embedded != null && embedded.Width >= 32) return new Icon(embedded, size, size);
             }
             catch { }
 
             using var bmp = RenderAppIcon(size);
-            return Icon.FromHandle(bmp.GetHicon());
+            IntPtr hIcon = bmp.GetHicon();
+            try
+            {
+                using var temp = Icon.FromHandle(hIcon);
+                return (Icon)temp.Clone();
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
         }
 
         /// <summary>

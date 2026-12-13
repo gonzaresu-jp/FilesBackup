@@ -662,6 +662,8 @@ internal static class Program
         int dop = DriveProbe.SuggestParallelism(sysRoot, sysRoot, out string why);
         Check(dop is >= 1 and <= 4 && why.Contains("→"), $"ドライブの種類から並列数を決める（{DriveProbe.Label(kind)} → {dop}）");
         Check(DriveProbe.Detect(@"\\server\share\x") == DriveProbe.Kind.Network, "UNC パスはネットワーク");
+        Check(DriveProbe.Detect(@"\\?\UNC\server\share\x") == DriveProbe.Kind.Network, "拡張 UNC パスはネットワーク");
+        Check(DriveProbe.Detect(@"\\?\" + sysRoot) == kind, "拡張ローカルパスをネットワークと誤判定しない");
 
         Check(BackupManager.IsUnsupportedNameError(new IOException("x", unchecked((int)0x8007007B))), "ERROR_INVALID_NAME は使えない名前");
         Check(BackupManager.IsUnsupportedNameError(new IOException("x", unchecked((int)0x800700CE))), "ERROR_FILENAME_EXCED_RANGE は使えない名前");
