@@ -52,9 +52,9 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// ネットワークドライブの割り当て（Z: → \\server\share）の控え。
-        /// 管理者権限のタスクやサインイン前の実行では割り当てが見えないため、普段の起動時に覚えておく
+        /// 管理者運用モードでは全ユーザー・自動実行で共有できるよう DataDir 配下に保存する
         /// </summary>
-        public static string NetworkDrivesPath => Path.Combine(OverrideDir ?? UserDataDir, "network_drives.json");
+        public static string NetworkDrivesPath => Path.Combine(DataDir, "network_drives.json");
 
         /// <summary>更新前の版の控え</summary>
         public static string InstallBackupDir => Path.Combine(OverrideDir ?? UserDataDir, "InstallBackup");
@@ -111,6 +111,7 @@ namespace FilesBackup.Services
             string machineConfig = Path.Combine(MachineDataDir, "Config");
             string machineLogs = Path.Combine(MachineDataDir, "Logs");
             string machineHistory = Path.Combine(MachineDataDir, "history.json");
+            string machineNetworkDrives = Path.Combine(MachineDataDir, "network_drives.json");
 
             Directory.CreateDirectory(machineConfig);
             Directory.CreateDirectory(machineLogs);
@@ -130,8 +131,15 @@ namespace FilesBackup.Services
                 else File.WriteAllText(machineHistory, "[]");
             }
 
+            string userNetworkDrives = Path.Combine(UserDataDir, "network_drives.json");
+            if (!File.Exists(machineNetworkDrives))
+            {
+                if (File.Exists(userNetworkDrives)) File.Copy(userNetworkDrives, machineNetworkDrives);
+                else File.WriteAllText(machineNetworkDrives, "{}");
+            }
+
             // 設定は管理者だけが変更できる（%ProgramData% の既定の権限のまま）。
-            // ログと履歴は、標準権限で動く自動実行からも書き込めるようにする。
+            // ログ・履歴・ネットワークドライブの控えは、標準権限の実行からも書き込めるようにする。
             var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
             var dirSecurity = new DirectoryInfo(machineLogs).GetAccessControl();
             dirSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify,
@@ -141,6 +149,10 @@ namespace FilesBackup.Services
             var fileSecurity = new FileInfo(machineHistory).GetAccessControl();
             fileSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
             new FileInfo(machineHistory).SetAccessControl(fileSecurity);
+
+            var drivesSecurity = new FileInfo(machineNetworkDrives).GetAccessControl();
+            drivesSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
+            new FileInfo(machineNetworkDrives).SetAccessControl(drivesSecurity);
 
             File.WriteAllText(MachineModeFlagPath, "FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。");
         }

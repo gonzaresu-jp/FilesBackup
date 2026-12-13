@@ -52,6 +52,7 @@ internal static class Program
             ("ネットワークドライブの読み替え", NetworkDriveResolve),
             ("オンラインのみのファイルの判定・コピー後の確認", OnlineOnlyAndVerify),
             ("サイズ不一致のコピー・循環リンク防止・失敗時復元・中止時集計", EngineSafetyFixes),
+            ("スケジュール開始境界・ネットワークドライブ記憶の整理", SchedulerAndNetworkFixes),
         };
 
         foreach (var (name, body) in tests)
@@ -292,6 +293,42 @@ internal static class Program
         var r4 = t4.Result;
         Check(r4.Cancelled && r4.FilesCopied >= 1 && r4.BytesCopied >= 4096 && r4.TaskResults[0].FilesCopied == r4.FilesCopied,
             $"途中中止でもコピー済み件数・容量を記録（{r4.FilesCopied}件, {r4.BytesCopied}B）");
+    private static void SchedulerAndNetworkFixes()
+    {
+        // 1. StartBoundary は過ぎた時刻なら翌日になる
+        var now = new DateTime(2026, 12, 14, 10, 0, 0);
+        Check(SchedulerService.NextStartBoundary(new TimeSpan(9, 0, 0), now) == new DateTime(2026, 12, 15, 9, 0, 0),
+            "過ぎた時刻の開始境界は翌日になる");
+        Check(SchedulerService.NextStartBoundary(new TimeSpan(10, 0, 0), now) == new DateTime(2026, 12, 15, 10, 0, 0),
+            "現在時刻ちょうどなら翌日になる");
+        Check(SchedulerService.NextStartBoundary(new TimeSpan(15, 30, 0), now) == new DateTime(2026, 12, 14, 15, 30, 0),
+            "これからの時刻なら当日になる");
+
+        // 2. ローカルドライブに置き換わった文字の古いネットワーク割り当ては Remember() で消える（見えないネットワーク割り当ては残る）
+        char free = UnusedDriveLetter();
+        char localLetter = char.ToUpperInvariant(Path.GetPathRoot(Environment.SystemDirectory)![0]);
+        var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        try
+        {
+            NetworkPaths.SetRemembered(new Dictionary<string, string>
+            {
+                [localLetter.ToString()] = @"\\old-nas\share",
+                [free.ToString()] = @"\\nas-keep\share",
+            });
+            NetworkPaths.Remember();
+            var after = NetworkPaths.Remembered;
+            Check(!after.ContainsKey(localLetter.ToString()), "ローカルドライブに置き換わった文字の古い記憶を消す");
+            Check(after.TryGetValue(free.ToString(), out var kept) && kept == @"\\nas-keep\share",
+                "未接続のネットワーク割り当て記憶は維持する");
+        }
+        finally
+        {
+            NetworkPaths.SetRemembered(saved);
+        }
+
+        // 3. 未作成サブフォルダでも空き容量を取得できる
+        long space = NetworkPaths.GetFreeSpace(Path.Combine(_root, "not_created_yet", "deep"));
+        Check(space > 0, "未作成フォルダでも親から空き容量を取得できる");
     }
 
     private static void Junction(string link, string target)
