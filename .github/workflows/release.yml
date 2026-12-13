@@ -1,5 +1,6 @@
 # タグ（例: v2.1.0）を push すると、テスト → ビルド → zip とハッシュの作成 → GitHub Releases への公開を行う。
-# アプリの自動アップデートは、ここで公開した FilesBackup.zip と FilesBackup.zip.sha256 を使う。
+# アプリの自動アップデートは、ここで公開した FilesBackup-Setup.exe / FilesBackup.zip と
+# それぞれの .sha256 を使う。タグと FilesBackup.csproj の Version が一致しない場合は失敗する。
 name: Release
 
 on:
@@ -13,12 +14,29 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: "8.0.x"
+
+      - name: Check version
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.TrimStart('v')
+          [xml]$project = Get-Content FilesBackup.csproj
+          $projectVersion = $project.Project.PropertyGroup.Version |
+            Where-Object { $_ } | Select-Object -First 1
+          if ($projectVersion -ne $version) {
+            throw "Tag $env:RELEASE_TAG does not match FilesBackup.csproj Version $projectVersion"
+          }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Test
         run: dotnet run --project tests/EngineTests -c Release
@@ -26,8 +44,8 @@ jobs:
       - name: Publish
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          dotnet publish FilesBackup.csproj -c Release -o publish "-p:Version=$version"
+          dotnet publish FilesBackup.csproj -c Release -o publish "-p:Version=$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package
         shell: pwsh
@@ -43,16 +61,26 @@ jobs:
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$PWD\publish" "/O$PWD" installer\FilesBackup.iss
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DSourceDir=$PWD\publish" "/O$PWD" installer\FilesBackup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash FilesBackup-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  FilesBackup-Setup.exe" | Out-File FilesBackup-Setup.exe.sha256 -Encoding ascii
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: FilesBackup ${{ github.ref_name }}
           generate_release_notes: true
+          body: |
+            ## ダウンロード
+
+            - `FilesBackup-Setup.exe`（推奨）：インストーラー。.NET 8 デスクトップ ランタイムが必要です
+            - `FilesBackup.zip`：解凍して `FilesBackup.exe` を実行する形式
+
+            インストーラーにはコード署名をしていないため、初回実行時に
+            Windows SmartScreen の警告が出ることがあります。
+            `.sha256` ファイルでハッシュが一致するか確認してください。
+
+            変更内容は [CHANGELOG.md](https://github.com/gonzaresu-jp/FilesBackup/blob/main/CHANGELOG.md) を見てください。
           files: |
             FilesBackup-Setup.exe
             FilesBackup-Setup.exe.sha256
