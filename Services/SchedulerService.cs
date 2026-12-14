@@ -12,9 +12,7 @@ namespace FilesBackup.Services
         {
             using var ts = new TaskService();
 
-            if (ts.FindTask(TaskName) != null)
-                ts.RootFolder.DeleteTask(TaskName);
-
+            // 失敗時に既存の正常なタスクまで消してしまわないよう、先に新しい定義を完全に組み立ててから上書き登録する
             TaskDefinition td = ts.NewTask();
             td.RegistrationInfo.Description = "FilesBackup 定期バックアップタスク";
 
@@ -37,10 +35,11 @@ namespace FilesBackup.Services
             // 既定は標準権限。管理者権限が必要なコピー元/先がある場合だけ最高特権にする
             td.Principal.RunLevel = config.EffectiveHighest ? TaskRunLevel.Highest : TaskRunLevel.LUA;
 
+            DateTime startBoundary = NextStartBoundary(config.Time, DateTime.Now);
             switch (config.Frequency)
             {
                 case "毎日":
-                    td.Triggers.Add(new DailyTrigger { DaysInterval = 1, StartBoundary = DateTime.Today + config.Time });
+                    td.Triggers.Add(new DailyTrigger { DaysInterval = 1, StartBoundary = startBoundary });
                     break;
 
                 case "毎週" when config.DaysOfWeek is { Count: > 0 }:
@@ -48,7 +47,7 @@ namespace FilesBackup.Services
                     DaysOfTheWeek mask = 0;
                     foreach (var day in config.DaysOfWeek)
                         mask |= (DaysOfTheWeek)(1 << (int)day);
-                    td.Triggers.Add(new WeeklyTrigger { StartBoundary = DateTime.Today + config.Time, DaysOfWeek = mask });
+                    td.Triggers.Add(new WeeklyTrigger { StartBoundary = startBoundary, DaysOfWeek = mask });
                     break;
 
                 case "起動時":
@@ -61,6 +60,16 @@ namespace FilesBackup.Services
 
             td.Actions.Add(new ExecAction(exePath, "auto", null));
             ts.RootFolder.RegisterTaskDefinition(TaskName, td);
+        }
+
+        /// <summary>
+        /// トリガーの開始境界を返す。当日の指定時刻をすでに過ぎている場合は翌日にすることで、
+        /// StartWhenAvailable = true による登録直後の意図しない即時実行を防ぐ。
+        /// </summary>
+        public static DateTime NextStartBoundary(TimeSpan time, DateTime now)
+        {
+            DateTime today = now.Date + time;
+            return today <= now ? today.AddDays(1) : today;
         }
 
         /// <summary>

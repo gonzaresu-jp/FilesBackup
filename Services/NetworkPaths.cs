@@ -94,10 +94,17 @@ namespace FilesBackup.Services
             {
                 foreach (var drive in DriveInfo.GetDrives())
                 {
-                    if (drive.DriveType != DriveType.Network) continue;
                     char letter = char.ToUpperInvariant(drive.Name[0]);
-                    string? unc = GetLiveMapping(letter);
-                    if (unc != null) updated[letter.ToString()] = unc;
+                    if (drive.DriveType == DriveType.Network)
+                    {
+                        string? unc = GetLiveMapping(letter);
+                        if (unc != null) updated[letter.ToString()] = unc;
+                    }
+                    else
+                    {
+                        // かつてネットワークドライブだった文字がローカル/外付けドライブに置き換わっていれば古い記憶を消す
+                        updated.Remove(letter.ToString());
+                    }
                 }
             }
             catch { }
@@ -118,9 +125,21 @@ namespace FilesBackup.Services
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.NetworkDrivesPath)!);
-                    File.WriteAllText(AppPaths.NetworkDrivesPath,
-                        JsonSerializer.Serialize(_remembered.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value),
-                            new JsonSerializerOptions { WriteIndented = true }));
+                    string json = JsonSerializer.Serialize(
+                        _remembered.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value),
+                        new JsonSerializerOptions { WriteIndented = true });
+                    // 管理者運用モードでは Config 配下（管理者だけが書き込める）なので、標準権限のプロセスからは
+                    // 保存できない（このプロセスの中でだけ使う）。同じフォルダに作った一時ファイルはフォルダの権限を引き継ぐ
+                    string temp = $"{AppPaths.NetworkDrivesPath}.{Guid.NewGuid():N}.tmp";
+                    try
+                    {
+                        File.WriteAllText(temp, json);
+                        File.Move(temp, AppPaths.NetworkDrivesPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    }
                 }
                 catch { }
             }
@@ -238,15 +257,21 @@ namespace FilesBackup.Services
         private static extern bool GetDiskFreeSpaceEx(string directoryName, out ulong freeBytesAvailable,
                                                      out ulong totalBytes, out ulong totalFreeBytes);
 
-        /// <summary>空き容量（UNC パスでも取得できる）。取得できなければ -1</summary>
+        /// <summary>空き容量（UNC パスやマウントポイントでも取得できる）。取得できなければ -1</summary>
         public static long GetFreeSpace(string path)
         {
             try
             {
-                string? root = Path.GetPathRoot(Path.GetFullPath(path));
-                if (string.IsNullOrEmpty(root)) return -1;
-                if (!root.EndsWith('\\')) root += "\\";
-                return GetDiskFreeSpaceEx(root, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : -1;
+                string full = Path.GetFullPath(path);
+                // マウント先ボリュームの空き容量を正しく取れるよう、存在する最も近い親フォルダを渡す
+                string? target = full;
+                while (!string.IsNullOrEmpty(target) && !Directory.Exists(target))
+                    target = Path.GetDirectoryName(target);
+                if (string.IsNullOrEmpty(target))
+                    target = Path.GetPathRoot(full);
+                if (string.IsNullOrEmpty(target)) return -1;
+                if (!target.EndsWith('\\')) target += "\\";
+                return GetDiskFreeSpaceEx(target, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : -1;
             }
             catch
             {
