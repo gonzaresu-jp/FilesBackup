@@ -277,7 +277,7 @@ internal static class Program
         string dstExisting = F(Path.Combine(d3, "doc.txt"), "old-good-data", DateTime.UtcNow.AddHours(-1));
         using (new FileStream(srcLocked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            var r3 = M(new[] { (s3, d3) }, options: new BackupOptions { KeepVersions = true }).ExecuteAllWithResult();
+            var r3 = M(new[] { (s3, d3) }, options: new BackupOptions { KeepVersions = true, UseShadowCopy = false }).ExecuteAllWithResult();
             Check(r3.Errors >= 1 && File.Exists(dstExisting) && File.ReadAllText(dstExisting) == "old-good-data",
                 "コピー失敗時は退避した既存ファイルをコピー先に復元する");
         }
@@ -432,6 +432,23 @@ internal static class Program
             r4 = M(new[] { (s4, d4) }).ExecuteAllWithResult();
         Check(File.Exists(Path.Combine(d4, "free.txt")) && !File.Exists(Path.Combine(d4, "locked.txt")), "使用中のファイル以外はコピーする");
         Check(r4.TaskResults[0].Message.Contains("使用中でコピーできなかったファイル 1 件"), $"使用中のファイルの件数を記録（{r4.TaskResults[0].Message}）");
+
+        // 4b. 管理者権限なら、使用中のファイルをスナップショットから読む（CI は管理者権限で動く）
+        if (ShadowCopySet.IsElevated)
+        {
+            string s4b = D("shadow_src"), d4b = D("shadow_dst");
+            F(Path.Combine(s4b, "locked.txt"), "from snapshot");
+            BackupResult r4b;
+            using (new FileStream(Path.Combine(s4b, "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+                r4b = M(new[] { (s4b, d4b) }, options: new BackupOptions { UseShadowCopy = true }).ExecuteAllWithResult();
+            Check(File.Exists(Path.Combine(d4b, "locked.txt")) && File.ReadAllText(Path.Combine(d4b, "locked.txt")) == "from snapshot" &&
+                  r4b.TaskResults[0].Message.Contains("スナップショットから取得"),
+                $"使用中のファイルをスナップショットから読む（{r4b.TaskResults[0].Message}）");
+        }
+        else
+        {
+            Console.WriteLine("SKIP  使用中のファイルをスナップショットから読む（管理者権限が必要）");
+        }
 
         // 5. スナップショット上のパスへの読み替え
         Check(ShadowCopySet.MapToDevice(@"C:\Users\a\b.txt", @"C:\", @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3") ==
