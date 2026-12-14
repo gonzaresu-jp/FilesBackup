@@ -54,6 +54,10 @@ internal static class Program
             ("サイズ不一致のコピー・循環リンク防止・失敗時復元・中止時集計", EngineSafetyFixes),
             ("スケジュール開始境界・ネットワークドライブ記憶の整理", SchedulerAndNetworkFixes),
             ("複合拡張子の除外・名前変換の衝突回避と件数カウント", IgnoreAndSafeNamesFixes),
+            ("速さの上限・定期検証・使用中のファイル", SpeedScrubAndLocked),
+            ("暗号化アーカイブ", EncryptedArchive),
+            ("失敗の通知の判定", Alerts),
+            ("復元", Restore),
         };
 
         foreach (var (name, body) in tests)
@@ -102,7 +106,8 @@ internal static class Program
         var m = new BackupManager
         {
             Tasks = tasks.Select(t => new BackupTask { Source = t.Src, Destination = t.Dst }).ToList(),
-            Options = options ?? new BackupOptions(),
+            // テストでは、使用中のファイルのスナップショット（管理者権限の CI で実際に作られる）を使わない
+            Options = options ?? new BackupOptions { UseShadowCopy = false },
         };
         m.ApplyIgnore(ignore ?? new IgnoreConfig());
         return m;
@@ -281,7 +286,7 @@ internal static class Program
         string s4 = D("sf4_src"), d4 = Path.Combine(_root, "sf4_dst");
         for (int i = 0; i < 400; i++) F(Path.Combine(s4, $"f{i:D3}.bin"), new string('a', 4096));
         using var cts = new CancellationTokenSource();
-        var m4 = M(new[] { (s4, d4) }, options: new BackupOptions { MaxDegreeOfParallelism = 1 });
+        var m4 = M(new[] { (s4, d4) }, options: new BackupOptions { MaxDegreeOfParallelism = 1, UseShadowCopy = false });
         BackupResult r4;
         // 途中のファイルを開いたままにして、そこでコピーを数秒止める（速い環境でも、中止する前に全部終わらないように）
         using (new FileStream(Path.Combine(s4, "f200.bin"), FileMode.Open, FileAccess.Read, FileShare.None))
@@ -372,6 +377,198 @@ internal static class Program
         Check(map["foo_"] == "foo_", "変換不要なファイル名はそのまま維持する");
         Check(map.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3,
             $"衝突する変換候補が一意になる（{string.Join(", ", map.Values)}）");
+    }
+
+    // ================= 2.5.0 で追加した機能 =================
+
+    private static void SpeedScrubAndLocked()
+    {
+        // 1. 速さの上限：1 MB を 4 MB/秒 で写すと 0.15 秒以上かかり、内容と更新日時は同じ
+        string s1 = D("sp_src"), d1 = D("sp_dst");
+        var data = new byte[1 << 20];
+        new Random(1).NextBytes(data);
+        string srcFile = Path.Combine(s1, "big.bin");
+        File.WriteAllBytes(srcFile, data);
+        File.SetLastWriteTimeUtc(srcFile, new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+        var limiter = new RateLimiter(4L << 20);
+        var sw = Stopwatch.StartNew();
+        limiter.Copy(srcFile, Path.Combine(d1, "big.bin"), CancellationToken.None);
+        sw.Stop();
+        Check(sw.Elapsed >= TimeSpan.FromMilliseconds(150), $"速さの上限で待つ（{sw.ElapsedMilliseconds} ms）");
+        Check(File.ReadAllBytes(Path.Combine(d1, "big.bin")).AsSpan().SequenceEqual(data) &&
+              File.GetLastWriteTimeUtc(Path.Combine(d1, "big.bin")) == new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+            "速さを抑えたコピーでも内容と更新日時が同じ");
+
+        var r1 = M(new[] { (s1, D("sp_dst2")) }, options: new BackupOptions { MaxBytesPerSecond = 64L << 20, UseShadowCopy = false }).ExecuteAllWithResult();
+        Check(r1.FilesCopied == 1 && File.Exists(Path.Combine(_root, "sp_dst2", "big.bin")), "速さの上限を設定してもバックアップできる");
+
+        // 2. 定期検証の対象：7 日で各ファイルがちょうど1回ずつ選ばれる
+        var paths = Enumerable.Range(0, 50).Select(i => $"dir\\file{i}.txt").ToList();
+        bool once = paths.All(p => Enumerable.Range(0, 7).Count(d => BackupManager.IsScrubTarget(p, 7, new DateTime(2026, 1, 1).AddDays(d))) == 1);
+        Check(once, "定期検証は 7 回で各ファイルを1回ずつ確かめる");
+
+        // 3. 定期検証：大きさと日時が同じでも、内容が壊れていればコピーし直す
+        string s3 = D("scrub_src"), d3 = D("scrub_dst");
+        var t0 = DateTime.UtcNow.AddHours(-1);
+        F(Path.Combine(s3, "a.txt"), "original", t0);
+        F(Path.Combine(s3, "b.txt"), "unchanged", t0);
+        M(new[] { (s3, d3) }).ExecuteAllWithResult();
+        File.WriteAllText(Path.Combine(d3, "a.txt"), "corrupt!");   // 同じ大きさで中身だけ壊す
+        File.SetLastWriteTimeUtc(Path.Combine(d3, "a.txt"), t0);
+        var m3 = M(new[] { (s3, d3) }, options: new BackupOptions { ScrubCycle = 1, UseShadowCopy = false, KeepVersions = false });
+        var r3 = m3.ExecuteAllWithResult();
+        Check(File.ReadAllText(Path.Combine(d3, "a.txt")) == "original", "定期検証で壊れたファイルをコピーし直す");
+        Check(r3.TaskResults[0].Message.Contains("定期検証 2 件") && r3.TaskResults[0].Message.Contains("1 件をコピーし直しました"),
+            $"定期検証の結果を記録（{r3.TaskResults[0].Message}）");
+        var r3b = M(new[] { (s3, d3) }).ExecuteAllWithResult();
+        Check(r3b.FilesCopied == 0 && !r3b.TaskResults[0].Message.Contains("定期検証"), "定期検証がオフなら読み直さない");
+
+        // 4. 使用中のファイル：スナップショットを使わない設定では、件数と理由を記録して他は続ける
+        string s4 = D("lock_src"), d4 = D("lock_dst");
+        F(Path.Combine(s4, "locked.txt"), "locked");
+        F(Path.Combine(s4, "free.txt"), "free");
+        BackupResult r4;
+        using (new FileStream(Path.Combine(s4, "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            r4 = M(new[] { (s4, d4) }).ExecuteAllWithResult();
+        Check(File.Exists(Path.Combine(d4, "free.txt")) && !File.Exists(Path.Combine(d4, "locked.txt")), "使用中のファイル以外はコピーする");
+        Check(r4.TaskResults[0].Message.Contains("使用中でコピーできなかったファイル 1 件"), $"使用中のファイルの件数を記録（{r4.TaskResults[0].Message}）");
+
+        // 5. スナップショット上のパスへの読み替え
+        Check(ShadowCopySet.MapToDevice(@"C:\Users\a\b.txt", @"C:\", @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3") ==
+              @"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy3\Users\a\b.txt", "スナップショット上のパスに読み替える");
+        using (var set = new ShadowCopySet())
+            Check(set.Map(@"\\server\share\a.txt") == null, "ネットワーク上のファイルはスナップショットの対象外");
+    }
+
+    private static void EncryptedArchive()
+    {
+        string src = D("arc_src"), outDir = Path.Combine(_root, "arc_out");
+        F(Path.Combine(src, "doc.txt"), "secret text");
+        F(Path.Combine(src, "sub", "note.md"), "note");
+        F(Path.Combine(src, "skip.tmp"), "temp");
+        var now = new DateTime(2026, 12, 1, 9, 0, 0);
+
+        var outcome = ArchiveService.Create(src, outDir, "correct horse", now,
+            f => f.Extension != ".tmp", d => true, CancellationToken.None);
+        Check(outcome.ZipPath != null && File.Exists(outcome.ZipPath) && outcome.Files == 2, $"暗号化 ZIP を作る（{outcome.Message}）");
+        Check(!Directory.EnumerateFiles(outDir, "*.partial").Any(), "作りかけのファイルを残さない");
+
+        using (var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(outcome.ZipPath!) { Password = "correct horse" })
+        {
+            var entry = zip.GetEntry("doc.txt");
+            using var reader = new StreamReader(zip.GetInputStream(entry));
+            Check(entry != null && entry.IsCrypted && entry.AESKeySize == 256 && reader.ReadToEnd() == "secret text", "AES-256 で暗号化され、パスワードで読める");
+            Check(zip.GetEntry("sub/note.md") != null && zip.GetEntry("skip.tmp") == null, "サブフォルダを含め、除外したファイルは含めない");
+        }
+
+        bool wrongFails;
+        try
+        {
+            using var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(outcome.ZipPath!) { Password = "wrong" };
+            using var s = zip.GetInputStream(zip.GetEntry("doc.txt"));
+            new StreamReader(s).ReadToEnd();
+            wrongFails = false;
+        }
+        catch { wrongFails = true; }
+        Check(wrongFails, "違うパスワードでは読めない");
+
+        var none = ArchiveService.Create(src, outDir, "", now, f => true, d => true, CancellationToken.None);
+        Check(none.ZipPath == null && none.Errors == 1, "パスワードが無ければ作らない");
+
+        // 世代の整理と間隔
+        for (int i = 1; i <= 3; i++)
+            ArchiveService.Create(src, outDir, "pw", now.AddDays(i * 7), f => true, d => true, CancellationToken.None);
+        int removed = ArchiveService.Prune(outDir, src, keep: 2);
+        Check(removed == 2 && ArchiveService.ListArchives(outDir, src).Count == 2, "残す数を超えた古い ZIP を削除する");
+        var cfg = new ArchiveConfig { Enabled = true, Folder = outDir, IntervalDays = 7, Keep = 2, PasswordProtected = Secrets.Protect("pw") };
+        Check(!ArchiveService.IsDue(cfg, src, now.AddDays(21).AddDays(3)) && ArchiveService.IsDue(cfg, src, now.AddDays(21).AddDays(7)),
+            "作る間隔が来たときだけ作る");
+        Check(Secrets.Unprotect(cfg.PasswordProtected) == "pw" && Secrets.Unprotect("garbage") == "", "パスワードを暗号化して保存し、戻せる");
+
+        // バックアップの実行と一緒に作る（対象のコピー元だけ）
+        string out2 = Path.Combine(_root, "arc_out2");
+        var m = M(new[] { (src, D("arc_dst")) });
+        m.Tasks[0].Archive = true;
+        m.Archive = new ArchiveConfig { Enabled = true, Folder = out2, IntervalDays = 7, Keep = 4, PasswordProtected = Secrets.Protect("pw2") };
+        var r1 = m.ExecuteAllWithResult();
+        var r2 = m.ExecuteAllWithResult();
+        Check(r1.TaskResults.Count == 2 && r1.TaskResults[1].Status == "完了" && ArchiveService.ListArchives(out2, src).Count == 1,
+            "バックアップの後に、対象のコピー元の暗号化 ZIP を作る");
+        Check(r2.TaskResults.Count == 1, "間隔が来ていなければ作らない");
+        var now2 = m.CreateArchivesNow(m.Archive, CancellationToken.None);
+        Check(now2.Count == 1 && now2[0].Errors == 0, "「今すぐ作成」は間隔によらず作る");
+    }
+
+    private static void Alerts()
+    {
+        var cfg = new AlertConfig { StaleAfterDays = 3 };
+        var now = new DateTime(2026, 12, 10, 12, 0, 0);
+        BackupResult Run(DateTime when, string status, int errors = 0) => new()
+        {
+            Timestamp = when,
+            Errors = errors,
+            TaskResults = { new TaskResult { Source = "C:\\a", Destination = "Z:\\b", Status = status, Errors = errors } },
+        };
+
+        Check(AlertService.Evaluate(new List<BackupResult>(), cfg, now).Level == AlertService.Level.Ok, "履歴が無ければ知らせない");
+        var ok = new List<BackupResult> { Run(now.AddHours(-5), "完了") };
+        Check(AlertService.Evaluate(ok, cfg, now).Level == AlertService.Level.Ok, "直近が成功なら正常");
+        var failed = new List<BackupResult> { Run(now.AddDays(-1), "完了"), Run(now.AddHours(-2), "延期", 1) };
+        var h = AlertService.Evaluate(failed, cfg, now);
+        Check(h.Level == AlertService.Level.Problem && !h.Stale && h.Detail.Contains("延期"), "直近が延期なら知らせる");
+        var fileErrors = new List<BackupResult> { Run(now.AddHours(-2), "完了（エラーあり）", 3) };
+        Check(AlertService.Evaluate(fileErrors, cfg, now).Level == AlertService.Level.Ok &&
+              AlertService.Evaluate(fileErrors, new AlertConfig { AlertOnFileErrors = true }, now).Level == AlertService.Level.Problem,
+            "ファイル単位のエラーは、設定したときだけ失敗とみなす");
+        var stale = new List<BackupResult> { Run(now.AddDays(-5), "完了") };
+        var hs = AlertService.Evaluate(stale, cfg, now);
+        Check(hs.Level == AlertService.Level.Problem && hs.Stale, "しばらく成功していなければ知らせる");
+        Check(AlertService.Evaluate(stale, new AlertConfig { StaleAfterDays = 0 }, now).Level == AlertService.Level.Ok, "期間を「知らせない」にすれば知らせない");
+
+        // 同じ失敗は1回だけ知らせる（履歴と通知済みの状態を使う）
+        Logger.SaveHistory(new List<BackupResult>());
+        ConfigStore.SaveAlert(new AlertConfig());
+        Logger.AppendHistory(Run(DateTime.Now.AddMinutes(-1), "延期", 1));
+        var first = AlertService.CheckAndRecord(sendEmail: false);
+        var second = AlertService.CheckAndRecord(sendEmail: false);
+        Check(first != null && second == null, "同じ失敗を何度も知らせない");
+        Logger.AppendHistory(Run(DateTime.Now, "延期", 1));
+        Check(AlertService.CheckAndRecord(sendEmail: false) != null, "新しい失敗は改めて知らせる");
+        Check(AlertService.BuildBody(h).Contains("最後に成功"), "メールの本文に最後に成功した日時を書く");
+        Logger.SaveHistory(new List<BackupResult>());
+    }
+
+    private static void Restore()
+    {
+        string src = D("rs_src"), dst = D("rs_dst");
+        var t0 = DateTime.UtcNow.AddHours(-2);
+        F(Path.Combine(src, "doc.txt"), "v1", t0);
+        F(Path.Combine(src, "sub", "x.txt"), "x1", t0);
+        M(new[] { (src, dst) }).ExecuteAllWithResult();
+        File.WriteAllText(Path.Combine(src, "doc.txt"), "v2-longer");
+        M(new[] { (src, dst) }).ExecuteAllWithResult();   // v1 は前の版に残る
+
+        var snaps = RestoreService.ListSnapshots(dst);
+        Check(snaps.Count == 2 && snaps[0].When == null && snaps[1].When != null, "今のバックアップと前の版の時点を一覧にする");
+        var versions = RestoreService.FindVersionsOf(dst, "doc.txt");
+        Check(versions.Count == 2 && File.ReadAllText(versions[1].File.FullName) == "v1", "ファイルの版を一覧にする");
+
+        // 前の版を元の場所に戻す：今のファイルは名前を変えて残る
+        var outcome = RestoreService.Restore(new[] { versions[1].File.FullName }, versions[1].Snapshot.Root, src, keepExisting: true, CancellationToken.None);
+        Check(outcome.Files == 1 && outcome.Renamed == 1 && File.ReadAllText(Path.Combine(src, "doc.txt")) == "v1", "前の版を元の場所に戻す");
+        Check(Directory.GetFiles(src, "doc (復元前 *).txt").Length == 1, "戻す先にあったファイルは名前を変えて残す");
+
+        // 今のバックアップからフォルダごと別の場所に戻す（前の版のフォルダは戻さない）
+        string other = Path.Combine(_root, "rs_other");
+        var all = RestoreService.Restore(new[] { dst }, dst, other, keepExisting: true, CancellationToken.None);
+        Check(File.ReadAllText(Path.Combine(other, "doc.txt")) == "v2-longer" && File.Exists(Path.Combine(other, "sub", "x.txt")) &&
+              !Directory.Exists(Path.Combine(other, BackupManager.VersionsFolderName)) && all.Errors == 0,
+            "フォルダごと戻す（前の版のフォルダは含めない）");
+
+        bool refused;
+        try { RestoreService.Restore(new[] { Path.Combine(dst, "doc.txt") }, dst, Path.Combine(dst, "inner"), true, CancellationToken.None); refused = false; }
+        catch (ArgumentException) { refused = true; }
+        Check(refused, "バックアップの中には戻さない");
     }
 
     private static void Junction(string link, string target)

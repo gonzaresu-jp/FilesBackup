@@ -67,6 +67,15 @@ namespace FilesBackup.Services
         private int _errorCount;
         private long _lastProgressTicks;
 
+        // 使用中のファイルを読むスナップショットと、コピーの速さの上限（実行ごと）
+        private ShadowCopySet? _shadow;
+        private RateLimiter? _limiter;
+        private CancellationToken _runToken;
+
+        // コピー先で使えない名前のファイル（設定ごとに一覧をログのフォルダに書き出す）
+        private const int MaxReportedBadNames = 100_000;
+        private readonly ConcurrentQueue<string> _badNamePaths = new();
+
         // ネットワークの切断（設定ごとにリセット）
         private readonly object _reconnectGate = new();
         private volatile bool _connectionLost;
@@ -89,6 +98,12 @@ namespace FilesBackup.Services
         /// 自動実行では NAS の起動待ちなどのため数分待つ。画面からの実行では待たずに「延期」にする
         /// </summary>
         public TimeSpan NetworkWait { get; set; } = TimeSpan.Zero;
+
+        /// <summary>暗号化アーカイブの設定（null または無効なら作らない）。自動実行で設定する</summary>
+        public ArchiveConfig? Archive { get; set; }
+
+        /// <summary>定期検証で「今日」とみなす日（テスト用。null なら今日）</summary>
+        public DateTime? ScrubDayOverride { get; set; }
 
         /// <summary>名前の変換を、コピー先の種類によらず強制する（テスト用。null ならネットワーク上のコピー先だけ変換）</summary>
         public bool? ConvertNamesOverride { get; set; }
@@ -368,45 +383,64 @@ namespace FilesBackup.Services
 
             var estimates = EstimateScanCounts();
 
-            for (int i = 0; i < Tasks.Count; i++)
+            _runToken = ct;
+            _shadow = Options.UseShadowCopy && !dryRun ? new ShadowCopySet() : null;
+            _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+            if (_limiter != null)
+                Logger.Info($"コピーの速さを {FormatBytes(Options.MaxBytesPerSecond)}/秒 までに抑えます");
+
+            try
             {
-                var task = Tasks[i];
-                var tr = new TaskResult { Source = task.Source, Destination = task.Destination };
-                result.TaskResults.Add(tr);
+                for (int i = 0; i < Tasks.Count; i++)
+                {
+                    var task = Tasks[i];
+                    var tr = new TaskResult { Source = task.Source, Destination = task.Destination };
+                    result.TaskResults.Add(tr);
 
-                if (ct.IsCancellationRequested)
-                {
-                    tr.Status = "中止";
-                    result.Cancelled = true;
-                    continue;
+                    if (ct.IsCancellationRequested)
+                    {
+                        tr.Status = "中止";
+                        result.Cancelled = true;
+                        continue;
+                    }
+
+                    try
+                    {
+                        estimates.TryGetValue(Key(task), out int estimate);
+                        bool mirror = Options.MirrorMode && !mirrorBlocked.Contains(i);
+                        RunTask(task, tr, mirror, dryRun, estimate, progress, ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        tr.Status = "中止";
+                        result.Cancelled = true;
+                        Logger.Warn($"中止しました: {task.Source} -> {task.Destination}");
+                    }
+                    catch (Exception ex)
+                    {
+                        tr.Status = "エラー";
+                        tr.Message = ex.Message;
+                        tr.Errors++;
+                        RecordError($"{task.Source} -> {task.Destination}: {ex.Message}");
+                        Logger.Error($"タスクの実行に失敗しました: {task.Source} -> {task.Destination}", ex);
+                    }
+
+                    result.FilesScanned += tr.FilesScanned;
+                    result.FilesCopied += tr.FilesCopied;
+                    result.FilesSkipped += tr.FilesSkipped;
+                    result.FilesDeleted += tr.FilesDeleted;
+                    result.BytesCopied += tr.BytesCopied;
                 }
 
-                try
-                {
-                    estimates.TryGetValue(Key(task), out int estimate);
-                    bool mirror = Options.MirrorMode && !mirrorBlocked.Contains(i);
-                    RunTask(task, tr, mirror, dryRun, estimate, progress, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    tr.Status = "中止";
-                    result.Cancelled = true;
-                    Logger.Warn($"中止しました: {task.Source} -> {task.Destination}");
-                }
-                catch (Exception ex)
-                {
-                    tr.Status = "エラー";
-                    tr.Message = ex.Message;
-                    tr.Errors++;
-                    RecordError($"{task.Source} -> {task.Destination}: {ex.Message}");
-                    Logger.Error($"タスクの実行に失敗しました: {task.Source} -> {task.Destination}", ex);
-                }
-
-                result.FilesScanned += tr.FilesScanned;
-                result.FilesCopied += tr.FilesCopied;
-                result.FilesSkipped += tr.FilesSkipped;
-                result.FilesDeleted += tr.FilesDeleted;
-                result.BytesCopied += tr.BytesCopied;
+                // ---- 暗号化アーカイブ（間隔が来たものだけ）----
+                if (!dryRun && !result.Cancelled && Archive is { Enabled: true } archive)
+                    RunArchives(archive, result, progress, ct);
+            }
+            finally
+            {
+                _shadow?.Dispose();
+                _shadow = null;
+                _limiter = null;
             }
 
             sw.Stop();
@@ -424,10 +458,109 @@ namespace FilesBackup.Services
             return result;
         }
 
+        /// <summary>間隔によらず、対象のコピー元の暗号化アーカイブを今すぐ作る（設定画面の「今すぐ作成」）</summary>
+        public List<ArchiveService.ArchiveOutcome> CreateArchivesNow(ArchiveConfig archive, CancellationToken ct, IProgress<string>? status = null)
+        {
+            var result = new BackupResult();
+            var progress = status == null ? null : new Progress<BackupProgress>(p => status.Report(p.Current));
+            _limiter = Options.MaxBytesPerSecond > 0 ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+            try
+            {
+                RunArchives(archive, result, progress, ct, force: true);
+            }
+            finally
+            {
+                _limiter = null;
+            }
+            return result.TaskResults.Select(t => new ArchiveService.ArchiveOutcome(t.Source, null, t.FilesCopied, t.BytesCopied, t.Errors,
+                string.IsNullOrEmpty(t.Message) ? $"{t.Source}: {t.Status}" : t.Message)).ToList();
+        }
+
+        private void RunArchives(ArchiveConfig archive, BackupResult result, IProgress<BackupProgress>? progress, CancellationToken ct, bool force = false)
+        {
+            var targets = Tasks.Where(t => t.Archive && !string.IsNullOrWhiteSpace(t.Source))
+                               .GroupBy(t => t.Source, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+            if (targets.Count == 0) return;
+
+            if (string.IsNullOrWhiteSpace(archive.Folder))
+            {
+                Logger.Warn("暗号化アーカイブの保存先が設定されていないため、作成しませんでした");
+                return;
+            }
+
+            string password = Secrets.Unprotect(archive.PasswordProtected);
+            var now = DateTime.Now;
+            foreach (var task in targets)
+            {
+                if (ct.IsCancellationRequested) break;
+                if (!force && !ArchiveService.IsDue(archive, task.Source, now)) continue;
+
+                var tr = new TaskResult { Source = task.Source, Destination = archive.Folder };
+                result.TaskResults.Add(tr);
+                string label = $"{task.Source} → 暗号化アーカイブ";
+                try
+                {
+                    var outcome = ArchiveService.Create(task.Source, archive.Folder, password, now,
+                        f => !IsFileExcluded(f, new Counters()) && !IsOnlineOnly(f.Attributes),
+                        d => !IsDirExcluded(d, new Counters()) && !d.Name.Equals(VersionsFolderName, StringComparison.OrdinalIgnoreCase),
+                        ct,
+                        s => progress?.Report(new BackupProgress(BackupPhase.Copying, label, 0, 0, 0, 0, 0, 0, s)),
+                        _limiter);
+                    tr.FilesCopied = outcome.Files;
+                    tr.BytesCopied = outcome.Bytes;
+                    tr.Errors = outcome.Errors;
+                    tr.Message = outcome.Message;
+                    if (outcome.ZipPath == null)
+                    {
+                        tr.Status = "エラー";
+                        RecordError($"{label}: {outcome.Message}");
+                        Logger.Warn(outcome.Message);
+                    }
+                    else
+                    {
+                        tr.Status = outcome.Errors > 0 ? "完了（エラーあり）" : "完了";
+                        int removed = ArchiveService.Prune(archive.Folder, task.Source, archive.Keep);
+                        if (removed > 0) tr.Message += $" / 古いアーカイブを {removed} 件削除";
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    tr.Status = "中止";
+                    result.Cancelled = true;
+                }
+                catch (Exception ex)
+                {
+                    tr.Status = "エラー";
+                    tr.Message = ex.Message;
+                    tr.Errors++;
+                    RecordError($"{label}: {ex.Message}");
+                    Logger.Error($"暗号化アーカイブを作成できませんでした: {task.Source}", ex);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 定期検証の対象か。相対パスから決まる番号（0～cycle-1）が、日付から決まる番号と一致するファイルを検証する。
+        /// 毎日実行すれば cycle 日で全ファイルを一巡する
+        /// </summary>
+        public static bool IsScrubTarget(string relativePath, int cycle, DateTime day)
+        {
+            if (cycle <= 0) return false;
+            if (cycle == 1) return true;
+            uint h = 2166136261;
+            foreach (char ch in relativePath.ToLowerInvariant())
+            {
+                h ^= ch;
+                h *= 16777619;
+            }
+            int today = (int)((day.Date - new DateTime(2000, 1, 1)).TotalDays % cycle);
+            return h % (uint)cycle == today;
+        }
+
         private sealed class Counters
         {
             public int Scanned, Copied, Skipped, Deleted, Errors, UnreadableDirs, LinksSkipped, UnsupportedNames;
-            public int OnlineOnly, Renamed, Versioned;
+            public int OnlineOnly, Renamed, Versioned, FromShadow, Locked, ScrubChecked, ScrubMismatch;
             public long Bytes, PlannedBytes;
         }
 
@@ -530,6 +663,10 @@ namespace FilesBackup.Services
 
             var c = new Counters();
             var chunk = new List<PlanItem>();
+            var scrub = new List<PlanItem>();   // 定期検証で読み直すファイル（変更が無くコピーしないもの）
+            int scrubCycle = dryRun ? 0 : Math.Max(0, Options.ScrubCycle);
+            DateTime scrubDay = ScrubDayOverride ?? DateTime.Today;
+            _badNamePaths.Clear();
             var mirrorFiles = new List<string>();
             var mirrorDirs = new List<string>();
             bool stoppedForSpace = false;
@@ -584,6 +721,17 @@ namespace FilesBackup.Services
                 CopyChunk(src, dst, versionDir, chunk, dop, c, ct, Report);
                 chunk.Clear();
                 return true;
+            }
+
+            // 定期検証：読み直して内容が違ったファイルをコピーし直す
+            void FlushScrub()
+            {
+                if (scrub.Count == 0) return;
+                var bad = ScrubChunk(src, dst, scrub, dop, c, ct, Report);
+                scrub.Clear();
+                if (bad.Count == 0) return;
+                chunk.AddRange(bad);
+                foreach (var item in bad) Interlocked.Add(ref c.PlannedBytes, item.Size);
             }
 
             // ---- 走査（コピー元とコピー先をフォルダ単位で1回ずつ読む）----
@@ -743,6 +891,13 @@ namespace FilesBackup.Services
                         else
                         {
                             c.Skipped++;
+                            string relPath = isRoot ? file.Name : Path.Combine(rel, file.Name);
+                            if (existing != null && scrubCycle > 0 && !IsOnlineOnly(existing.Attributes) &&
+                                IsScrubTarget(relPath, scrubCycle, scrubDay))
+                            {
+                                scrub.Add(new PlanItem(relPath, isRoot ? dstName : Path.Combine(dstRel, dstName), file.Length, existing.Length));
+                                if (scrub.Count >= 10_000) FlushScrub();
+                            }
                         }
 
                         Report(BackupPhase.Scanning, file.FullName);
@@ -827,6 +982,8 @@ namespace FilesBackup.Services
                 }
 
                 // ---- 残りをコピー ----
+                if (!stoppedForSpace && !aborted)
+                    FlushScrub();
                 if (!stoppedForSpace && !aborted && !Flush())
                     stoppedForSpace = true;
                 if (_connectionLost)
@@ -865,7 +1022,20 @@ namespace FilesBackup.Services
                 var notes = new List<string>();
                 if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
                 if (c.UnsupportedNames > 0)
-                    notes.Add($"コピー先で使えない名前のファイル {c.UnsupportedNames:N0} 件（NAS などは名前の長さや使える文字に制限があります）");
+                {
+                    string? report = WriteBadNameReport(src, dst);
+                    notes.Add($"コピー先で使えない名前のファイル {c.UnsupportedNames:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）" +
+                              (report != null ? $"。一覧: {report}" : ""));
+                }
+                if (c.FromShadow > 0)
+                    notes.Add($"使用中のファイル {c.FromShadow:N0} 件をスナップショットから取得");
+                if (c.Locked > 0)
+                    notes.Add($"使用中でコピーできなかったファイル {c.Locked:N0} 件" +
+                              (Options.UseShadowCopy ? "（管理者権限で動く自動実行では、スナップショットから取得します）" : "（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"));
+                if (c.ScrubChecked > 0)
+                    notes.Add(c.ScrubMismatch > 0
+                        ? $"定期検証 {c.ScrubChecked:N0} 件のうち、内容が違った {c.ScrubMismatch:N0} 件をコピーし直しました"
+                        : $"定期検証 {c.ScrubChecked:N0} 件：すべて一致");
                 if (c.Renamed > 0)
                     notes.Add($"名前を変換して保存 {c.Renamed:N0} 件（NAS で使えない名前のため。変換内容はログに記録）");
                 if (c.OnlineOnly > 0)
@@ -886,6 +1056,8 @@ namespace FilesBackup.Services
                             (c.Versioned > 0 ? $", 前の版を保存{c.Versioned}件" : "") +
                             (c.OnlineOnly > 0 ? $", オンラインのみ{c.OnlineOnly}件" : "") +
                             (c.Renamed > 0 ? $", 名前変換{c.Renamed}件" : "") +
+                            (c.FromShadow > 0 ? $", スナップショットから{c.FromShadow}件" : "") +
+                            (c.ScrubChecked > 0 ? $", 定期検証{c.ScrubChecked}件（不一致{c.ScrubMismatch}件）" : "") +
                             (dryRun ? "（プレビュー）" : ""));
             }
             finally
@@ -938,8 +1110,11 @@ namespace FilesBackup.Services
                     {
                         try
                         {
-                            if (CopyOne(s, d, v))
+                            var outcome = CopyOne(s, d, v);
+                            if (outcome.Versioned)
                                 Interlocked.Increment(ref c.Versioned);
+                            if (outcome.FromShadow)
+                                Interlocked.Increment(ref c.FromShadow);
                             Interlocked.Increment(ref c.Copied);
                             Interlocked.Add(ref c.Bytes, item.Size);
                             break;
@@ -957,7 +1132,15 @@ namespace FilesBackup.Services
                             }
 
                             int n = Interlocked.Increment(ref c.Errors);
-                            if (badName) Interlocked.Increment(ref c.UnsupportedNames);
+                            if (badName)
+                            {
+                                Interlocked.Increment(ref c.UnsupportedNames);
+                                if (_badNamePaths.Count < MaxReportedBadNames) _badNamePaths.Enqueue(d);
+                            }
+                            else if (IsSharingViolation(ex))
+                            {
+                                Interlocked.Increment(ref c.Locked);
+                            }
                             RecordError($"{s} -> {(badName ? "コピー先で使えない名前: " : "")}{ex.Message}");
 
                             // 同じ原因のエラーが大量に出てもログが肥大化しないよう、詳細は先頭だけ書く（件数は集計する）
@@ -981,7 +1164,98 @@ namespace FilesBackup.Services
         /// <summary>
         /// 1ファイルをコピーする。versionPath があれば、上書きする前のファイルをそこへ移して残す（残した場合 true）。
         /// </summary>
-        private bool CopyOne(string src, string dst, string? versionPath)
+        /// <summary>定期検証：コピー元とコピー先を読み直して比べ、内容が違うものを返す（コピーし直す）</summary>
+        private List<PlanItem> ScrubChunk(string srcRoot, string dstRoot, List<PlanItem> items, int dop, Counters c,
+                                          CancellationToken ct, Action<BackupPhase, string, bool> report)
+        {
+            var bad = new ConcurrentBag<PlanItem>();
+            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(dop, 1, 8), CancellationToken = ct };
+            try
+            {
+                Parallel.ForEach(items, options, item =>
+                {
+                    _running.Wait(ct);
+                    string s = Path.Combine(srcRoot, item.SrcRelative);
+                    string d = Path.Combine(dstRoot, item.DstRelative);
+                    try
+                    {
+                        bool same = HashEquals(s, d);
+                        Interlocked.Increment(ref c.ScrubChecked);
+                        if (!same)
+                        {
+                            Interlocked.Increment(ref c.ScrubMismatch);
+                            Logger.Warn($"定期検証: コピー先の内容がコピー元と違うため、コピーし直します: {d}");
+                            bad.Add(item);
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // 使用中などで読めないファイルは、今回は確かめない
+                    }
+                    report(BackupPhase.Copying, $"検証中: {s}", false);
+                });
+            }
+            catch (AggregateException ae) when (ae.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
+            {
+                throw new OperationCanceledException(ct);
+            }
+            return bad.ToList();
+        }
+
+        /// <summary>コピー先で使えない名前のファイルの一覧を、ログのフォルダに書き出す（書き出したパス）</summary>
+        private string? WriteBadNameReport(string src, string dst)
+        {
+            if (_badNamePaths.IsEmpty) return null;
+            try
+            {
+                Directory.CreateDirectory(AppPaths.LogDir);
+                string path = Path.Combine(AppPaths.LogDir, $"unsupported_names_{DateTime.Now:yyyy-MM-dd_HHmmss}.txt");
+                using var writer = new StreamWriter(path, false, new System.Text.UTF8Encoding(true));
+                writer.WriteLine($"# コピー先で使えない名前・長すぎるパスのファイル: {src} -> {dst}");
+                writer.WriteLine("# パスの文字数 / いちばん長い名前の UTF-8 バイト数 / コピー先のパス");
+                writer.WriteLine("# NAS では多くの場合、1つの名前は 255 バイトまでです。深いフォルダは名前を短くするか、浅い場所へ移してください");
+                foreach (var p in _badNamePaths.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    int maxSegment = p.Split('\\').Max(seg => System.Text.Encoding.UTF8.GetByteCount(seg));
+                    writer.WriteLine($"{p.Length}\t{maxSegment}\t{p}");
+                }
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"使えない名前の一覧を書き出せませんでした: {ex.Message}");
+                return null;
+            }
+        }
+
+        private readonly record struct CopyOutcome(bool Versioned, bool FromShadow);
+
+        private static bool IsSharingViolation(Exception ex) =>
+            ex is IOException && (ex.HResult & 0xFFFF) is 32 or 33;
+
+        /// <summary>
+        /// コピー元を読んでコピーする。使用中で読めなければ、スナップショットから読む（読めた場合 fromShadow）。
+        /// 実際に読んだパスを返す（コピー後の確認に使う）
+        /// </summary>
+        private string CopyFromSource(string src, string dst, out bool fromShadow)
+        {
+            fromShadow = false;
+            try
+            {
+                CopyWithRetry(src, dst);
+                return src;
+            }
+            catch (IOException ex) when (IsSharingViolation(ex) && _shadow != null)
+            {
+                string? snap = _shadow.Map(src);
+                if (snap == null) throw;
+                CopyWithRetry(snap, dst);
+                fromShadow = true;
+                return snap;
+            }
+        }
+
+        private CopyOutcome CopyOne(string src, string dst, string? versionPath)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
             bool versioned = false;
@@ -998,15 +1272,16 @@ namespace FilesBackup.Services
             }
 
             bool verifyFailed = false;
+            bool fromShadow;
             try
             {
-                CopyWithRetry(src, dst);
+                string readFrom = CopyFromSource(src, dst, out fromShadow);
 
-                if (Options.VerifyAfterCopy && !HashEquals(src, dst))
+                if (Options.VerifyAfterCopy && !HashEquals(readFrom, dst))
                 {
                     // 一時的な読み書きの不具合に備えて1回だけやり直す
-                    CopyWithRetry(src, dst);
-                    if (!HashEquals(src, dst))
+                    CopyWithRetry(readFrom, dst);
+                    if (!HashEquals(readFrom, dst))
                     {
                         verifyFailed = true;
                         throw new IOException("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）");
@@ -1036,16 +1311,19 @@ namespace FilesBackup.Services
                 throw;
             }
 
-            return versioned;
+            return new CopyOutcome(versioned, fromShadow);
         }
 
-        private static void CopyWithRetry(string src, string dst)
+        private void CopyWithRetry(string src, string dst)
         {
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
-                    File.Copy(src, dst, true);
+                    if (_limiter != null)
+                        _limiter.Copy(src, dst, _runToken);
+                    else
+                        File.Copy(src, dst, true);
                     return;
                 }
                 catch (IOException ex) when (attempt < MaxCopyAttempts && RetryableWin32Errors.Contains(ex.HResult & 0xFFFF))
