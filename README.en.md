@@ -2,8 +2,6 @@
 
 [![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/T2F6280SIU)
-
 English | [日本語](README.md)
 
 FilesBackup is an app for **backing up folders on a Windows PC on a schedule**.
@@ -17,6 +15,16 @@ The app is available in **English and Japanese**. Switch the language in Setting
 > ⚠️ This is a personal project. Don't make it the only backup of important data,
 > and check what it will do with **Check** and **Preview** before you rely on it.
 > **Mirror mode** in particular deletes files in the destination.
+
+## Backup vs. sync tools
+
+If you want files you are editing to stay identical on every machine, a sync tool
+such as Syncthing is the better fit.
+
+FilesBackup is for static files such as assets, photos and finished work: it copies
+them on a schedule and keeps previous versions. Because it doesn't sync continuously,
+an accidental delete or overwrite doesn't spread to the destination right away, and
+the files in the destination can be opened as they are.
 
 ## ⬇️ Download
 
