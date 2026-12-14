@@ -2269,6 +2269,22 @@ namespace FilesBackup
             tglDark.CheckedChanged += (s, e) => { if (tglDark.Checked != Theme.IsDark) BeginInvoke(ToggleTheme); };
             card.Add(tglDark);
             page.Controls.Add(card);
+
+            // 言語（Language）は、どちらの言語でも読めるように両方で書く
+            var language = new Card("言語 / Language");
+            var cmbLanguage = Combo(new[] { "自動（Windows に合わせる） / Auto", "日本語", "English" }, 300);
+            string[] languageValues = { L.Auto, L.Japanese, L.English };
+            int langIndex = Array.IndexOf(languageValues, _appSettings.Language);
+            cmbLanguage.SelectedIndex = langIndex >= 0 ? langIndex : 0;
+            cmbLanguage.SelectedIndexChanged += (s, e) =>
+            {
+                if (cmbLanguage.SelectedIndex < 0 || languageValues[cmbLanguage.SelectedIndex] == _appSettings.Language) return;
+                _appSettings.Language = languageValues[cmbLanguage.SelectedIndex];
+                TrySaveAppSettings();
+                BeginInvoke(ApplyLanguage);
+            };
+            language.Add(cmbLanguage);
+            page.Controls.Add(language);
             return page;
         }
 
@@ -2710,27 +2726,29 @@ namespace FilesBackup
         // トレイ・起動時・終了時
         // ================================================================
 
+        /// <summary>言語を切り替えて、画面とトレイのメニューを作り直す</summary>
+        private void ApplyLanguage()
+        {
+            if (_backupRunning || _startingBackup || _updating)
+            {
+                MessageBox.Show(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            L.Init(_appSettings.Language);
+            var oldMenu = trayIcon.ContextMenuStrip;
+            trayIcon.ContextMenuStrip = BuildTrayMenu();
+            oldMenu?.Dispose();
+            CaptureScheduleUi();
+            BuildUi();
+            Navigate("settings", "general");
+        }
+
         private void InitializeTrayIcon()
         {
-            var menu = new ContextMenuStrip { Font = Theme.Body };
-            menu.Items.Add("開く", null, (s, e) => ShowWindow());
-            menu.Items.Add("今すぐバックアップ", null, async (s, e) =>
-            {
-                ShowWindow();
-                Navigate("backup", "overview");
-                await RunBackupAsync(dryRun: false);
-            });
-            trayCancelItem = new ToolStripMenuItem("バックアップを中止", null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = false };
-            menu.Items.Add(trayCancelItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("更新を確認", null, async (s, e) => await CheckForUpdatesAsync(manual: true));
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("終了", null, (s, e) => ExitApp());
-
             trayIcon = new NotifyIcon
             {
                 Icon = _appIcon,
-                ContextMenuStrip = menu,
+                ContextMenuStrip = BuildTrayMenu(),
                 Text = "FilesBackup",
                 Visible = _screenshotDir == null,
             };
@@ -2742,6 +2760,25 @@ namespace FilesBackup
                 (action ?? ShowWindow)();
             };
             trayIcon.BalloonTipClosed += (s, e) => _balloonAction = null;
+        }
+
+        private ContextMenuStrip BuildTrayMenu()
+        {
+            var menu = new ContextMenuStrip { Font = Theme.Body };
+            menu.Items.Add("開く", null, (s, e) => ShowWindow());
+            menu.Items.Add("今すぐバックアップ", null, async (s, e) =>
+            {
+                ShowWindow();
+                Navigate("backup", "overview");
+                await RunBackupAsync(dryRun: false);
+            });
+            trayCancelItem = new ToolStripMenuItem("バックアップを中止", null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = _backupRunning };
+            menu.Items.Add(trayCancelItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("更新を確認", null, async (s, e) => await CheckForUpdatesAsync(manual: true));
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("終了", null, (s, e) => ExitApp());
+            return menu;
         }
 
         private void ShowBalloon(string title, string text, ToolTipIcon icon, Action? onClick = null)

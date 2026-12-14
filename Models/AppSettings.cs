@@ -1,4 +1,4 @@
-namespace FilesBackup.Models
+﻿namespace FilesBackup.Models
 {
     /// <summary>アプリ自体の設定（app_settings.json）。ユーザーごとに保存する（管理者運用モードでも共通化しない）</summary>
     public class AppSettings
@@ -14,5 +14,8 @@ namespace FilesBackup.Models
 
         /// <summary>「今回はスキップ」したバージョン（このバージョンは自動では知らせない）</summary>
         public string? SkippedVersion { get; set; }
+
+        /// <summary>表示する言語："auto"（Windows の表示言語に合わせる）・"ja"・"en"</summary>
+        public string Language { get; set; } = "auto";
     }
 }

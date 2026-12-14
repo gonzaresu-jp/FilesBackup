@@ -31,6 +31,9 @@ namespace FilesBackup
                 return 0;
             }
 
+            // 表示する言語（日本語 / English）を決める
+            L.Init(ConfigStore.LoadAppSettings().Language);
+
             // 旧バージョンの保存先（exe と同じフォルダの Config）から設定を移行する
             AppPaths.MigrateLegacyConfig();
 

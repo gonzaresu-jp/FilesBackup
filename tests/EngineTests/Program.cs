@@ -15,6 +15,9 @@ internal static class Program
         _root = Path.Combine(Path.GetTempPath(), "fbtest_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_root);
 
+        // 文言は日本語で確かめる（英語の Windows の CI でも同じ）
+        L.Set(english: false);
+
         // 実際の %LocalAppData%\FilesBackup を汚さないよう、テスト用フォルダを使う（AppPaths を触る前に設定する）
         Environment.SetEnvironmentVariable("FILESBACKUP_DATA_DIR", Path.Combine(_root, "appdata"));
 
