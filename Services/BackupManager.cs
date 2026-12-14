@@ -1222,11 +1222,12 @@ namespace FilesBackup.Services
         /// NAS などで使えない名前を、使える名前に変える（使える名前ならそのまま返す）。
         ///  - 使えない文字（" * : &lt; &gt; ? | と制御文字）→ _
         ///  - 末尾のピリオド・空白 → _
-        ///  - UTF-8 で 255 バイトを超える名前 → 拡張子を残して縮め、元の名前から作った短い識別子を付ける（同じ名前は毎回同じ名前になる）
+        ///  - UTF-8 で 255 バイトを超える名前 → 拡張子を残して縮める
+        /// 変換した名前には、必ず元の名前から作った短い識別子（~xxxxxxxx）を付ける。
+        /// これで「foo.」と「foo_」のような名前が同じ名前にならず、同じフォルダに後からファイルが増えても、
+        /// 変換後の名前は毎回同じになる（変換結果が他のファイル名に左右されない）。
         /// </summary>
-        public static string SafeDestName(string name) => SafeDestNameCore(name, forceId: false);
-
-        private static string SafeDestNameCore(string name, bool forceId)
+        public static string SafeDestName(string name)
         {
             var sb = new StringBuilder(name.Length);
             foreach (char ch in name)
@@ -1237,8 +1238,8 @@ namespace FilesBackup.Services
             for (int i = end; i < sb.Length; i++) sb[i] = '_';
 
             string s = sb.ToString();
-            if (!forceId && Encoding.UTF8.GetByteCount(s) <= MaxNameBytes)
-                return s;
+            if (s.Equals(name, StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(s) <= MaxNameBytes)
+                return name;
 
             string id = "~" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
             string ext = Path.GetExtension(s);
@@ -1252,41 +1253,12 @@ namespace FilesBackup.Services
             return stem[..len].TrimEnd(' ', '.') + id + ext;
         }
 
-        /// <summary>
-        /// 同一フォルダ内で名前変換の結果が他項目と衝突しない対応表を作る。
-        /// 変換不要な名前や他の変換結果と重なる場合は、識別子付きの名前を割り当てる。
-        /// </summary>
+        /// <summary>フォルダ内の名前ごとの、コピー先での名前（変換が不要ならそのまま）</summary>
         private static Dictionary<string, string> BuildSafeNameMap(IEnumerable<string> names)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var needConvert = new List<(string Raw, string Candidate)>();
-            var candidateCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
             foreach (var name in names)
-            {
-                string safe = SafeDestName(name);
-                if (safe.Equals(name, StringComparison.Ordinal))
-                {
-                    map[name] = name;
-                    used.Add(name);
-                }
-                else
-                {
-                    needConvert.Add((name, safe));
-                    candidateCounts[safe] = candidateCounts.TryGetValue(safe, out int n) ? n + 1 : 1;
-                }
-            }
-
-            foreach (var (raw, candidate) in needConvert.OrderBy(x => x.Raw, StringComparer.OrdinalIgnoreCase))
-            {
-                string resolved = used.Contains(candidate) || candidateCounts[candidate] > 1
-                    ? SafeDestNameCore(raw, forceId: true)
-                    : candidate;
-                map[raw] = resolved;
-                used.Add(resolved);
-            }
-
+                map[name] = SafeDestName(name);
             return map;
         }
 

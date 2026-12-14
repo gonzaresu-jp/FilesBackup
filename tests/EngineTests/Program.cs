@@ -162,8 +162,8 @@ internal static class Program
     private static void SafeNames()
     {
         Check(BackupManager.SafeDestName("report.txt") == "report.txt", "使える名前はそのまま");
-        Check(BackupManager.SafeDestName("a?b.") == "a_b_", "使えない文字と末尾のピリオド");
-        Check(BackupManager.SafeDestName("name ") == "name_", "末尾の空白");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(BackupManager.SafeDestName("a?b."), "^a_b_~[0-9a-f]{8}$"), "使えない文字と末尾のピリオドは置き換えて識別子を付ける");
+        Check(BackupManager.SafeDestName("name ").StartsWith("name_~") && BackupManager.SafeDestName("name ") != BackupManager.SafeDestName("name."), "末尾の空白・ピリオドは別の名前になる");
 
         string longName = new string('あ', 100) + ".txt";   // UTF-8 で 304 バイト
         string safe = BackupManager.SafeDestName(longName);

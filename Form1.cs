@@ -2062,6 +2062,12 @@ namespace FilesBackup
                         return;
                     }
                     value = IgnoreConfig.NormalizeExtension(value);
+                    if (value.IndexOf('.', 1) >= 0)
+                    {
+                        // ".tar.gz" のような複合拡張子は、保存時と同じくワイルドカード（*.tar.gz）として追加する
+                        kind = IgnoreKind.Pattern;
+                        value = "*" + value;
+                    }
                     break;
 
                 case IgnoreKind.Pattern:
