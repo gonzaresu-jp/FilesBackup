@@ -53,6 +53,7 @@ internal static class Program
             ("オンラインのみのファイルの判定・コピー後の確認", OnlineOnlyAndVerify),
             ("サイズ不一致のコピー・循環リンク防止・失敗時復元・中止時集計", EngineSafetyFixes),
             ("スケジュール開始境界・ネットワークドライブ記憶の整理", SchedulerAndNetworkFixes),
+            ("複合拡張子の除外・名前変換の衝突回避と件数カウント", IgnoreAndSafeNamesFixes),
         };
 
         foreach (var (name, body) in tests)
@@ -161,8 +162,8 @@ internal static class Program
     private static void SafeNames()
     {
         Check(BackupManager.SafeDestName("report.txt") == "report.txt", "使える名前はそのまま");
-        Check(BackupManager.SafeDestName("a?b.") == "a_b_", "使えない文字と末尾のピリオド");
-        Check(BackupManager.SafeDestName("name ") == "name_", "末尾の空白");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(BackupManager.SafeDestName("a?b."), "^a_b_~[0-9a-f]{8}$"), "使えない文字と末尾のピリオドは置き換えて識別子を付ける");
+        Check(BackupManager.SafeDestName("name ").StartsWith("name_~") && BackupManager.SafeDestName("name ") != BackupManager.SafeDestName("name."), "末尾の空白・ピリオドは別の名前になる");
 
         string longName = new string('あ', 100) + ".txt";   // UTF-8 で 304 バイト
         string safe = BackupManager.SafeDestName(longName);
@@ -191,6 +192,7 @@ internal static class Program
         m2.ConvertNamesOverride = true;
         var r2 = m2.ExecuteAllWithResult();
         Check(r2.FilesCopied == 0 && r2.FilesDeleted == 0 && File.Exists(Path.Combine(dst, safe)), "2回目はコピーせず、ミラーでも消さない");
+        Check(!r2.TaskResults[0].Message.Contains("名前を変換"), "2回目（差分なし）は名前変換件数を計上しない");
     }
 
     private static void UnreachableDestinationPostponed()
@@ -331,6 +333,44 @@ internal static class Program
         // 3. 未作成サブフォルダでも空き容量を取得できる
         long space = NetworkPaths.GetFreeSpace(Path.Combine(_root, "not_created_yet", "deep"));
         Check(space > 0, "未作成フォルダでも親から空き容量を取得できる");
+    }
+
+    private static void IgnoreAndSafeNamesFixes()
+    {
+        // 1. 複合拡張子（*.tar.gz / .tar.gz）は Extensions ではなく Patterns に分類され、正しく除外される
+        Check(!IgnoreConfig.IsExtension("*.tar.gz") && !IgnoreConfig.IsExtension(".tar.gz"), "複合拡張子は単一拡張子として誤分類しない");
+        Check(IgnoreConfig.IsExtension("*.tmp") && IgnoreConfig.IsExtension(".tmp"), "通常の拡張子は拡張子として判定する");
+
+        var cfg = new IgnoreConfig
+        {
+            Paths = { "*.tar.gz" },
+            Extensions = { ".log.bak", ".tmp" },
+        }.Normalize();
+        Check(cfg.Extensions.SequenceEqual(new[] { ".tmp" }), "単一拡張子だけ Extensions に残る");
+        Check(cfg.Patterns.Contains("*.tar.gz") && cfg.Patterns.Contains("*.log.bak"), "複合拡張子は Patterns に振り分けられる");
+
+        string src = D("ign2_src"), dst = Path.Combine(_root, "ign2_dst");
+        F(Path.Combine(src, "keep.txt"), "ok");
+        F(Path.Combine(src, "plain.gz"), "ok");
+        F(Path.Combine(src, "archive.tar.gz"), "skip");
+        F(Path.Combine(src, "sub", "nested.tar.gz"), "skip");
+        F(Path.Combine(src, "app.log.bak"), "skip");
+        F(Path.Combine(src, "temp.tmp"), "skip");
+
+        var r = M(new[] { (src, dst) }, cfg).ExecuteAllWithResult();
+        var copied = Directory.GetFiles(dst, "*", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(dst, f))
+            .OrderBy(x => x)
+            .ToList();
+        Check(copied.SequenceEqual(new[] { "keep.txt", "plain.gz" }),
+            $"複合拡張子のみ除外し単一 .gz は残す（{string.Join(", ", copied)}）");
+
+        // 2. 名前変換で衝突する候補（foo_ / foo. / foo ）が一意な変換名に分かれる
+        var buildMap = typeof(BackupManager).GetMethod("BuildSafeNameMap", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var map = (Dictionary<string, string>)buildMap.Invoke(null, new object[] { new[] { "foo_", "foo.", "foo " } })!;
+        Check(map["foo_"] == "foo_", "変換不要なファイル名はそのまま維持する");
+        Check(map.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3,
+            $"衝突する変換候補が一意になる（{string.Join(", ", map.Values)}）");
     }
 
     private static void Junction(string link, string target)

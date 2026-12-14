@@ -663,14 +663,26 @@ namespace FilesBackup.Services
                     ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     : null;
 
+                // 名前変換時の衝突（例: "foo." と "foo_" が同じ名前になる等）を防ぐための対応表
+                Dictionary<string, string>? fileNameMap = convertNames
+                    ? BuildSafeNameMap(files.Select(f => f.Name))
+                    : null;
+                Dictionary<string, string>? dirNameMap = convertNames
+                    ? BuildSafeNameMap(dirs.Select(d => d.Name))
+                    : null;
+
                 foreach (var file in files)
                 {
                     c.Scanned++;
 
+                    string safeFileName = fileNameMap != null && fileNameMap.TryGetValue(file.Name, out var mappedFile)
+                        ? mappedFile
+                        : file.Name;
+
                     if (srcFileNames != null)
                     {
                         srcFileNames.Add(file.Name);
-                        if (convertNames) srcFileNames.Add(SafeDestName(file.Name));
+                        if (convertNames) srcFileNames.Add(safeFileName);
                     }
 
                     if (IsFileExcluded(file, c))
@@ -691,15 +703,10 @@ namespace FilesBackup.Services
                     string dstName = file.Name;
                     FileInfo? existing = null;
                     dstFiles?.TryGetValue(file.Name, out existing);
-                    if (existing == null && convertNames)
+                    if (existing == null && convertNames && !safeFileName.Equals(file.Name, StringComparison.Ordinal))
                     {
-                        string safe = SafeDestName(file.Name);
-                        if (!safe.Equals(file.Name, StringComparison.Ordinal))
-                        {
-                            dstName = safe;
-                            dstFiles?.TryGetValue(safe, out existing);
-                            c.Renamed++;
-                        }
+                        dstName = safeFileName;
+                        dstFiles?.TryGetValue(safeFileName, out existing);
                     }
 
                     bool needsCopy;
@@ -716,8 +723,12 @@ namespace FilesBackup.Services
 
                     if (needsCopy)
                     {
-                        if (dstName != file.Name && c.Renamed <= MaxLoggedErrorsPerTask)
-                            Logger.Info($"名前を変換して保存: {file.FullName} → {dstName}");
+                        if (dstName != file.Name)
+                        {
+                            c.Renamed++;
+                            if (c.Renamed <= MaxLoggedErrorsPerTask)
+                                Logger.Info($"名前を変換して保存: {file.FullName} → {dstName}");
+                        }
                         chunk.Add(new PlanItem(
                             isRoot ? file.Name : Path.Combine(rel, file.Name),
                             isRoot ? dstName : Path.Combine(dstRel, dstName),
@@ -761,7 +772,8 @@ namespace FilesBackup.Services
                         foreach (var d in dirs)
                         {
                             srcDirNames.Add(d.Name);
-                            if (convertNames) srcDirNames.Add(SafeDestName(d.Name));
+                            if (dirNameMap != null && dirNameMap.TryGetValue(d.Name, out var mappedDir))
+                                srcDirNames.Add(mappedDir);
                         }
                         foreach (var dd in dstDirs)
                         {
@@ -800,14 +812,12 @@ namespace FilesBackup.Services
 
                     // フォルダ名も、コピー先に元の名前のフォルダが無ければ使える名前に変える
                     string dstName = dir.Name;
-                    if (convertNames)
+                    if (dirNameMap != null && dirNameMap.TryGetValue(dir.Name, out var safeDir) &&
+                        !safeDir.Equals(dir.Name, StringComparison.Ordinal) && !Directory.Exists(Path.Combine(dstDir, dir.Name)))
                     {
-                        string safe = SafeDestName(dir.Name);
-                        if (!safe.Equals(dir.Name, StringComparison.Ordinal) && !Directory.Exists(Path.Combine(dstDir, dir.Name)))
-                        {
-                            dstName = safe;
+                        dstName = safeDir;
+                        if (!Directory.Exists(Path.Combine(dstDir, safeDir)))
                             c.Renamed++;
-                        }
                     }
 
                     stack.Push((isRoot ? dir.Name : Path.Combine(rel, dir.Name),
@@ -1212,7 +1222,10 @@ namespace FilesBackup.Services
         /// NAS などで使えない名前を、使える名前に変える（使える名前ならそのまま返す）。
         ///  - 使えない文字（" * : &lt; &gt; ? | と制御文字）→ _
         ///  - 末尾のピリオド・空白 → _
-        ///  - UTF-8 で 255 バイトを超える名前 → 拡張子を残して縮め、元の名前から作った短い識別子を付ける（同じ名前は毎回同じ名前になる）
+        ///  - UTF-8 で 255 バイトを超える名前 → 拡張子を残して縮める
+        /// 変換した名前には、必ず元の名前から作った短い識別子（~xxxxxxxx）を付ける。
+        /// これで「foo.」と「foo_」のような名前が同じ名前にならず、同じフォルダに後からファイルが増えても、
+        /// 変換後の名前は毎回同じになる（変換結果が他のファイル名に左右されない）。
         /// </summary>
         public static string SafeDestName(string name)
         {
@@ -1225,8 +1238,8 @@ namespace FilesBackup.Services
             for (int i = end; i < sb.Length; i++) sb[i] = '_';
 
             string s = sb.ToString();
-            if (Encoding.UTF8.GetByteCount(s) <= MaxNameBytes)
-                return s;
+            if (s.Equals(name, StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(s) <= MaxNameBytes)
+                return name;
 
             string id = "~" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..8].ToLowerInvariant();
             string ext = Path.GetExtension(s);
@@ -1238,6 +1251,15 @@ namespace FilesBackup.Services
             while (len > 0 && Encoding.UTF8.GetByteCount(stem.AsSpan(0, len)) > budget) len--;
             if (len > 0 && char.IsHighSurrogate(stem[len - 1])) len--;   // サロゲートペアを分断しない
             return stem[..len].TrimEnd(' ', '.') + id + ext;
+        }
+
+        /// <summary>フォルダ内の名前ごとの、コピー先での名前（変換が不要ならそのまま）</summary>
+        private static Dictionary<string, string> BuildSafeNameMap(IEnumerable<string> names)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in names)
+                map[name] = SafeDestName(name);
+            return map;
         }
 
         /// <summary>ドライブ（共有）の直下にあるか</summary>
@@ -1428,7 +1450,8 @@ namespace FilesBackup.Services
         private static Regex GlobToRegex(string glob)
         {
             string g = glob.Replace('\\', '/');
-            var sb = new StringBuilder("^");
+            // パス区切りを含まないパターン（例: *.tar.gz）は、任意のフォルダ配下の名前にも一致させる
+            var sb = new StringBuilder(g.Contains('/') ? "^" : "^(?:.*/)?");
 
             for (int i = 0; i < g.Length; i++)
             {
