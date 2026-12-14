@@ -1,4 +1,4 @@
-; FilesBackup のインストーラー（Inno Setup 6）
+﻿; FilesBackup のインストーラー（Inno Setup 6）
 ; ビルド: ISCC.exe /DAppVersion=2.3.0 /DSourceDir=<publish フォルダ> installer\FilesBackup.iss
 ; 出力:   installer\Output\FilesBackup-Setup.exe
 
@@ -50,8 +50,23 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 
+; 表示する言語は Windows の表示言語から選ぶ（確認の画面は出さない）。日本語以外の Windows では英語（先頭の言語）になる
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=no
+UsePreviousLanguage=no
+
 [Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[CustomMessages]
+; .NET 8 デスクトップ ランタイムが無いときの確認（3 行に分けて、改行でつなぐ）
+english.RuntimeRequired1=FilesBackup requires the ".NET 8 Desktop Runtime".
+english.RuntimeRequired2=Open the download page?
+english.RuntimeRequired3=Install the runtime, then run this installer again.
+japanese.RuntimeRequired1=FilesBackup の実行には「.NET 8 デスクトップ ランタイム」が必要です。
+japanese.RuntimeRequired2=ダウンロードページを開きますか？
+japanese.RuntimeRequired3=ランタイムを入れてから、もう一度このインストーラーを実行してください。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -94,9 +109,9 @@ begin
   begin
     if not WizardSilent() then
     begin
-      if MsgBox('FilesBackup の実行には「.NET 8 デスクトップ ランタイム」が必要です。' + #13#10 +
-                'ダウンロードページを開きますか？' + #13#10#13#10 +
-                'ランタイムを入れてから、もう一度このインストーラーを実行してください。',
+      if MsgBox(CustomMessage('RuntimeRequired1') + #13#10 +
+                CustomMessage('RuntimeRequired2') + #13#10#13#10 +
+                CustomMessage('RuntimeRequired3'),
                 mbConfirmation, MB_YESNO) = IDYES then
         ShellExec('open', 'https://dotnet.microsoft.com/download/dotnet/8.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
     end;
