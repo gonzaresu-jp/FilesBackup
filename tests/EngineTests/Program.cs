@@ -293,6 +293,8 @@ internal static class Program
         var r4 = t4.Result;
         Check(r4.Cancelled && r4.FilesCopied >= 1 && r4.BytesCopied >= 4096 && r4.TaskResults[0].FilesCopied == r4.FilesCopied,
             $"途中中止でもコピー済み件数・容量を記録（{r4.FilesCopied}件, {r4.BytesCopied}B）");
+    }
+
     private static void SchedulerAndNetworkFixes()
     {
         // 1. StartBoundary は過ぎた時刻なら翌日になる
