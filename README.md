@@ -340,7 +340,7 @@ README の画面写真は、サンプルの設定を入れたフォルダを `FI
 アプリのアイコン（`Assets\app.ico`）は、画面のロゴと同じ図形から作っています。作り直すときは次のように実行します。
 
 ```powershell
-.\bin\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
+.\bin\Release\net8.0-windows10.0.19041.0\FilesBackup.exe --make-icon Assets\app.ico
 ```
 
 ## Microsoft Store 用パッケージの作成
@@ -358,7 +358,7 @@ pwsh packaging\build-bundle.ps1            # x64 と ARM64 をまとめた .msix
 Store 用の画像（タイルやロゴ）は、次のように作り直せます。
 
 ```powershell
-.\bin\Release\net8.0-windows\FilesBackup.exe --make-store-images packaging\Images
+.\bin\Release\net8.0-windows10.0.19041.0\FilesBackup.exe --make-store-images packaging\Images
 ```
 
 ## リリース手順
