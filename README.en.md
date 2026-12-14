@@ -12,7 +12,7 @@ It registers with Windows Task Scheduler so backups can run daily, weekly or at 
 
 The app is available in **English and Japanese**. Switch the language in Settings → General → Language. By default it follows the Windows display language.
 
-> ⚠️ This is a personal project. Don't make it the only backup of important data,
+> Note: This is a personal project. Don't make it the only backup of important data,
 > and check what it will do with **Check** and **Preview** before you rely on it.
 > **Mirror mode** in particular deletes files in the destination.
 
@@ -26,7 +26,7 @@ them on a schedule and keeps previous versions. Because it doesn't sync continuo
 an accidental delete or overwrite doesn't spread to the destination right away, and
 the files in the destination can be opened as they are.
 
-## ⬇️ Download
+## Download
 
 Download `FilesBackup-Setup.exe` from the [latest release](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) and run it.
 The [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) is required
@@ -40,12 +40,38 @@ See "Installation" below for details.
   Your settings, logs, history and backed-up files are never sent anywhere
 - Changes: [CHANGELOG.md](CHANGELOG.md)
 
-## 🧩 Features
+## Installation
+
+On the installer's first screen, choose where to install:
+
+- **All users** (default): installs to `C:\Program Files\FilesBackup`. Requires administrator privileges, and each update shows a UAC prompt.
+- **Only me**: installs to `%LocalAppData%\Programs\FilesBackup`. No administrator privileges needed, and updates proceed without prompts.
+
+The installer is shown in English or Japanese, following the Windows display language.
+After installation, the app updates itself.
+
+> The installer isn't code-signed, so when you download and run it Windows may show "Windows protected your PC".
+> If so, click "More info" → "Run anyway". This doesn't appear for the app's automatic updates.
+
+Without the installer, you can unzip `FilesBackup.zip` anywhere and run `FilesBackup.exe` (in that case, updates replace the files in that folder).
+
+The app normally runs without administrator privileges. To back up folders that require them, restart as administrator from Settings → Privileges.
+
+## Uninstallation
+
+Uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.
+This also removes the sign-in startup entry and the Task Scheduler task (**FilesBackupAutoTask**).
+Settings, logs and history are kept; delete `%LocalAppData%\FilesBackup` if you don't need them.
+
+If you used the zip version, turn off "Start at sign-in" in Settings → General, exit from the tray,
+then delete the folder and the **FilesBackupAutoTask** task in Task Scheduler.
+
+## Features
 
 The window is laid out in three parts: icons on the far left switch pages, the second column lists items, and the right side shows and edits the selected item.
 There are light and dark modes (toggle with the button at the bottom left; at startup the app follows the Windows setting).
 
-### 1. Backup
+### Backup
 
 ![Backup](docs/backup.png)
 
@@ -64,7 +90,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Select a job in the list to change its source or destination, reorder it or delete it.
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
-### 2. Schedule
+### Schedule
 
 ![Schedule](docs/schedule.png)
 
@@ -75,7 +101,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - If a scheduled run ends abnormally, it is retried every 15 minutes, up to 3 times.
 - Shows the registration status (next and last run, privileges) and the result of the last backup.
 
-### 3. Exclusions
+### Exclusions
 
 ![Exclusions](docs/ignore.png)
 
@@ -90,7 +116,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - **Junctions and symbolic links are not followed by default** (you can choose to follow them).
 - `System Volume Information`, `$RECYCLE.BIN`, `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` at the root of each drive are always excluded.
 
-### 4. History
+### History
 
 ![History](docs/history.png)
 
@@ -101,7 +127,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Logs (`%LocalAppData%\FilesBackup\Logs\backup_YYYY-MM-DD.log`) are deleted automatically after 30 days.
   When many errors share the same cause, only the first 200 are logged in detail (all of them are counted).
 
-### 5. Settings
+### Settings
 
 - Open the storage folder, **import/export settings**, **restart as administrator**, and switch **administrator mode**.
 - **Language**: in Settings → General → Language, choose Auto (follows the Windows display language), 日本語 or English.
@@ -175,7 +201,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Open the ZIP with **software that supports AES, such as 7-Zip** (the ZIP viewer built into Windows can't open it).
   If you forget the password, nobody can open it, so keep a copy somewhere else.
 
-### 6. Restore
+### Restore
 
 - Choose Restore on the left, then pick the backup (job) to restore from.
 - Under **Point in time**, choose the current backup or a previous version kept by versioning ("Versions before …"), then browse the folders and select files and folders (multiple selection is supported).
@@ -184,7 +210,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - **Versions of this file**: lists the current backup and the previous versions of the selected file, and restores the one you choose.
 - Files that were renamed for a NAS (with a `~<id>` suffix) are restored under the converted name.
 
-### 7. Runs in the system tray
+### Runs in the system tray
 
 - **Starts when you sign in to Windows and stays in the system tray** (without opening a window; turn this off in Settings → General).
 - Closing or minimizing the window doesn't quit the app; it stays in the tray. Click the tray icon to open it.
@@ -194,7 +220,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - While idle in the tray, the app doesn't build its window and returns unused memory to the OS, so it uses only a few MB to about 20 MB
   (the window is built when you open it and discarded when you close it; memory use during a backup grows with the number of files).
 
-### 8. Automatic updates
+### Automatic updates
 
 - Checks GitHub for the latest release once a day (check manually or turn this off in Settings → Updates).
 - When a new version is available, you are told in a tray notification and in the window. **Click "Update" and the download, installation and restart happen automatically.**
@@ -205,7 +231,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Dark mode](docs/backup_dark.png)
 
-## 🛡️ Safety behaviour
+## Safety behaviour
 
 - **Jobs whose source can't be found are skipped**, and the other jobs still run to the end.
 - Jobs whose **destination is inside the source** (which would copy forever) or that target **the root of the system drive, Windows or Program Files** can't be saved or run.
@@ -219,7 +245,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Jobs whose drive or NAS can't be reached are postponed, so the history isn't flooded with errors.
 - Scheduled and manual runs never run at the same time.
 
-## ⚙️ Settings files
+## Settings files
 
 Settings are stored in `%LocalAppData%\FilesBackup\Config` (earlier versions stored them in a `Config` folder next to the exe; they are copied over automatically on first start and the old files are left in place).
 
@@ -285,35 +311,7 @@ Settings → Export settings saves all settings to a single JSON file.
 
 On import, the format version and dangerous settings (such as a destination inside the source) are checked before anything is overwritten.
 
-## 📦 Installation
-
-1. Open the latest version on the [Releases page](https://github.com/gonzaresu-jp/FilesBackup/releases/latest)
-2. Download `FilesBackup-Setup.exe` and run it
-3. On the first screen, choose where to install
-   - **All users** (default): installs to `C:\Program Files\FilesBackup`. Requires administrator privileges, and each update shows a UAC prompt.
-   - **Only me**: installs to `%LocalAppData%\Programs\FilesBackup`. No administrator privileges needed, and updates proceed without prompts.
-
-The installer is shown in English or Japanese, following the Windows display language.
-The [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) is required (the installer tells you if it is missing).
-After installation, the app updates itself.
-
-> The installer isn't code-signed, so when you download and run it Windows may show "Windows protected your PC".
-> If so, click "More info" → "Run anyway". This doesn't appear for the app's automatic updates.
-
-Without the installer, you can unzip `FilesBackup.zip` anywhere and run `FilesBackup.exe` (in that case, updates replace the files in that folder).
-
-The app normally runs without administrator privileges. To back up folders that require them, restart as administrator from Settings → Privileges.
-
-## ❌ Uninstallation
-
-Uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.
-This also removes the sign-in startup entry and the Task Scheduler task (**FilesBackupAutoTask**).
-Settings, logs and history are kept; delete `%LocalAppData%\FilesBackup` if you don't need them.
-
-If you used the zip version, turn off "Start at sign-in" in Settings → General, exit from the tray,
-then delete the folder and the **FilesBackupAutoTask** task in Task Scheduler.
-
-## 🛠️ Building and testing
+## Building and testing
 
 ```powershell
 dotnet build FilesBackup.csproj -c Release
@@ -335,7 +333,7 @@ The app icon (`Assets\app.ico`) is drawn from the same shape as the logo in the 
 .\bin\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
 ```
 
-## 🚀 Publishing a release (delivering automatic updates)
+## Publishing a release
 
 Bump `Version` in `FilesBackup.csproj`, describe the changes in `CHANGELOG.md`, commit, and push a tag with the same number.
 GitHub Actions (`.github/workflows/release.yml`) then runs the tests, builds the app and the installer,
@@ -354,55 +352,7 @@ git push origin v2.1.0
 Tags must be `v` + the version number (e.g. `v2.1.0`). Other tags and pre-releases are not offered as automatic updates.
 If the tag doesn't match `Version` in `FilesBackup.csproj`, the Release workflow fails.
 
-## 🗺️ Improvement log
-
-These are improvements identified since the first version, all of which have been implemented.
-Please send new requests through an [Issue](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose).
-
-### 0. Immediate (stability and safety)
-- [x] **Skip missing sources** and carry on
-- [x] **Block copying into the source itself** (warned on save and at run time, and not run)
-- [x] **Don't follow junctions/symbolic links by default** (can be enabled)
-- [x] **Asynchronous UI** (usable while running, can be cancelled)
-- [x] **Better exception handling** (unreadable folders or path problems don't crash the app; the cause and path are logged)
-
-### 1. Security and privileges
-- [x] **Optional scheduler privileges** (standard by default, "highest privileges" only when needed; existing setups keep highest privileges)
-- [x] **New settings location** (per user in `%LocalAppData%`, migrated automatically from the old location)
-- [x] **Administrator mode** (stored in `%ProgramData%`, shared by all users)
-- [x] **Named pipe input validation** (only the same user can connect; anything other than "SHOW" is discarded)
-- [x] **Destination blocklist** (root of the system drive, Windows, Program Files)
-
-### 2. Performance and scale
-- [x] **Parallel copies** ("Auto" decides from the drive type: 1 for HDDs, 4 for SSDs and NAS; 1–8 can also be set manually)
-- [x] **Long paths** (paths over 260 characters, when Windows long path support is enabled)
-- [x] **Tolerance in timestamp comparison** (±2 seconds)
-- [x] **Log rotation** (deleted automatically after 30 days)
-- [x] **Better change detection**: optional hash comparison
-- [x] **Faster scanning**: the source and destination are read once per folder (previously the whole drive was scanned three times)
-
-### 3. Filters and exclusions
-- [x] **Separate schema for extensions and paths** (`Paths`, `Extensions`, `Patterns`, `FolderNames`)
-- [x] **Wildcard/glob** support
-- [x] **Optional skipping of hidden/system files**
-
-### 4. Scheduling and operation
-- [x] **Catch up on missed runs** (run as soon as possible by Task Scheduler, plus a notice when the app opens)
-- [x] **Run only on AC power / wake to run**
-- [x] **Retry/backoff** (up to 3 times per file; failed scheduled runs retried every 15 minutes, up to 3 times)
-- [x] **Run history view** (with details)
-
-### 5. UX and usability
-- [x] **Preview (dry run)**
-- [x] **Progress bar / current file / estimated time left** (the estimate is per job, based on the file count from the previous run)
-- [x] **Redesigned window** (new design built from an icon bar, lists and cards; light/dark)
-- [x] **System tray** (starts at sign-in, notifications, tray menu)
-- [x] **Automatic updates** (downloaded from GitHub Releases, verified and installed)
-- [x] **Cancel/pause/resume**
-- [x] **Pre-run check** (`dst` inside `src`, not writable, missing drive, etc.)
-- [x] **Import/export of settings** (JSON schema shown above)
-
-## 💬 Support
+## Support
 
 - Bug reports and requests: [GitHub Issues](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose)
   (this is a personal project, so replies may take a few days)
@@ -411,7 +361,7 @@ Please send new requests through an [Issue](https://github.com/gonzaresu-jp/File
 
   [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/T2F6280SIU)
 
-## 📄 License
+## License
 
 FilesBackup is released under the [MIT License](LICENSE). You may use, modify and redistribute the code.
 The "FilesBackup" name and icon are not covered by the license, though,
