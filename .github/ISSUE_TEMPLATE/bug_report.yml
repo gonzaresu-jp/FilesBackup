@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: FilesBackup のバージョン
-      placeholder: 例 2.4.0
+      placeholder: 例 2.4.1
     validations:
       required: true
   - type: input
