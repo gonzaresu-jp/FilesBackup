@@ -35,19 +35,11 @@ namespace FilesBackup
         private bool _trayHintShown;
         private Action? _balloonAction;             // 通知をクリックしたときの動作
         private readonly System.Windows.Forms.Timer _startupTimer = new() { Interval = 1500 };
-        private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60 * 60 * 1000 };
+        private readonly System.Windows.Forms.Timer _trimTimer = new() { Interval = 60 * 60 * 1000 };
 
-        // ---- アプリ設定・アップデート ----
+        // ---- アプリ設定 ----
         private AppSettings _appSettings = new();
-        private UpdateInfo? _update;
-        private bool _updating;
-        private Card bannerUpdate = null!;
-        private ThemedLabel lblBannerUpdate = null!;
-        private ModernButton btnBannerUpdate = null!;
-        private ThemedLabel lblUpdateStatus = null!, lblUpdateNotes = null!;
-        private ModernButton btnInstallUpdate = null!, btnCheckUpdate = null!;
-        private ThinProgress updateProgress = null!;
-        private ToggleSwitch tglAutoUpdate = null!, tglStartup = null!;
+        private ToggleSwitch tglStartup = null!;
 
         // ---- 骨組み ----
         private NavRail rail = null!;
@@ -154,12 +146,9 @@ namespace FilesBackup
                 if (!_allowVisible) CreateHandle();
                 _startupTimer.Tick += StartupTimer_Tick;
                 _startupTimer.Start();
-                _updateTimer.Tick += async (s, e) =>
-                {
-                    await CheckForUpdatesAsync(manual: false);
-                    if (!Visible && !_backupRunning) MemoryTrimmer.Trim();
-                };
-                _updateTimer.Start();
+                // 待機中に増えたメモリをときどき返す
+                _trimTimer.Tick += (s, e) => { if (!Visible && !_backupRunning) MemoryTrimmer.Trim(); };
+                _trimTimer.Start();
                 StartHealthMonitor();
             }
         }
@@ -288,7 +277,6 @@ namespace FilesBackup
             _uiBuilt = true;
 
             UpdateTiles();
-            UpdateUpdateUi();
             SetRunningUi(_backupRunning, _runningDryRun);
             Navigate(_page, _sideKey);
         }
@@ -299,7 +287,7 @@ namespace FilesBackup
         /// </summary>
         private void ReleaseUiIfIdle()
         {
-            if (!_uiBuilt || _backupRunning || _startingBackup || _updating || _restoring || _archiving || Visible || _screenshotDir != null) return;
+            if (!_uiBuilt || _backupRunning || _startingBackup || _restoring || _archiving || Visible || _screenshotDir != null) return;
 
             CaptureScheduleUi();
             SuspendLayout();
@@ -641,8 +629,7 @@ namespace FilesBackup
                     side.SetEntries(L.T("設定"), new[]
                     {
                         SideEntry.Item("general", Glyph.Brush, L.T("一般")),
-                        SideEntry.Item("update", Glyph.Download, L.T("アップデート"), _update != null ? L.T("新しい版") : "",
-                            countColor: _update != null ? Theme.Accent : null),
+                        SideEntry.Item("update", Glyph.Download, L.T("アップデート"), ""),
                         SideEntry.Item("protection", Glyph.History, L.T("保護とネットワーク"), _options.KeepVersions ? "" : L.T("オフ")),
                         SideEntry.Item("notify", Glyph.Warning, L.T("通知"),
                             _health?.Level == AlertService.Level.Problem ? L.T("要確認") : "",
@@ -715,7 +702,7 @@ namespace FilesBackup
 
         private void ToggleTheme()
         {
-            if (_backupRunning || _startingBackup || _updating)
+            if (_backupRunning || _startingBackup)
             {
                 MessageBox.Show(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -743,24 +730,6 @@ namespace FilesBackup
             bannerUnsaved.Add(bannerRow);
             bannerUnsaved.Visible = _tasksDirty;
             page.Controls.Add(bannerUnsaved);
-
-            // アップデートのお知らせ
-            bannerUpdate = new Card { FillColor = Theme.AccentSoft, BorderColor = Theme.AccentSoft };
-            bannerUpdate.Body.BackColor = Theme.AccentSoft;
-            var updateRow = new RowPanel { Height = S(38), BackColor = Theme.AccentSoft };
-            lblBannerUpdate = Label("", height: 24);
-            updateRow.AddFill(lblBannerUpdate);
-            updateRow.AddRight(Btn(L.T("あとで"), click: (s, e) =>
-            {
-                if (_update != null) _appSettings.SkippedVersion = _update.Version.ToString();
-                TrySaveAppSettings();
-                bannerUpdate.Visible = false;
-            }));
-            btnBannerUpdate = Btn(L.T("更新する"), Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync());
-            updateRow.AddRight(btnBannerUpdate);
-            bannerUpdate.Add(updateRow);
-            bannerUpdate.Visible = false;
-            page.Controls.Add(bannerUpdate);
 
             // 実行
             var run = new Card(L.T("実行"), L.T("「事前チェック」と「プレビュー」で、実行前に内容を確認できます"));
@@ -1901,7 +1870,7 @@ namespace FilesBackup
         {
             try
             {
-                SchedulerService.Register(config, Application.ExecutablePath);
+                SchedulerService.Register(config, PackageInfo.LaunchPath);
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
                 if (showMessage)
@@ -1955,7 +1924,7 @@ namespace FilesBackup
             {
                 sb.AppendLine(L.F("登録済み（{0}）　次回: {1}　前回: {2}", L.T(status.RunLevel), FormatDate(status.NextRun), FormatDate(status.LastRun)));
                 if (!string.IsNullOrEmpty(status.ExecutablePath) &&
-                    !string.Equals(status.ExecutablePath, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(status.ExecutablePath, PackageInfo.LaunchPath, StringComparison.OrdinalIgnoreCase))
                     sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
             }
 
@@ -2260,7 +2229,7 @@ namespace FilesBackup
                 _appSettings.StartWithWindows = tglStartup.Checked;
                 TrySaveAppSettings();
                 if (AppPaths.IsOverridden) return;
-                try { StartupRegistration.Apply(_appSettings.StartWithWindows, Application.ExecutablePath); }
+                try { StartupRegistration.Apply(_appSettings.StartWithWindows, PackageInfo.LaunchPath); }
                 catch (Exception ex) { ShowError(L.T("自動起動の設定に失敗しました"), ex); }
             };
             startup.Add(tglStartup,
@@ -2296,30 +2265,36 @@ namespace FilesBackup
         private Control BuildSettingsUpdate()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader(L.T("アップデート"), L.F("今のバージョン: {0}", UpdateService.CurrentVersion)));
+            page.Controls.Add(new PageHeader(L.T("アップデート"), L.F("今のバージョン: {0}", AppVersion)));
 
-            var card = new Card(L.T("新しいバージョン"), L.T("GitHub で公開されている最新版を確認します"));
-            lblUpdateStatus = Label("", height: 24);
-            lblUpdateNotes = Label("", ThemedLabel.Style.Small, 110);
-            lblUpdateNotes.Visible = false;
-            updateProgress = new ThinProgress { Height = S(6), Visible = false };
-            btnCheckUpdate = Btn(L.T("更新を確認"), Glyph.Refresh, click: async (s, e) => await CheckForUpdatesAsync(manual: true));
-            btnInstallUpdate = Btn(L.T("更新する"), Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync());
-            btnInstallUpdate.Visible = false;
+            var card = new Card(L.T("Microsoft Store"), L.T("新しいバージョンは Microsoft Store から自動で配信されます"));
+            card.Add(Label(L.T("Microsoft Store アプリの「ライブラリ」で、更新を今すぐ確認することもできます。"), ThemedLabel.Style.Small, 20));
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddLeft(btnCheckUpdate).AddRight(btnInstallUpdate);
-            card.Add(lblUpdateStatus, updateProgress, lblUpdateNotes, row);
+            row.AddLeft(Btn(L.T("Microsoft Store で開く"), Glyph.Download, click: (s, e) => OpenStorePage()));
+            card.Add(row);
             page.Controls.Add(card);
-
-            var auto = new Card(L.T("自動で確認"));
-            tglAutoUpdate = Toggle(L.T("新しいバージョンを自動で確認する（1日1回）"),
-                L.T("見つかったらトレイの通知でお知らせします。「更新する」を押すと、ダウンロードからインストールまで自動で行います"));
-            tglAutoUpdate.Checked = _appSettings.AutoCheckUpdates;
-            tglAutoUpdate.CheckedChanged += (s, e) => { _appSettings.AutoCheckUpdates = tglAutoUpdate.Checked; TrySaveAppSettings(); };
-            auto.Add(tglAutoUpdate,
-                Label(L.T("更新前のバージョンは %LocalAppData%\\FilesBackup\\InstallBackup に保存します"), ThemedLabel.Style.Small, 20));
-            page.Controls.Add(auto);
             return page;
+        }
+
+        /// <summary>アプリのバージョン（例 3.0.0）</summary>
+        internal static string AppVersion
+        {
+            get
+            {
+                var v = typeof(Form1).Assembly.GetName().Version ?? new Version(0, 0, 0);
+                return $"{v.Major}.{v.Minor}.{v.Build}";
+            }
+        }
+
+        /// <summary>Microsoft Store のこのアプリのページを開く（Store アプリが無ければブラウザで開く）</summary>
+        private void OpenStorePage()
+        {
+            try { Process.Start(new ProcessStartInfo(PackageInfo.StoreAppUri) { UseShellExecute = true }); }
+            catch
+            {
+                try { Process.Start(new ProcessStartInfo(PackageInfo.StoreWebUrl) { UseShellExecute = true }); }
+                catch (Exception ex) { ShowError(L.T("Microsoft Store を開けませんでした"), ex); }
+            }
         }
 
         private static readonly int[] RetentionChoices = { 7, 14, 30, 60, 90, 180, 365 };
@@ -2708,7 +2683,7 @@ namespace FilesBackup
 
             try
             {
-                var psi = new ProcessStartInfo(Application.ExecutablePath, Program.RestartArg) { UseShellExecute = true };
+                var psi = new ProcessStartInfo(PackageInfo.LaunchPath, Program.RestartArg) { UseShellExecute = true };
                 if (elevated) psi.Verb = "runas";
                 Process.Start(psi);
             }
@@ -2734,7 +2709,7 @@ namespace FilesBackup
         /// <summary>言語を切り替えて、画面とトレイのメニューを作り直す</summary>
         private void ApplyLanguage()
         {
-            if (_backupRunning || _startingBackup || _updating)
+            if (_backupRunning || _startingBackup)
             {
                 MessageBox.Show(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -2779,8 +2754,6 @@ namespace FilesBackup
             });
             trayCancelItem = new ToolStripMenuItem(L.T("バックアップを中止"), null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = _backupRunning };
             menu.Items.Add(trayCancelItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(L.T("更新を確認"), null, async (s, e) => await CheckForUpdatesAsync(manual: true));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L.T("終了"), null, (s, e) => ExitApp());
             return menu;
@@ -2929,27 +2902,14 @@ namespace FilesBackup
             // サインイン時の自動起動を設定に合わせる（保存先を差し替えたテスト実行では、PC の設定に触れない）
             if (!AppPaths.IsOverridden)
             {
-                try { StartupRegistration.Apply(_appSettings.StartWithWindows, Application.ExecutablePath); }
+                try { StartupRegistration.Apply(_appSettings.StartWithWindows, PackageInfo.LaunchPath); }
                 catch (Exception ex) { Logger.Error("自動起動の登録に失敗しました", ex); }
             }
 
             // ネットワークドライブの割り当てを覚えておく（管理者権限のスケジュール実行では割り当てが見えないため）
             await System.Threading.Tasks.Task.Run(NetworkPaths.Remember);
 
-            // アップデートの結果を知らせる
-            string? updateResult = UpdateService.TakeResult();
-            if (updateResult != null)
-            {
-                if (updateResult.StartsWith("OK"))
-                    ShowBalloon(L.T("アップデートしました"), L.F("FilesBackup {0} に更新しました。", UpdateService.CurrentVersion), ToolTipIcon.Info);
-                else
-                    ShowBalloon(L.T("アップデートに失敗しました"), updateResult.Replace("ERROR ", ""), ToolTipIcon.Warning);
-            }
-
             await CheckMissedRunAsync();
-
-            if (_appSettings.AutoCheckUpdates)
-                await CheckForUpdatesAsync(manual: false);
 
             // 失敗・しばらく成功していない状態なら、トレイのアイコンを警告表示にして知らせる
             await CheckHealthAsync();
@@ -2999,180 +2959,10 @@ namespace FilesBackup
             }
         }
 
-        // ================================================================
-        // アップデート
-        // ================================================================
-
-        private async Task CheckForUpdatesAsync(bool manual)
-        {
-            if (_updating) return;
-            if (!manual)
-            {
-                // 自動確認は1日1回まで
-                if (!_appSettings.AutoCheckUpdates) return;
-                if (_appSettings.LastUpdateCheck is DateTime last && DateTime.Now - last < TimeSpan.FromHours(23)) return;
-            }
-
-            SetUpdateStatus(L.T("更新を確認しています..."));
-            try
-            {
-                _update = await UpdateService.CheckAsync();
-                _appSettings.LastUpdateCheck = DateTime.Now;
-                TrySaveAppSettings();
-            }
-            catch (Exception ex)
-            {
-                Logger.Warn($"更新の確認に失敗しました: {ex.Message}");
-                SetUpdateStatus(L.F("更新を確認できませんでした（{0}）", ex.Message));
-                if (manual)
-                    MessageBox.Show(L.F("更新を確認できませんでした。\n{0}", ex.Message), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            UpdateUpdateUi();
-
-            if (_update == null)
-            {
-                if (manual)
-                    MessageBox.Show(L.F("最新のバージョン（{0}）を使っています。", UpdateService.CurrentVersion), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (manual)
-            {
-                ShowWindow();
-                Navigate("settings", "update");
-            }
-            else if (_update.Version.ToString() != _appSettings.SkippedVersion)
-            {
-                ShowBalloon(L.T("新しいバージョンがあります"),
-                    L.F("FilesBackup {0} が公開されています。クリックすると更新できます。", _update.Version),
-                    ToolTipIcon.Info,
-                    () => { ShowWindow(); Navigate("settings", "update"); });
-            }
-        }
-
-        private void SetUpdateStatus(string text)
-        {
-            if (lblUpdateStatus != null && !lblUpdateStatus.IsDisposed) lblUpdateStatus.Text = text;
-        }
-
-        /// <summary>アップデートの有無に合わせて、概要のお知らせと設定ページを更新する</summary>
-        private void UpdateUpdateUi()
-        {
-            if (bannerUpdate == null || bannerUpdate.IsDisposed) return;
-
-            bool available = _update != null;
-            bannerUpdate.Visible = available && _update!.Version.ToString() != _appSettings.SkippedVersion;
-            if (available) lblBannerUpdate.Text = L.F("新しいバージョン {0} が公開されています（今のバージョン: {1}）", _update!.Version, UpdateService.CurrentVersion);
-
-            if (btnBannerUpdate != null && !btnBannerUpdate.IsDisposed)
-                btnBannerUpdate.Enabled = !_updating;
-            btnInstallUpdate.Visible = available;
-            btnInstallUpdate.Enabled = !_updating;
-            btnCheckUpdate.Enabled = !_updating;
-            btnInstallUpdate.Parent?.PerformLayout();
-
-            string last = _appSettings.LastUpdateCheck is DateTime d ? L.F("（最終確認: {0:MM/dd HH:mm}）", d) : "";
-            lblUpdateStatus.Text = available
-                ? L.F("新しいバージョン {0} があります。「更新する」で、ダウンロードからインストールまで自動で行います。", _update!.Version)
-                : L.F("最新のバージョンを使っています{0}", last);
-
-            lblUpdateNotes.Text = available ? ReleaseNotesSummary(_update!.Notes) : "";
-            lblUpdateNotes.Visible = available && lblUpdateNotes.Text.Length > 0;
-
-            if (_page == "settings") RefreshSide();
-        }
-
-        private static string ReleaseNotesSummary(string notes)
-        {
-            var lines = notes.Replace("\r\n", "\n").Split('\n')
-                .Select(l => l.Trim())
-                .Where(l => l.Length > 0)
-                .Take(6)
-                .ToList();
-            return string.Join("\n", lines);
-        }
-
         private void TrySaveAppSettings()
         {
             try { ConfigStore.SaveAppSettings(_appSettings); }
             catch (Exception ex) { Logger.Warn($"アプリ設定の保存に失敗しました: {ex.Message}"); }
-        }
-
-        private async Task InstallUpdateAsync()
-        {
-            if (_update == null || _updating) return;
-
-            if (_backupRunning || _startingBackup || RunLock.IsBackupRunning())
-            {
-                MessageBox.Show(L.T("バックアップの実行中は更新できません。終わってからもう一度お試しください。"), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
-                MessageBox.Show(L.T("保存されていない変更があります。保存せずに更新しますか？"), L.T("確認"),
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-
-            string installDir = AppContext.BaseDirectory;
-            string elevation = UpdateService.NeedsElevation(installDir)
-                ? L.T("\n\nインストール先への書き込みに管理者権限が必要なため、確認の画面（UAC）が表示されます。")
-                : "";
-            if (MessageBox.Show(
-                    L.F("FilesBackup を {0} に更新します。\n\n", _update.Version) +
-                    L.T("ダウンロードが終わるとアプリをいったん終了し、ファイルを入れ替えてから自動で起動し直します。") +
-                    L.T("設定・履歴はそのまま引き継がれ、今のバージョンは控えとして保存します。") + elevation,
-                    L.T("アップデート"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
-                return;
-
-            _updating = true;
-            if (_uiBuilt && (_page != "settings" || _sideKey != "update"))
-                Navigate("settings", "update");
-            UpdateUpdateUi();
-            if (updateProgress != null && !updateProgress.IsDisposed)
-            {
-                updateProgress.Visible = true;
-                updateProgress.Value = 0;
-            }
-            SetUpdateStatus(L.T("ダウンロードしています..."));
-
-            try
-            {
-                var progressReporter = new Progress<double>(p =>
-                {
-                    if (updateProgress != null && !updateProgress.IsDisposed)
-                        updateProgress.Value = (float)p;
-                    SetUpdateStatus(L.F("ダウンロードしています... {0:P0}", p));
-                });
-                string package = await UpdateService.DownloadAsync(_update, installDir, progressReporter);
-
-                SetUpdateStatus(L.T("インストールを開始します..."));
-                UpdateService.LaunchInstaller(package, installDir);
-            }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
-            {
-                _updating = false;
-                if (updateProgress != null && !updateProgress.IsDisposed)
-                    updateProgress.Visible = false;
-                SetUpdateStatus(L.T("管理者権限の確認がキャンセルされたため、更新しませんでした。"));
-                UpdateUpdateUi();
-                return;
-            }
-            catch (Exception ex)
-            {
-                _updating = false;
-                if (updateProgress != null && !updateProgress.IsDisposed)
-                    updateProgress.Visible = false;
-                Logger.Error("アップデートに失敗しました", ex);
-                UpdateUpdateUi();
-                ShowError(L.T("アップデートに失敗しました"), ex);
-                return;
-            }
-
-            // 入れ替えはスクリプトが行う。アプリは終了し、入れ替え後に自動で起動し直す
-            trayIcon.Visible = false;
-            trayIcon.Dispose();
-            Environment.Exit(0);
         }
 
         // ---- README 用の画面写真（--screenshots <フォルダ>）----

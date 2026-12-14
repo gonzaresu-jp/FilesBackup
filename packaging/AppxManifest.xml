@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Microsoft Store 版（MSIX）のパッケージ マニフェスト。
+  Version と ProcessorArchitecture は packaging\build-msix.ps1 が書き換える。
+  Identity・Publisher は Partner Center の「製品 ID」ページの値（変えると Store で別のアプリになる）。
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop rescap">
+
+  <Identity
+    Name="Yuzuki17.FilesBackup"
+    Publisher="CN=CD663CE6-D8AF-4E09-A09B-F322006FC8B4"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>FilesBackup</DisplayName>
+    <PublisherDisplayName>Yuzuki17</PublisherDisplayName>
+    <Logo>Images\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="ja-JP" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="FilesBackup" Executable="FilesBackup.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="FilesBackup"
+        Description="Back up folders on a schedule"
+        BackgroundColor="transparent"
+        Square150x150Logo="Images\Square150x150Logo.png"
+        Square44x44Logo="Images\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Images\Wide310x150Logo.png" Square71x71Logo="Images\SmallTile.png" Square310x310Logo="Images\LargeTile.png" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!-- サインイン時の自動起動（アプリの「設定」→「一般」で切り替える） -->
+        <desktop:Extension Category="windows.startupTask" Executable="FilesBackup.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="FilesBackupStartup" Enabled="false" DisplayName="FilesBackup" />
+        </desktop:Extension>
+
+        <!-- スケジュールのタスクと再起動は、場所が変わらないこのエイリアスから起動する -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="FilesBackup.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="FilesBackup.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <!-- 管理者権限が必要なフォルダのバックアップ・使用中のファイルのスナップショット・管理者運用モードのため -->
+    <rescap:Capability Name="allowElevation" />
+  </Capabilities>
+</Package>

@@ -22,14 +22,8 @@ namespace FilesBackup
         {
             string[] args = Environment.GetCommandLineArgs();
 
-            // アンインストーラーから呼ばれる後片付け（自動起動の登録とスケジュールのタスクを消す。設定・履歴は残す）
-            if (args.Length > 1 && args[1].Equals(UninstallArg, StringComparison.OrdinalIgnoreCase))
-            {
-                string self = Environment.ProcessPath ?? Application.ExecutablePath;
-                try { StartupRegistration.RemoveIfOwnedBy(self); } catch { }
-                try { SchedulerService.UnregisterIfOwnedBy(self); } catch { }
-                return 0;
-            }
+            // Microsoft Store 版の初回起動では、以前の版の設定・履歴を引き継ぐ
+            AppPaths.MigrateFromDesktopVersion();
 
             // 表示する言語（日本語 / English）を決める
             L.Init(ConfigStore.LoadAppSettings().Language);
@@ -47,6 +41,12 @@ namespace FilesBackup
             if (args.Length > 2 && args[1].Equals(MakeIconArg, StringComparison.OrdinalIgnoreCase))
             {
                 UI.Theme.SaveIconFile(args[2]);
+                return 0;
+            }
+
+            if (args.Length > 2 && args[1].Equals(MakeStoreImagesArg, StringComparison.OrdinalIgnoreCase))
+            {
+                UI.Theme.SaveStoreImages(args[2]);
                 return 0;
             }
 
@@ -98,7 +98,9 @@ namespace FilesBackup
                 catch (AbandonedMutexException) { createdNew = true; }
             }
 
-            bool startInTray = args.Contains(StartupRegistration.TrayArg, StringComparer.OrdinalIgnoreCase);
+            // サインイン時の自動起動（Store 版は StartupTask で起動される。引数は渡せない）
+            bool startInTray = args.Contains(StartupRegistration.TrayArg, StringComparer.OrdinalIgnoreCase) ||
+                               PackageInfo.LaunchedByStartupTask();
 
             if (!createdNew)
             {
@@ -134,8 +136,8 @@ namespace FilesBackup
         /// <summary>exe 用のアイコンファイルを書き出して終了する（--make-icon 保存先.ico）</summary>
         private const string MakeIconArg = "--make-icon";
 
-        /// <summary>アンインストーラーから呼ばれる後片付け</summary>
-        private const string UninstallArg = "--uninstall";
+        /// <summary>Microsoft Store のパッケージ用の画像を書き出して終了する（--make-store-images 保存先フォルダ）</summary>
+        private const string MakeStoreImagesArg = "--make-store-images";
 
         private static volatile Form1? _mainForm;
 

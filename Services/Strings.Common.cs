@@ -16,6 +16,16 @@ namespace FilesBackup.Services
             d["自動"] = "Auto";
             d["手動"] = "Manual";
 
+            // Microsoft Store 版
+            d["Microsoft Store"] = "Microsoft Store";
+            d["新しいバージョンは Microsoft Store から自動で配信されます"] = "New versions are delivered automatically through the Microsoft Store";
+            d["Microsoft Store アプリの「ライブラリ」で、更新を今すぐ確認することもできます。"] = "You can also check for updates right away under Library in the Microsoft Store app.";
+            d["Microsoft Store で開く"] = "Open in Microsoft Store";
+            d["Microsoft Store を開けませんでした"] = "Couldn't open the Microsoft Store";
+            d["Windows の設定で自動起動がオフになっています。「設定」→「アプリ」→「スタートアップ」で FilesBackup をオンにしてください。"] = "Startup is turned off in Windows settings. Turn on FilesBackup in Settings > Apps > Startup.";
+            d["以前の版の設定と履歴を引き継ぎました: {0} → {1}"] = "Imported settings and history from the previous version: {0} → {1}";
+            d["以前の版の設定の引き継ぎに失敗しました"] = "Couldn't import settings from the previous version";
+
             // ファイルごとに訳が分かれた文言をそろえる（この表は最後に登録するので、ここが優先される）
             d["最高特権"] = "Highest";
             d["標準権限"] = "Standard";

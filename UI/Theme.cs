@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 
@@ -188,6 +188,56 @@ namespace FilesBackup.UI
             float pad = size * 0.24f;
             DrawLogo(g, new RectangleF(pad, pad, size - pad * 2, size - pad * 2), Color.White);
             return bmp;
+        }
+
+        /// <summary>
+        /// Microsoft Store のパッケージ用の画像（PNG）を書き出す。
+        /// 作り直すとき: FilesBackup.exe --make-store-images packaging\Images
+        /// </summary>
+        public static void SaveStoreImages(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            int[] scales = { 100, 125, 150, 200, 400 };
+
+            void Save(Bitmap bmp, string name)
+            {
+                using (bmp) bmp.Save(Path.Combine(dir, name), System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            // タイル（濃い背景いっぱいにロゴ）
+            Bitmap Tile(int w, int h, float logo)
+            {
+                var bmp = new Bitmap(w, h);
+                using var g = Graphics.FromImage(bmp);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Hex(0x141414));
+                float s = Math.Min(w, h) * logo;
+                DrawLogo(g, new RectangleF((w - s) / 2, (h - s) / 2, s, s), Color.White);
+                return bmp;
+            }
+
+            foreach (int scale in scales)
+            {
+                int Px(int v) => (int)Math.Round(v * scale / 100.0);
+                Save(RenderAppIcon(Px(44)), $"Square44x44Logo.scale-{scale}.png");
+                Save(Tile(Px(150), Px(150), 0.42f), $"Square150x150Logo.scale-{scale}.png");
+                Save(Tile(Px(310), Px(150), 0.42f), $"Wide310x150Logo.scale-{scale}.png");
+                Save(Tile(Px(71), Px(71), 0.5f), $"SmallTile.scale-{scale}.png");
+                Save(Tile(Px(310), Px(310), 0.42f), $"LargeTile.scale-{scale}.png");
+                Save(RenderAppIcon(Px(50)), $"StoreLogo.scale-{scale}.png");
+            }
+
+            // タスクバー・スタートメニューの一覧用（背景なし）
+            foreach (int size in new[] { 16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256 })
+            {
+                using var icon = RenderAppIcon(size);
+                icon.Save(Path.Combine(dir, $"Square44x44Logo.targetsize-{size}.png"), System.Drawing.Imaging.ImageFormat.Png);
+                icon.Save(Path.Combine(dir, $"Square44x44Logo.altform-unplated_targetsize-{size}.png"), System.Drawing.Imaging.ImageFormat.Png);
+                icon.Save(Path.Combine(dir, $"Square44x44Logo.altform-lightunplated_targetsize-{size}.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            // Store の一覧に出す画像（300x300）
+            Save(RenderAppIcon(300), Path.Combine("..", "store", "StoreListingIcon300.png"));
         }
 
         [DllImport("user32.dll", SetLastError = true)]

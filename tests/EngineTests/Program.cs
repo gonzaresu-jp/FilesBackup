@@ -46,9 +46,7 @@ internal static class Program
             ("履歴：記録とエラー数の上限", History),
             ("同時実行ロック", RunLockWorks),
             ("並列数の自動決定・使えない名前の分類・進捗の予定量", AutoParallelAndClassification),
-            ("アップデート：リリース情報の読み取り", UpdateReleaseParsing),
             ("アプリ設定の保存", AppSettingsRoundTrip),
-            ("アップデート：ファイルの入れ替え", UpdateInstallerScript),
             ("世代管理：上書き・ミラー削除の前の版を残す", VersionsKept),
             ("名前の変換：NAS で使えない名前", SafeNames),
             ("接続できないコピー先は延期", UnreachableDestinationPostponed),
@@ -1058,93 +1056,6 @@ internal static class Program
     private sealed class SyncProgress<T>(Action<T> action) : IProgress<T>
     {
         public void Report(T value) => action(value);
-    }
-
-    private static void UpdateReleaseParsing()
-    {
-        Check(UpdateService.ParseTag("v2.1.0") == new Version(2, 1, 0) && UpdateService.ParseTag("2.3") == new Version(2, 3, 0),
-            "タグをバージョンとして読む（v2.1.0、2.3）");
-        Check(UpdateService.ParseTag("Backup") == null, "バージョンでないタグ（旧リリースの Backup）は無視");
-
-        const string sha = "2e39e407558020f4c16290ae60c1e0e8df269cb3722a0f72b32df37b9c6da05a";
-        string json = """
-            {
-              "tag_name": "v9.9.9", "name": "FilesBackup v9.9.9", "draft": false, "prerelease": false,
-              "html_url": "https://github.com/gonzaresu-jp/FilesBackup/releases/tag/v9.9.9",
-              "body": "- 新機能\r\n- 修正",
-              "assets": [
-                { "name": "FilesBackup.zip", "size": 1234, "digest": "sha256:SHA",
-                  "browser_download_url": "https://github.com/gonzaresu-jp/FilesBackup/releases/download/v9.9.9/FilesBackup.zip" },
-                { "name": "FilesBackup.zip.sha256", "size": 80,
-                  "browser_download_url": "https://github.com/gonzaresu-jp/FilesBackup/releases/download/v9.9.9/FilesBackup.zip.sha256" },
-                { "name": "FilesBackup-Setup.exe", "size": 5678, "digest": "sha256:SHA",
-                  "browser_download_url": "https://github.com/gonzaresu-jp/FilesBackup/releases/download/v9.9.9/FilesBackup-Setup.exe" }
-              ]
-            }
-            """.Replace("SHA", sha);
-        var info = UpdateService.ParseRelease(json);
-        Check(info != null && info.Version == new Version(9, 9, 9) && info.Zip.Url.EndsWith("FilesBackup.zip")
-              && info.Zip.ShaUrl!.EndsWith(".sha256") && info.Zip.Sha256 == sha && info.Zip.Size == 1234,
-            "zip・ハッシュ・サイズを読み取る");
-        Check(info!.Setup != null && info.Setup.Name == "FilesBackup-Setup.exe" && info.Setup.Sha256 == sha && info.Setup.ShaUrl == null,
-            "インストーラーも読み取る（zip のハッシュファイルと取り違えない）");
-        Check(UpdateService.ParseRelease(json.Replace("FilesBackup-Setup.exe\"", "Other.exe\""))!.Setup == null, "インストーラーが無いリリースも扱える");
-
-        string fakeInstall = D("t31install");
-        Check(!UpdateService.IsInstalledByInstaller(fakeInstall), "アンインストーラーが無ければ zip で更新");
-        F(Path.Combine(fakeInstall, "unins000.exe"));
-        Check(UpdateService.IsInstalledByInstaller(fakeInstall), "インストーラーで入れたならインストーラーで更新");
-        Check(!UpdateService.IsPerUserInstall(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "FilesBackup")),
-            "Program Files 配下は権限によらず全ユーザー版として扱う");
-        Check(UpdateService.IsPerUserInstall(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "FilesBackup")),
-            "LocalAppData 配下はユーザー版として扱う");
-
-        Check(UpdateService.ParseRelease(json.Replace("\"prerelease\": false", "\"prerelease\": true")) == null, "プレリリースは対象外");
-        Check(UpdateService.ParseRelease(json.Replace("FilesBackup.zip\"", "Other.zip\"")) == null, "FilesBackup の zip が無ければ対象外");
-
-        Check(UpdateService.IsTrustedUrl("https://github.com/gonzaresu-jp/FilesBackup/releases/download/v1/FilesBackup.zip")
-              && UpdateService.IsTrustedUrl("https://objects.githubusercontent.com/x"), "GitHub の HTTPS は許可");
-        Check(!UpdateService.IsTrustedUrl("http://github.com/x") && !UpdateService.IsTrustedUrl("https://example.com/FilesBackup.zip")
-              && !UpdateService.IsTrustedUrl("https://github.com.evil.example/x"), "それ以外の取得先は拒否");
-
-        Check(UpdateService.ParseSha256($"{sha.ToUpperInvariant()}  FilesBackup.zip") == sha, "ハッシュファイルを読む");
-    }
-
-    // 入れ替えスクリプトを、一時フォルダの「インストール先」と偽の更新ファイルで実際に動かす（アプリは起動しない）
-    private static void UpdateInstallerScript()
-    {
-        string install = D("t30install");
-        F(Path.Combine(install, "FilesBackup.exe"), "old exe");
-        F(Path.Combine(install, "FilesBackup.dll"), "old dll");
-        F(Path.Combine(install, "Config", "backup_config.json"), "legacy config");
-
-        string pkg = D("t30pkg");
-        F(Path.Combine(pkg, "FilesBackup", "FilesBackup.exe"), "new exe");
-        F(Path.Combine(pkg, "FilesBackup", "FilesBackup.dll"), "new dll");
-        F(Path.Combine(pkg, "FilesBackup", "ja", "res.dll"), "new resource");
-        F(Path.Combine(pkg, "FilesBackup", "Config", "backup_config.json"), "should not overwrite");
-
-        string work = D("t30work");
-        string zip = Path.Combine(work, "update.zip");
-        System.IO.Compression.ZipFile.CreateFromDirectory(pkg, zip);
-        string script = Path.Combine(work, "install_update.ps1");
-        File.WriteAllText(script, UpdateService.InstallerScript, new System.Text.UTF8Encoding(true));
-        string backup = Path.Combine(work, "backup");
-        string result = Path.Combine(work, "result.txt");
-
-        var psi = new ProcessStartInfo("powershell.exe",
-            $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Zip \"{zip}\" -InstallDir \"{install}\" " +
-            $"-ProcessId 999999 -BackupDir \"{backup}\" -ResultPath \"{result}\" -ProcessName FilesBackupTestDummy -NoRestart")
-        { UseShellExecute = false, CreateNoWindow = true };
-        using (var p = Process.Start(psi)!) p.WaitForExit(120_000);
-
-        string text = File.Exists(result) ? File.ReadAllText(result).Trim() : "(結果なし)";
-        Check(text.StartsWith("OK"), $"入れ替えが成功（{text}）");
-        Check(File.ReadAllText(Path.Combine(install, "FilesBackup.exe")) == "new exe"
-              && File.ReadAllText(Path.Combine(install, "ja", "res.dll")) == "new resource", "新しいファイルに入れ替わる");
-        Check(File.ReadAllText(Path.Combine(install, "Config", "backup_config.json")) == "legacy config", "Config フォルダは上書きしない");
-        Check(File.ReadAllText(Path.Combine(backup, "FilesBackup.exe")) == "old exe" && !Directory.Exists(Path.Combine(backup, "Config")),
-            "更新前のファイルを控えとして保存");
     }
 
     private static void AppSettingsRoundTrip()
