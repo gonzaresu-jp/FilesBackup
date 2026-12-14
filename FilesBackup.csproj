@@ -15,7 +15,7 @@
     <RepositoryUrl>https://github.com/gonzaresu-jp/FilesBackup</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <!-- 常駐アプリなので、待機中のメモリを小さくする（バックグラウンド GC を使わず、GC はメモリ節約を優先） -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <ServerGarbageCollection>false</ServerGarbageCollection>
