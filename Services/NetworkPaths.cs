@@ -128,16 +128,17 @@ namespace FilesBackup.Services
                     string json = JsonSerializer.Serialize(
                         _remembered.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value),
                         new JsonSerializerOptions { WriteIndented = true });
-                    if (AppPaths.IsMachineMode)
+                    // 管理者運用モードでは Config 配下（管理者だけが書き込める）なので、標準権限のプロセスからは
+                    // 保存できない（このプロセスの中でだけ使う）。同じフォルダに作った一時ファイルはフォルダの権限を引き継ぐ
+                    string temp = $"{AppPaths.NetworkDrivesPath}.{Guid.NewGuid():N}.tmp";
+                    try
                     {
-                        // 管理者運用モードではファイル権限を保つため上書きする
-                        File.WriteAllText(AppPaths.NetworkDrivesPath, json);
-                    }
-                    else
-                    {
-                        string temp = $"{AppPaths.NetworkDrivesPath}.{Guid.NewGuid():N}.tmp";
                         File.WriteAllText(temp, json);
                         File.Move(temp, AppPaths.NetworkDrivesPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
                     }
                 }
                 catch { }
