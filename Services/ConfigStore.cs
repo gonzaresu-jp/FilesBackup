@@ -104,21 +104,21 @@ namespace FilesBackup.Services
         public static SettingsBundle ReadBundle(string path)
         {
             var bundle = Read<SettingsBundle>(path)
-                ?? throw new InvalidDataException("設定ファイルを読み込めませんでした。");
+                ?? throw new InvalidDataException(L.T("設定ファイルを読み込めませんでした。"));
 
             if (bundle.SchemaVersion < 1 || bundle.SchemaVersion > SettingsBundle.CurrentSchemaVersion)
-                throw new InvalidDataException($"対応していない形式のバージョンです（SchemaVersion: {bundle.SchemaVersion}）。");
+                throw new InvalidDataException(L.F("対応していない形式のバージョンです（SchemaVersion: {0}）。", bundle.SchemaVersion));
 
             bundle.Tasks ??= new();
             bundle.Ignore = (bundle.Ignore ?? new()).Normalize();
             bundle.Options ??= new();
 
             if (bundle.Tasks.Any(t => t == null))
-                throw new InvalidDataException("バックアップ設定に空の項目があります。");
+                throw new InvalidDataException(L.T("バックアップ設定に空の項目があります。"));
 
             var errors = BackupManager.FindConfigErrors(bundle.Tasks);
             if (errors.Count > 0)
-                throw new InvalidDataException("危険な設定が含まれているため読み込めません。\n" + string.Join("\n", errors));
+                throw new InvalidDataException(L.T("危険な設定が含まれているため読み込めません。") + "\n" + string.Join("\n", errors));
 
             return bundle;
         }

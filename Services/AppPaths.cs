@@ -101,13 +101,13 @@ namespace FilesBackup.Services
                     if (File.Exists(legacy) && !File.Exists(current))
                     {
                         File.Copy(legacy, current);
-                        Logger.Info($"設定を移行しました: {legacy} → {current}");
+                        Logger.Info(L.F("設定を移行しました: {0} → {1}", legacy, current));
                     }
                 }
             }
             catch (Exception ex)
             {
-                Logger.Error("設定の移行に失敗しました", ex);
+                Logger.Error(L.T("設定の移行に失敗しました"), ex);
             }
         }
 
@@ -157,7 +157,7 @@ namespace FilesBackup.Services
             fileSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
             new FileInfo(machineHistory).SetAccessControl(fileSecurity);
 
-            File.WriteAllText(MachineModeFlagPath, "FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。");
+            File.WriteAllText(MachineModeFlagPath, L.T("FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"));
         }
 
         /// <summary>管理者運用モードをやめる（管理者権限が必要）。共通の設定を今のユーザーの保存先にコピーして戻す。</summary>

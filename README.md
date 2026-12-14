@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+[English](README.en.md) | 日本語
+
 **Windows PC でフォルダを定期的にバックアップ**するためのソフトウェアです。
 
 コピー元からコピー先へ、新しいファイル・更新されたファイルだけをコピーします（差分コピー）。
@@ -125,6 +127,7 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
 ### 設定
 
 - 保存先を開く、**設定のインポート/エクスポート**、**管理者として再起動**、**管理者運用モード** の切り替えができます。
+- **表示言語**：「設定」→「一般」→「言語 / Language」で、日本語 / English / 自動（Windows の表示言語に合わせる。既定）を切り替えられます。
 - 「設定」→「保護とネットワーク」で、次の機能を設定できます（手動実行・自動実行の両方に適用）。
 
 ![保護とネットワーク](docs/protection.png)

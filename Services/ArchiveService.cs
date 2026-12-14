@@ -59,11 +59,11 @@ namespace FilesBackup.Services
                                             CancellationToken ct, Action<string>? status = null, RateLimiter? limiter = null)
         {
             if (string.IsNullOrEmpty(password))
-                return new ArchiveOutcome(source, null, 0, 0, 1, "暗号化アーカイブのパスワードが設定されていない（または、この PC・ユーザーでは読めない）ため作成しませんでした");
+                return new ArchiveOutcome(source, null, 0, 0, 1, L.T("暗号化アーカイブのパスワードが設定されていない（または、この PC・ユーザーでは読めない）ため作成しませんでした"));
 
             string src = Path.GetFullPath(NetworkPaths.Resolve(source));
             if (!Directory.Exists(src))
-                return new ArchiveOutcome(source, null, 0, 0, 1, $"コピー元が見つかりません: {src}");
+                return new ArchiveOutcome(source, null, 0, 0, 1, L.F("コピー元が見つかりません: {0}", src));
 
             string outDir = Path.GetFullPath(NetworkPaths.Resolve(folder));
             Directory.CreateDirectory(outDir);
@@ -97,7 +97,7 @@ namespace FilesBackup.Services
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
                             errors++;
-                            Logger.Warn($"暗号化アーカイブ: フォルダを読み取れません: {dir.FullName} - {ex.Message}");
+                            Logger.Warn(L.F("暗号化アーカイブ: フォルダを読み取れません: {0} - {1}", dir.FullName, ex.Message));
                             continue;
                         }
 
@@ -132,13 +132,13 @@ namespace FilesBackup.Services
                                 zip.CloseEntry();
                                 files++;
                                 bytes += file.Length;
-                                if (files % 200 == 0) status?.Invoke($"暗号化アーカイブを作成中: {files:N0} 件");
+                                if (files % 200 == 0) status?.Invoke(L.F("暗号化アーカイブを作成中: {0:N0} 件", files));
                             }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                             {
                                 errors++;
                                 if (errors <= 50)
-                                    Logger.Warn($"暗号化アーカイブ: 読み取れないファイルをスキップ: {file.FullName} - {ex.Message}");
+                                    Logger.Warn(L.F("暗号化アーカイブ: 読み取れないファイルをスキップ: {0} - {1}", file.FullName, ex.Message));
                             }
                         }
                     }
@@ -154,8 +154,8 @@ namespace FilesBackup.Services
             }
 
             long size = new FileInfo(zipPath).Length;
-            string msg = $"暗号化アーカイブを作成: {zipPath}（{files:N0} 件, {BackupManager.FormatBytes(size)}）" +
-                         (errors > 0 ? $" / 読み取れないファイル {errors:N0} 件" : "");
+            string msg = L.F("暗号化アーカイブを作成: {0}（{1:N0} 件, {2}）", zipPath, files, BackupManager.FormatBytes(size)) +
+                         (errors > 0 ? L.F(" / 読み取れないファイル {0:N0} 件", errors) : "");
             Logger.Info(msg);
             return new ArchiveOutcome(source, zipPath, files, bytes, errors, msg);
         }
@@ -167,7 +167,7 @@ namespace FilesBackup.Services
             foreach (var (path, _) in ListArchives(Path.GetFullPath(NetworkPaths.Resolve(folder)), source).Skip(Math.Max(1, keep)))
             {
                 try { File.Delete(path); removed++; }
-                catch (Exception ex) { Logger.Warn($"古い暗号化アーカイブを削除できませんでした: {path} - {ex.Message}"); }
+                catch (Exception ex) { Logger.Warn(L.F("古い暗号化アーカイブを削除できませんでした: {0} - {1}", path, ex.Message)); }
             }
             return removed;
         }

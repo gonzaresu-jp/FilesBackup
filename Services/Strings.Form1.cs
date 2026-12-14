@@ -1,0 +1,194 @@
+namespace FilesBackup.Services
+{
+    // 英語の対応表：メイン画面（Form1.cs の前半：骨組み・概要・設定の編集・実行）
+    // 完了・エラー・中止・自動 などの状態は Strings.Common.cs にある
+    public static partial class L
+    {
+        static partial void RegisterForm1(Dictionary<string, string> d)
+        {
+            // 読み込み・保存の失敗
+            d["バックアップ設定の読み込みに失敗しました"] = "Failed to load the backup jobs";
+            d["オプションの読み込みに失敗しました"] = "Failed to load the options";
+            d["除外設定の読み込みに失敗しました"] = "Failed to load the exclusions";
+            d["スケジュールの読み込みに失敗しました"] = "Failed to load the schedule";
+            d["オプションの保存に失敗しました"] = "Failed to save the options";
+            d["設定の保存に失敗しました"] = "Failed to save the jobs";
+            d["設定の読み込みに失敗しました"] = "Failed to load the settings";
+            d["事前チェックに失敗しました"] = "Pre-check failed";
+            d["バックアップ中にエラーが発生しました"] = "An error occurred during the backup";
+            d["管理者運用モードでは、設定の変更に管理者権限が必要です。「設定」→「実行権限」から管理者として再起動してください。"] =
+                "In administrator mode, changing settings requires administrator rights. Restart as administrator from Settings > Privileges.";
+
+            // ナビゲーション
+            d["バックアップ"] = "Backup";
+            d["履歴"] = "History";
+            d["復元"] = "Restore";
+            d["スケジュール"] = "Schedule";
+            d["除外設定"] = "Exclusions";
+            d["ライトモードにする"] = "Light mode";
+            d["ダークモードにする"] = "Dark mode";
+            d["設定"] = "Settings";
+
+            // 左の一覧
+            d["左の一覧から、戻すバックアップを選んでください"] = "Choose a backup to restore from the list on the left";
+            d["概要"] = "Overview";
+            d["未保存"] = "Unsaved";
+            d["設定（上から順に実行）"] = "Jobs (run from top to bottom)";
+            d["設定を追加"] = "Add job";
+            d["すべて"] = "All";
+            d["自動実行"] = "Automatic runs";
+            d["手動実行"] = "Manual runs";
+            d["結果"] = "Result";
+            d["要確認"] = "Needs attention";
+            d["実行頻度"] = "Frequency";
+            d["毎日"] = "Daily";
+            d["毎週"] = "Weekly";
+            d["PC の起動時"] = "At PC startup";
+            d["登録状況"] = "Registration";
+            d["次回"] = "Next";
+            d["前回"] = "Last";
+            d["権限"] = "Privileges";
+            d["未登録"] = "Not registered";
+            d["最高特権"] = "Highest";
+            d["標準権限"] = "Standard";
+            d["種類"] = "Type";
+            d["パス"] = "Path";
+            d["拡張子"] = "Extension";
+            d["ワイルドカード"] = "Wildcard";
+            d["フォルダ名"] = "Folder name";
+            d["除外を追加"] = "Add exclusion";
+            d["一般"] = "General";
+            d["アップデート"] = "Updates";
+            d["新しい版"] = "New version";
+            d["保護とネットワーク"] = "Protection and network";
+            d["オフ"] = "Off";
+            d["通知"] = "Notifications";
+            d["暗号化アーカイブ"] = "Encrypted archive";
+            d["保存先"] = "Data location";
+            d["共通"] = "Shared";
+            d["インポート/エクスポート"] = "Import/Export";
+            d["実行権限"] = "Privileges";
+            d["管理者"] = "Admin";
+            d["バージョン情報"] = "About";
+
+            d["バックアップまたはアップデートの実行中は表示を切り替えられません。"] = "You can't switch the appearance while a backup or update is running.";
+            d["確認"] = "Confirm";
+
+            // 概要
+            d["設定を上から順に実行します。左の一覧から設定を選ぶと編集できます。"] = "Runs the jobs from top to bottom. Select a job on the left to edit it.";
+            d["バックアップ設定に保存されていない変更があります。"] = "There are unsaved changes to the backup jobs.";
+            d["変更を保存"] = "Save changes";
+            d["あとで"] = "Later";
+            d["更新する"] = "Update";
+            d["実行"] = "Run";
+            d["「事前チェック」と「プレビュー」で、実行前に内容を確認できます"] = "Use Pre-check and Preview to review what will happen before running";
+            d["事前チェック"] = "Pre-check";
+            d["プレビュー"] = "Preview";
+            d["一時停止"] = "Pause";
+            d["再開"] = "Resume";
+            d["バックアップ開始"] = "Start backup";
+            d["最後の実行"] = "Last run";
+            d["コピーしたファイル"] = "Files copied";
+            d["次回の予定"] = "Next scheduled";
+            d["オプション"] = "Options";
+            d["手動実行とスケジュールによる自動実行の両方に適用されます（変更はすぐに保存されます）"] = "Applies to both manual and scheduled runs (changes are saved immediately)";
+            d["ミラーモード"] = "Mirror mode";
+            d["コピー元に無いファイルをコピー先から削除します。他の設定とフォルダが重なる場合は適用しません"] = "Deletes files from the destination that no longer exist in the source. Not applied when folders overlap with another job";
+            d["ハッシュで内容を比較"] = "Compare contents by hash";
+            d["更新日時だけ新しく、内容が同じファイルはコピーしません（比較に時間がかかります）"] = "Skips files that are newer but have identical contents (comparison takes longer)";
+            d["並列コピー数"] = "Parallel copies";
+            d["自動：コピー元・コピー先のドライブの種類から決めます（HDD は 1、SSD・NAS は 4）"] = "Auto: decided by the source and destination drive types (1 for HDD, 4 for SSD/NAS)";
+
+            // 数値のタイル
+            d["まだ実行していません"] = "Not run yet";
+            d["{0:N0} 件"] = "{0:N0}";
+            d["要確認の設定 {0} 件"] = "{0} job(s) need attention";
+            d["問題はありません"] = "No problems";
+            d["スケジュール未登録"] = "No schedule registered";
+
+            // ミラーモードの確認
+            d["ミラーモードでは、コピー元に無いファイルをコピー先から削除します。"] = "Mirror mode deletes files from the destination that no longer exist in the source.";
+            d["スケジュールによる自動実行にも適用されます。"] = "It also applies to scheduled runs.";
+            d["・他の設定とフォルダが重なる設定には適用しません"] = "- Not applied to jobs whose folders overlap with another job";
+            d["・除外設定に一致するファイルやリンクは削除しません"] = "- Files and links that match an exclusion are not deleted";
+            d["現在の設定のうち {0} 件には適用されません:"] = "It will not apply to {0} of the current jobs:";
+            d["有効にしますか？"] = "Turn it on?";
+
+            // 設定の編集
+            d["フォルダ"] = "Folders";
+            d["コピー元の中身を、コピー先に同じ構成でコピーします"] = "Copies the contents of the source to the destination with the same structure";
+            d[@"例: D:\Photos"] = @"e.g. D:\Photos";
+            d[@"例: E:\Backup\Photos"] = @"e.g. E:\Backup\Photos";
+            d["フォルダを選択"] = "Browse";
+            d["暗号化 ZIP でも保存する"] = "Also save as an encrypted ZIP";
+            d["「設定」→「暗号化アーカイブ」の保存先に、このコピー元をパスワード付きの ZIP として定期的に保存します"] = "Regularly saves this source as a password-protected ZIP to the location set in Settings > Encrypted archive";
+            d["コピー元"] = "Source";
+            d["コピー先"] = "Destination";
+            d["前回の結果"] = "Last result";
+            d["上へ"] = "Up";
+            d["下へ"] = "Down";
+            d["この設定を削除"] = "Delete this job";
+            d["まだ実行されていません。"] = "Not run yet.";
+            d["{0:yyyy/MM/dd HH:mm}（{1}）　{2}"] = "{0:yyyy/MM/dd HH:mm} ({1})  {2}";
+            d["コピー {0:N0} 件（{1}） ・ スキップ {2:N0} 件 ・ 削除 {3:N0} 件 ・ エラー {4:N0} 件"] = "Copied {0:N0} ({1}) · Skipped {2:N0} · Deleted {3:N0} · Errors {4:N0}";
+            d["新しい設定"] = "New job";
+            d["設定 {0} / {1}（上から順に実行します）"] = "Job {0} of {1} (run from top to bottom)";
+            d["コピー元が見つかりません（実行時はスキップします）"] = "Source not found (it will be skipped when run)";
+            d["ドライブの種類: {0}（並列コピー数が「自動」のときは {1}）"] = "Drive types: {0} ({1} when Parallel copies is Auto)";
+            d["この設定を削除しますか？\n{0}\n\n（コピー済みのファイルは削除しません）"] = "Delete this job?\n{0}\n\n(Files already copied will not be deleted)";
+            d["次の設定は危険なため保存できません。修正してください。"] = "The following jobs are unsafe and can't be saved. Please fix them.";
+            d["保存できません"] = "Can't save";
+            d["設定を保存しました。"] = "Jobs saved.";
+            d["（空の設定・重複した設定は保存しませんでした）"] = "(Empty and duplicate jobs were not saved)";
+            d["次の設定にはミラーモード（削除）を適用しません:"] = "Mirror mode (deletion) will not apply to the following jobs:";
+
+            // 実行
+            d["問題は見つかりませんでした。"] = "No problems found.";
+            d["【エラー】"] = "[Errors]";
+            d["【注意】"] = "[Warnings]";
+            d["コピーされる件数や容量は「プレビュー」で確認できます。"] = "Use Preview to see how many files and how much data will be copied.";
+            d["バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"] = "Cancel the backup? (Files already copied will be kept)";
+            d["中止しています..."] = "Cancelling...";
+            d["バックアップ設定の変更が保存されていません。保存してから続けますか？\n（「いいえ」は保存済みの設定で続けます）"] = "Your changes to the backup jobs haven't been saved. Save before continuing?\n(\"No\" continues with the saved jobs)";
+            d["別のバックアップ（スケジュールによる自動実行など）が実行中です。終わってから実行してください。"] = "Another backup (such as a scheduled run) is in progress. Please try again after it finishes.";
+            d["実行中"] = "Running";
+            d["次の問題があります。"] = "The following problems were found.";
+            d["このまま実行しますか？（問題のある設定はスキップまたはエラーになります）"] = "Run anyway? (Jobs with problems will be skipped or fail)";
+            d["実行中..."] = "Running...";
+            d["プレビュー中..."] = "Previewing...";
+            d["準備中..."] = "Preparing...";
+            d["確認中"] = "Scanning";
+            d["コピー中"] = "Copying";
+            d["ミラー削除中"] = "Mirror deleting";
+            d["　この設定の残り {0}"] = "  Remaining for this job: {0}";
+            d[" / 約{0:N0}"] = " / ~{0:N0}";
+            d["{0}: {1}　確認済み {2:N0}{3} 件{4}"] = "{0}: {1}  Scanned {2:N0}{3} files{4}";
+            d["コピー予定"] = "To copy";
+            d["コピー済み"] = "Copied";
+            d[" / 予定 {0}"] = " / planned {0}";
+            d["{0}: {1:N0} 件（{2}{3}）"] = "{0}: {1:N0} files ({2}{3})";
+            d["　{0}: {1:N0} 件"] = "  {0}: {1:N0} files";
+            d["削除予定"] = "To delete";
+            d["削除"] = "Deleted";
+            d["1分未満"] = "less than 1 min";
+            d["約{0}分"] = "about {0} min";
+            d["約{0}時間{1}分"] = "about {0} h {1} min";
+
+            // 結果
+            d["プレビューを中止しました。"] = "Preview cancelled.";
+            d["プレビュー結果（実際にはコピー・削除していません）"] = "Preview result (nothing was actually copied or deleted)";
+            d["バックアップを中止しました。"] = "Backup cancelled.";
+            d["バックアップが完了しました。"] = "Backup completed.";
+            d["コピー"] = "Copied";
+            d["　{0}: {1:N0} 件（{2}）　スキップ: {3:N0} 件"] = "  {0}: {1:N0} files ({2})  Skipped: {3:N0}";
+            d["　エラー: {0:N0} 件"] = "  Errors: {0:N0}";
+            d["空き容量 {0}: {1}"] = "Free space {0}: {1}";
+            d["空き容量: コピー先から応答が無いため確認できませんでした"] = "Free space: couldn't be checked because the destination didn't respond";
+            d["所要時間: {0}"] = "Duration: {0}";
+            d["エラー: {0:N0} 件（「履歴」の詳細またはログで確認できます）"] = "Errors: {0:N0} (see the details in History or the log)";
+            d["バックアップ完了"] = "Backup complete";
+            d["コピー: {0:N0}件 / スキップ: {1:N0}件"] = "Copied: {0:N0} / Skipped: {1:N0}";
+            d["完了（確認が必要な項目あり）"] = "Completed (some items need attention)";
+        }
+    }
+}

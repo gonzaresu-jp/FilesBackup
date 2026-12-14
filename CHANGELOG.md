@@ -15,6 +15,12 @@ FilesBackup の主な変更を記録します。形式は
   Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
 - Ko-fi への寄付導線（Sponsor ボタン）
 
+## [2.6.0] - 2026-12-14
+
+### 追加
+
+- 英語に対応（「設定」→「一般」→「言語 / Language」で切り替え。既定は Windows の表示言語に合わせる）、英語の README（README.en.md）、インストーラーの英語表示
+
 ## [2.5.0] - 2026-12-14
 
 ### 追加

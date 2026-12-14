@@ -19,14 +19,14 @@ namespace FilesBackup.Services
         public static List<Snapshot> ListSnapshots(string destination)
         {
             string dst = Path.GetFullPath(NetworkPaths.Resolve(destination));
-            var list = new List<Snapshot> { new("今のバックアップ", dst, null) };
+            var list = new List<Snapshot> { new(L.T("今のバックアップ"), dst, null) };
             string versions = Path.Combine(dst, BackupManager.VersionsFolderName);
             if (!Directory.Exists(versions)) return list;
 
             foreach (var dir in Directory.EnumerateDirectories(versions))
             {
                 if (DateTime.TryParseExact(Path.GetFileName(dir), StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var when))
-                    list.Add(new Snapshot($"{when:yyyy/MM/dd HH:mm} より前の版", dir, when));
+                    list.Add(new Snapshot(L.F("{0:yyyy/MM/dd HH:mm} より前の版", when), dir, when));
             }
             return list.Take(1).Concat(list.Skip(1).OrderByDescending(s => s.When)).ToList();
         }
@@ -70,7 +70,7 @@ namespace FilesBackup.Services
                         if (keepExisting)
                         {
                             string kept = Path.Combine(Path.GetDirectoryName(dest)!,
-                                $"{Path.GetFileNameWithoutExtension(dest)} (復元前 {stamp}){Path.GetExtension(dest)}");
+                                L.F("{0} (復元前 {1}){2}", Path.GetFileNameWithoutExtension(dest), stamp, Path.GetExtension(dest)));
                             File.Move(dest, kept, overwrite: true);
                             renamed++;
                         }
@@ -89,7 +89,7 @@ namespace FilesBackup.Services
                 {
                     errors++;
                     if (messages.Count < 200) messages.Add($"{path}: {ex.Message}");
-                    Logger.Warn($"復元できませんでした: {path} -> {dest} - {ex.Message}");
+                    Logger.Warn(L.F("復元できませんでした: {0} -> {1} - {2}", path, dest, ex.Message));
                 }
             }
 
@@ -120,19 +120,19 @@ namespace FilesBackup.Services
                 }
             }
 
-            Logger.Info($"=== 復元開始: {root} -> {target} ===");
+            Logger.Info(L.F("=== 復元開始: {0} -> {1} ===", root, target));
             foreach (var item in items)
             {
                 string full = Path.GetFullPath(item);
                 if (BackupManager.IsSameOrInside(target, root))
-                    throw new ArgumentException("戻す先に、バックアップの中のフォルダは選べません");
+                    throw new ArgumentException(L.T("戻す先に、バックアップの中のフォルダは選べません"));
                 if (!BackupManager.IsSameOrInside(full, root))
-                    throw new ArgumentException($"戻す対象が、選んだ時点のフォルダの外にあります: {full}");
+                    throw new ArgumentException(L.F("戻す対象が、選んだ時点のフォルダの外にあります: {0}", full));
 
                 if (Directory.Exists(full)) RestoreDir(full);
                 else if (File.Exists(full)) RestoreFile(full);
             }
-            Logger.Info($"=== 復元完了: {files} 件（{BackupManager.FormatBytes(bytes)}）, エラー {errors} 件, 名前を変えて残した既存のファイル {renamed} 件 ===");
+            Logger.Info(L.F("=== 復元完了: {0} 件（{1}）, エラー {2} 件, 名前を変えて残した既存のファイル {3} 件 ===", files, BackupManager.FormatBytes(bytes), errors, renamed));
             return new RestoreOutcome(files, bytes, errors, renamed, messages);
         }
     }

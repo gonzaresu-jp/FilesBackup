@@ -32,7 +32,7 @@ namespace FilesBackup.Services
         {
             var runs = history.Where(h => !h.Cancelled).OrderBy(h => h.Timestamp).ToList();
             if (runs.Count == 0)
-                return new Health(Level.Ok, "まだ実行していません", "", null, null, false);
+                return new Health(Level.Ok, L.T("まだ実行していません"), "", null, null, false);
 
             var latest = runs[^1];
             DateTime? lastSuccess = runs.LastOrDefault(r => !IsFailed(r, config))?.Timestamp;
@@ -41,9 +41,9 @@ namespace FilesBackup.Services
             {
                 var bad = latest.TaskResults.Where(t => FailedStatuses.Contains(t.Status)).ToList();
                 string detail = bad.Count > 0
-                    ? string.Join("\n", bad.Select(t => $"・{t.Source} → {t.Destination}: {t.Status}{(string.IsNullOrEmpty(t.Message) ? "" : $"（{Shorten(t.Message, 160)}）")}"))
-                    : $"エラー {latest.Errors:N0} 件";
-                return new Health(Level.Problem, $"{latest.Timestamp:M/d HH:mm} のバックアップが失敗しました", detail, lastSuccess, latest, false);
+                    ? string.Join("\n", bad.Select(t => $"・{t.Source} → {t.Destination}: {L.T(t.Status)}{(string.IsNullOrEmpty(t.Message) ? "" : L.F("（{0}）", Shorten(t.Message, 160)))}"))
+                    : L.F("エラー {0:N0} 件", latest.Errors);
+                return new Health(Level.Problem, L.F("{0:M/d HH:mm} のバックアップが失敗しました", latest.Timestamp), detail, lastSuccess, latest, false);
             }
 
             if (config.StaleAfterDays > 0)
@@ -52,13 +52,13 @@ namespace FilesBackup.Services
                 if (now - since > TimeSpan.FromDays(config.StaleAfterDays))
                 {
                     int days = (int)(now - since).TotalDays;
-                    return new Health(Level.Problem, $"{days} 日間、バックアップが成功していません",
-                        $"最後に成功: {(lastSuccess.HasValue ? lastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : "なし")}\n" +
-                        "PC の電源が切れていた、スケジュールが無効になっている、などが考えられます。", lastSuccess, latest, true);
+                    return new Health(Level.Problem, L.F("{0} 日間、バックアップが成功していません", days),
+                        L.F("最後に成功: {0}", lastSuccess.HasValue ? lastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : L.T("なし")) + "\n" +
+                        L.T("PC の電源が切れていた、スケジュールが無効になっている、などが考えられます。"), lastSuccess, latest, true);
                 }
             }
 
-            return new Health(Level.Ok, "正常", "", lastSuccess, latest, false);
+            return new Health(Level.Ok, L.T("正常"), "", lastSuccess, latest, false);
         }
 
         /// <summary>
@@ -92,11 +92,11 @@ namespace FilesBackup.Services
                 try
                 {
                     SendEmail(config, $"[FilesBackup] {health.Title}", BuildBody(health));
-                    Logger.Info($"失敗の通知メールを送信しました: {config.MailTo}");
+                    Logger.Info(L.F("失敗の通知メールを送信しました: {0}", config.MailTo));
                 }
                 catch (Exception ex)
                 {
-                    Logger.Error("通知メールを送信できませんでした", ex);
+                    Logger.Error(L.T("通知メールを送信できませんでした"), ex);
                 }
             }
             return config.NotifyOnFailure ? notice : null;
@@ -109,17 +109,17 @@ namespace FilesBackup.Services
             sb.AppendLine();
             if (!string.IsNullOrEmpty(health.Detail)) { sb.AppendLine(health.Detail); sb.AppendLine(); }
             sb.AppendLine($"PC: {Environment.MachineName}");
-            sb.AppendLine($"最後に成功: {(health.LastSuccess.HasValue ? health.LastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : "なし")}");
+            sb.AppendLine(L.F("最後に成功: {0}", health.LastSuccess.HasValue ? health.LastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : L.T("なし")));
             sb.AppendLine();
-            sb.AppendLine("詳しくは FilesBackup の「履歴」またはログを確認してください。");
-            sb.AppendLine($"ログ: {AppPaths.LogDir}");
+            sb.AppendLine(L.T("詳しくは FilesBackup の「履歴」またはログを確認してください。"));
+            sb.AppendLine(L.F("ログ: {0}", AppPaths.LogDir));
             return sb.ToString();
         }
 
         public static void SendEmail(AlertConfig config, string subject, string body)
         {
             if (string.IsNullOrWhiteSpace(config.SmtpHost) || string.IsNullOrWhiteSpace(config.MailTo))
-                throw new InvalidOperationException("SMTP サーバーと宛先を設定してください");
+                throw new InvalidOperationException(L.T("SMTP サーバーと宛先を設定してください"));
 
             string from = string.IsNullOrWhiteSpace(config.MailFrom) ? config.SmtpUser : config.MailFrom;
             using var message = new MailMessage

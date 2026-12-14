@@ -31,6 +31,9 @@ namespace FilesBackup
                 return 0;
             }
 
+            // 表示する言語（日本語 / English）を決める
+            L.Init(ConfigStore.LoadAppSettings().Language);
+
             // 旧バージョンの保存先（exe と同じフォルダの Config）から設定を移行する
             AppPaths.MigrateLegacyConfig();
 
@@ -112,9 +115,9 @@ namespace FilesBackup
                 catch
                 {
                     string message = elevatedOtherRunning
-                        ? "既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。"
-                        : "既に実行されていますが、ウィンドウの呼び出しに失敗しました。";
-                    MessageBox.Show(message, "通知", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        ? L.T("既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。")
+                        : L.T("既に実行されていますが、ウィンドウの呼び出しに失敗しました。");
+                    MessageBox.Show(message, "FilesBackup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }
@@ -175,17 +178,17 @@ namespace FilesBackup
                 var result = manager.ExecuteAllWithResult(trigger: "auto");
                 int postponed = result.TaskResults.Count(t => t.Status == "延期");
 
-                title = "バックアップ完了";
-                text = $"コピー: {result.FilesCopied}件, スキップ: {result.FilesSkipped}件";
-                if (result.FilesDeleted > 0) text += $", 削除: {result.FilesDeleted}件";
-                if (result.Errors > 0) text += $", エラー: {result.Errors}件";
+                title = L.T("バックアップ完了");
+                text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
+                if (result.FilesDeleted > 0) text += L.F(", 削除: {0}件", result.FilesDeleted);
+                if (result.Errors > 0) text += L.F(", エラー: {0}件", result.Errors);
                 icon = result.Errors > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info;
 
                 if (postponed > 0)
                 {
                     // 接続できなかった設定がある。終了コード 1 でタスク スケジューラに失敗として残す
-                    title = "一部のバックアップを延期しました";
-                    text = $"接続できない保存先があります（{postponed}件）。" + text;
+                    title = L.T("一部のバックアップを延期しました");
+                    text = L.F("接続できない保存先があります（{0}件）。", postponed) + text;
                     icon = ToolTipIcon.Warning;
                     exitCode = 1;
                 }
@@ -195,7 +198,7 @@ namespace FilesBackup
             catch (Exception ex)
             {
                 Logger.Error("自動バックアップに失敗しました", ex);
-                title = "自動バックアップに失敗しました";
+                title = L.T("自動バックアップに失敗しました");
                 text = ex.Message;
                 icon = ToolTipIcon.Error;
                 exitCode = 1;

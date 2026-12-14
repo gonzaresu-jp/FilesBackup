@@ -402,6 +402,7 @@ namespace FilesBackup.UI
     public class DayChips : PaintedControl
     {
         private static readonly string[] Labels = { "日", "月", "火", "水", "木", "金", "土" };
+        private static readonly string[] LabelsEn = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
         private readonly HashSet<DayOfWeek> _selected = new();
         private int _hover = -1;
 
@@ -466,7 +467,7 @@ namespace FilesBackup.UI
                 Color border = on ? Theme.Accent : Theme.ButtonBorder;
                 Theme.FillRound(g, fill, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), r.Height / 2f, border);
                 Color fore = on ? Color.White : (i == 0 ? Theme.Danger : i == 6 ? Theme.Accent : Theme.Text);
-                TextRenderer.DrawText(g, Labels[i], Theme.Body, r, fore,
+                TextRenderer.DrawText(g, (FilesBackup.Services.L.IsEnglish ? LabelsEn : Labels)[i], Theme.Body, r, fore,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }

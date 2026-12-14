@@ -177,7 +177,7 @@ namespace FilesBackup.Services
             string? root;
             try { root = Path.GetPathRoot(Path.GetFullPath(path)); }
             catch (Exception ex) { reason = ex.Message; return false; }
-            if (string.IsNullOrEmpty(root)) { reason = "パスが不正です"; return false; }
+            if (string.IsNullOrEmpty(root)) { reason = L.T("パスが不正です"); return false; }
 
             try
             {
@@ -187,7 +187,7 @@ namespace FilesBackup.Services
 
             if (!IsUnc(root))
             {
-                reason = $"{root} が見つかりません（ドライブが接続されているか確認してください）";
+                reason = L.F("{0} が見つかりません（ドライブが接続されているか確認してください）", root);
                 return false;
             }
 
@@ -212,11 +212,11 @@ namespace FilesBackup.Services
             bool unc = IsUnc(root);
 
             if (unc && (ex is UnauthorizedAccessException || AuthErrors.Contains(code)))
-                return $"{root} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください";
+                return L.F("{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください", root);
             if (unc && (NetworkErrors.Contains(code) || ex is DirectoryNotFoundException))
-                return $"{root} に接続できません（NAS の電源やネットワークを確認してください）";
+                return L.F("{0} に接続できません（NAS の電源やネットワークを確認してください）", root);
             if (ex is DirectoryNotFoundException || code == 3 || code == 21)
-                return $"{root} が見つかりません（ドライブが接続されているか確認してください）";
+                return L.F("{0} が見つかりません（ドライブが接続されているか確認してください）", root);
             return $"{root}: {ex.Message}";
         }
 
