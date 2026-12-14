@@ -116,7 +116,7 @@ namespace FilesBackup.Services
         private static void Write<T>(string path, T value)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            string temp = path + ".tmp";
+            string temp = $"{path}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(value, WriteOptions));
             File.Move(temp, path, overwrite: true);
         }

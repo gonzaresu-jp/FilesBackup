@@ -9,6 +9,7 @@ namespace FilesBackup.Services
         private const int LogRetentionDays = 30;        // ログの保持日数
         private const int MaxHistoryEntries = 100;      // 履歴の最大件数
         private const int MaxErrorMessagesPerEntry = 100; // 1回分の履歴に残すエラー数（多すぎると履歴が肥大化する）
+        private const string HistoryMutexName = "FilesBackupHistoryLock";
 
         private static readonly object _lock = new();
 
@@ -33,13 +34,36 @@ namespace FilesBackup.Services
         {
             lock (_lock)
             {
+                // ログが書けなくても呼び出し元（バックアップの処理）を止めないよう、例外は外に出さない
+                string path;
                 try
                 {
                     Directory.CreateDirectory(AppPaths.LogDir);
-                    var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}";
-                    File.AppendAllText(GetLogPath(), line + Environment.NewLine);
+                    path = GetLogPath();
                 }
-                catch { }
+                catch
+                {
+                    return;
+                }
+                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}" + Environment.NewLine;
+
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        File.AppendAllText(path, line);
+                        return;
+                    }
+                    catch (IOException) when (attempt < 2)
+                    {
+                        // 別プロセス（自動実行など）との同時書き込み競合時は少し待って再試行する
+                        Thread.Sleep(50);
+                    }
+                    catch
+                    {
+                        return;
+                    }
+                }
             }
         }
 
@@ -72,37 +96,71 @@ namespace FilesBackup.Services
             }
         }
 
-        public static void SaveHistory(List<BackupResult> history)
+        private static void WithHistoryLock(Action action)
         {
             lock (_lock)
             {
+                Mutex? mutex = null;
+                bool acquired = false;
                 try
                 {
-                    Directory.CreateDirectory(AppPaths.DataDir);
-                    if (history.Count > MaxHistoryEntries)
-                        history = history.TakeLast(MaxHistoryEntries).ToList();
-
-                    foreach (var h in history)
-                    {
-                        if (h.ErrorMessages.Count > MaxErrorMessagesPerEntry)
-                            h.ErrorMessages = h.ErrorMessages.Take(MaxErrorMessagesPerEntry).ToList();
-                    }
-
-                    string json = JsonSerializer.Serialize(history, HistoryJsonOptions);
-                    if (AppPaths.IsMachineMode)
-                    {
-                        // 管理者運用モードでは、置き換えるとファイルに付けた書き込み許可が消えるため、そのまま上書きする
-                        File.WriteAllText(AppPaths.HistoryPath, json);
-                    }
-                    else
-                    {
-                        string temp = AppPaths.HistoryPath + ".tmp";
-                        File.WriteAllText(temp, json);
-                        File.Move(temp, AppPaths.HistoryPath, overwrite: true);
-                    }
+                    mutex = new Mutex(false, HistoryMutexName);
+                    try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
+                    catch (AbandonedMutexException) { acquired = true; }
                 }
-                catch { }
+                catch (UnauthorizedAccessException)
+                {
+                    // 別権限のプロセスが保持中の場合も、可能な範囲で続行する
+                }
+
+                try
+                {
+                    action();
+                }
+                finally
+                {
+                    if (acquired && mutex != null)
+                    {
+                        try { mutex.ReleaseMutex(); } catch (ApplicationException) { }
+                    }
+                    mutex?.Dispose();
+                }
             }
+        }
+
+        public static void SaveHistory(List<BackupResult> history)
+        {
+            WithHistoryLock(() => SaveHistoryCore(history));
+        }
+
+        private static void SaveHistoryCore(List<BackupResult> history)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppPaths.DataDir);
+                if (history.Count > MaxHistoryEntries)
+                    history = history.TakeLast(MaxHistoryEntries).ToList();
+
+                foreach (var h in history)
+                {
+                    if (h.ErrorMessages.Count > MaxErrorMessagesPerEntry)
+                        h.ErrorMessages = h.ErrorMessages.Take(MaxErrorMessagesPerEntry).ToList();
+                }
+
+                string json = JsonSerializer.Serialize(history, HistoryJsonOptions);
+                if (AppPaths.IsMachineMode)
+                {
+                    // 管理者運用モードでは、置き換えるとファイルに付けた書き込み許可が消えるため、そのまま上書きする
+                    File.WriteAllText(AppPaths.HistoryPath, json);
+                }
+                else
+                {
+                    string temp = $"{AppPaths.HistoryPath}.{Guid.NewGuid():N}.tmp";
+                    File.WriteAllText(temp, json);
+                    File.Move(temp, AppPaths.HistoryPath, overwrite: true);
+                }
+            }
+            catch { }
         }
 
         /// <summary>
@@ -134,12 +192,12 @@ namespace FilesBackup.Services
 
         public static void AppendHistory(BackupResult result)
         {
-            lock (_lock)
+            WithHistoryLock(() =>
             {
                 var history = LoadHistory();
                 history.Add(result);
-                SaveHistory(history);
-            }
+                SaveHistoryCore(history);
+            });
         }
     }
 }

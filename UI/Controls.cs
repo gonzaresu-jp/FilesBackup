@@ -439,14 +439,17 @@ namespace FilesBackup.UI
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            for (int i = 0; i < 7; i++)
+            if (e.Button == MouseButtons.Left)
             {
-                if (!ChipRect(i).Contains(e.Location)) continue;
-                var day = (DayOfWeek)i;
-                if (!_selected.Remove(day)) _selected.Add(day);
-                Invalidate();
-                SelectionChanged?.Invoke(this, EventArgs.Empty);
-                break;
+                for (int i = 0; i < 7; i++)
+                {
+                    if (!ChipRect(i).Contains(e.Location)) continue;
+                    var day = (DayOfWeek)i;
+                    if (!_selected.Remove(day)) _selected.Add(day);
+                    Invalidate();
+                    SelectionChanged?.Invoke(this, EventArgs.Empty);
+                    break;
+                }
             }
             base.OnMouseClick(e);
         }

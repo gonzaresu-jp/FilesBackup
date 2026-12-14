@@ -14,7 +14,6 @@
     <Description>Windows PC でフォルダを定期的にバックアップするためのソフトウェア</Description>
     <RepositoryUrl>https://github.com/gonzaresu-jp/FilesBackup</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <BaseOutputPath>bin\Release\</BaseOutputPath>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>2.4.0</Version>
     <!-- 常駐アプリなので、待機中のメモリを小さくする（バックグラウンド GC を使わず、GC はメモリ節約を優先） -->

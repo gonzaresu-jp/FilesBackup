@@ -12,28 +12,40 @@ namespace FilesBackup.Services
     {
         public enum Kind { Unknown, Ssd, Hdd, Network }
 
-        private static readonly ConcurrentDictionary<char, Kind> Cache = new();
+        private const long CacheTtlMs = 60_000;
+        private static readonly ConcurrentDictionary<char, (Kind Kind, long Ticks)> Cache = new();
 
         public static Kind Detect(string path)
         {
             try
             {
-                string? root = Path.GetPathRoot(Path.GetFullPath(path));
+                // 拡張長パスプレフィックス（\\?\C:\... / \\?\UNC\...）を正しく判定する
+                string normalized = path;
+                if (normalized.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                    return Kind.Network;
+                if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal))
+                    normalized = normalized[4..];
+
+                string? root = Path.GetPathRoot(Path.GetFullPath(normalized));
                 if (string.IsNullOrEmpty(root)) return Kind.Unknown;
                 if (root.StartsWith(@"\\")) return Kind.Network;
 
                 char letter = char.ToUpperInvariant(root[0]);
-                return Cache.GetOrAdd(letter, l =>
-                {
-                    var drive = new DriveInfo(root);
-                    if (drive.DriveType == DriveType.Network) return Kind.Network;
-                    return QuerySeekPenalty(l) switch
+                long now = Environment.TickCount64;
+                if (Cache.TryGetValue(letter, out var hit) && now - hit.Ticks < CacheTtlMs)
+                    return hit.Kind;
+
+                var drive = new DriveInfo(root);
+                Kind kind = drive.DriveType == DriveType.Network
+                    ? Kind.Network
+                    : QuerySeekPenalty(letter) switch
                     {
                         true => Kind.Hdd,
                         false => Kind.Ssd,
                         _ => Kind.Unknown,
                     };
-                });
+                Cache[letter] = (kind, now);
+                return kind;
             }
             catch
             {
