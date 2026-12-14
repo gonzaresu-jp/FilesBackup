@@ -13,7 +13,7 @@ FilesBackup の主な変更を記録します。形式は
 - push / Pull Request でビルドと EngineTests を実行する CI
 - Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
   Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
-- Ko-fi への寄付導線（Sponsor ボタン）
+- Ko-fi への寄付導線（Sponsor ボタン、README のバッジ、アプリのバージョン情報画面の支援ボタン）
 
 ## [2.4.1] - 2026-12-14
 

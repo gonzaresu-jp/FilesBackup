@@ -1,6 +1,6 @@
 ﻿# FilesBackup
 
-[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/T2F6280SIU)
 
 **Windows PC でフォルダを定期的にバックアップ**するためのソフトウェアです。
 
@@ -340,7 +340,7 @@ git push origin v2.1.0
 - バグ報告・要望：[GitHub Issues](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose)
   （個人プロジェクトのため、返信まで数日かかることがあります）
 - セキュリティ上の問題：公開 Issue ではなく [SECURITY.md](SECURITY.md) の手順で知らせてください
-- 開発の支援：[Ko-fi](https://ko-fi.com/yuzuki17)（任意です。支援の有無で機能は変わりません）
+- 開発の支援：[Ko-fi](https://ko-fi.com/T2F6280SIU)（任意です。支援の有無で機能は変わりません）
 
 ## 📄 ライセンス
 

@@ -22,6 +22,7 @@ namespace FilesBackup
 
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const string GitHubUrl = "https://github.com/gonzaresu-jp/FilesBackup";
+        private const string KoFiUrl = "https://ko-fi.com/T2F6280SIU";
 
         private enum IgnoreKind { Path, Extension, Pattern, FolderName }
         private sealed record IgnoreItem(IgnoreKind Kind, string Value);
@@ -2468,6 +2469,16 @@ namespace FilesBackup
                 Label($"設定・ログ・履歴: {AppPaths.DataDir}", ThemedLabel.Style.Small, 20),
                 Label($"実行ファイル: {Application.ExecutablePath}", ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
+
+            var support = new Card("開発を支援");
+            var supportRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            supportRow.AddFill(Label("気に入ったら、開発の支援をいただけるとうれしいです。",
+                height: 24));
+            supportRow.AddRight(Btn("Ko-fi で支援する", Glyph.Link, click: (s, e) => OpenUrl(KoFiUrl)));
+            support.Add(supportRow,
+                Label("FilesBackup は無料で公開しています。支援は任意で、支援の有無で使える機能は変わりません。ボタンを押すとブラウザで Ko-fi のページを開きます。",
+                    ThemedLabel.Style.Small, 20));
+            page.Controls.Add(support);
             return page;
         }
 
