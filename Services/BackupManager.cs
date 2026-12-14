@@ -587,9 +587,12 @@ namespace FilesBackup.Services
             }
 
             // ---- 走査（コピー元とコピー先をフォルダ単位で1回ずつ読む）----
-            var stack = new Stack<(string Src, string Dst)>();
-            stack.Push(("", ""));
+            string rootReal = ResolveRealPath(src);
+            var stack = new Stack<(string Src, string Dst, string RealDir, IReadOnlyList<string> Ancestors)>();
+            stack.Push(("", "", rootReal, new[] { rootReal }));
 
+            try
+            {
             while (stack.Count > 0 && !stoppedForSpace && !aborted)
             {
                 ct.ThrowIfCancellationRequested();
@@ -773,6 +776,28 @@ namespace FilesBackup.Services
                     if (IsDirExcluded(dir, c))
                         continue;
 
+                    // リンクを辿る設定でも、先祖フォルダに戻る循環リンクは無限コピーになるためスキップする
+                    string childReal;
+                    IReadOnlyList<string> childAncestors;
+                    if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        string targetReal = ResolveRealPath(dir.FullName);
+                        if (IsSameOrInsideNormalized(entry.RealDir, targetReal) ||
+                            entry.Ancestors.Any(a => IsSameOrInsideNormalized(a, targetReal)))
+                        {
+                            c.LinksSkipped++;
+                            Logger.Warn($"循環するジャンクション/シンボリックリンクをスキップ: {dir.FullName} -> {targetReal}");
+                            continue;
+                        }
+                        childReal = targetReal;
+                        childAncestors = new List<string>(entry.Ancestors) { entry.RealDir, targetReal };
+                    }
+                    else
+                    {
+                        childReal = Path.Combine(entry.RealDir, dir.Name);
+                        childAncestors = entry.Ancestors;
+                    }
+
                     // フォルダ名も、コピー先に元の名前のフォルダが無ければ使える名前に変える
                     string dstName = dir.Name;
                     if (convertNames)
@@ -786,7 +811,8 @@ namespace FilesBackup.Services
                     }
 
                     stack.Push((isRoot ? dir.Name : Path.Combine(rel, dir.Name),
-                                isRoot ? dstName : Path.Combine(dstRel, dstName)));
+                                isRoot ? dstName : Path.Combine(dstRel, dstName),
+                                childReal, childAncestors));
                 }
             }
 
@@ -824,12 +850,6 @@ namespace FilesBackup.Services
             if (Options.KeepVersions && !dryRun && !aborted)
                 PruneVersions(dst, Options.VersionRetentionDays);
 
-            tr.FilesScanned = c.Scanned;
-            tr.FilesCopied = c.Copied;
-            tr.FilesSkipped = c.Skipped;
-            tr.FilesDeleted = c.Deleted;
-            tr.BytesCopied = c.Bytes;
-            tr.Errors += c.Errors;
             if (string.IsNullOrEmpty(tr.Status))
                 tr.Status = c.Errors > 0 ? "完了（エラーあり）" : "完了";
             var notes = new List<string>();
@@ -857,6 +877,17 @@ namespace FilesBackup.Services
                         (c.OnlineOnly > 0 ? $", オンラインのみ{c.OnlineOnly}件" : "") +
                         (c.Renamed > 0 ? $", 名前変換{c.Renamed}件" : "") +
                         (dryRun ? "（プレビュー）" : ""));
+            }
+            finally
+            {
+                // 途中中止・例外終了時にも、それまでに処理した件数と容量を記録する
+                tr.FilesScanned = c.Scanned;
+                tr.FilesCopied = Volatile.Read(ref c.Copied);
+                tr.FilesSkipped = c.Skipped;
+                tr.FilesDeleted = c.Deleted;
+                tr.BytesCopied = Interlocked.Read(ref c.Bytes);
+                tr.Errors += Volatile.Read(ref c.Errors);
+            }
         }
 
         /// <summary>
@@ -956,14 +987,43 @@ namespace FilesBackup.Services
                     versioned = MoveToVersions(dst, versionPath);
             }
 
-            CopyWithRetry(src, dst);
-
-            if (Options.VerifyAfterCopy && !HashEquals(src, dst))
+            bool verifyFailed = false;
+            try
             {
-                // 一時的な読み書きの不具合に備えて1回だけやり直す
                 CopyWithRetry(src, dst);
-                if (!HashEquals(src, dst))
-                    throw new IOException("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）");
+
+                if (Options.VerifyAfterCopy && !HashEquals(src, dst))
+                {
+                    // 一時的な読み書きの不具合に備えて1回だけやり直す
+                    CopyWithRetry(src, dst);
+                    if (!HashEquals(src, dst))
+                    {
+                        verifyFailed = true;
+                        throw new IOException("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）");
+                    }
+                }
+            }
+            catch
+            {
+                if (versioned && versionPath != null && File.Exists(versionPath))
+                {
+                    // コピーや検証に失敗した場合、退避した元のファイルを戻してコピー先の欠損を防ぐ
+                    try
+                    {
+                        File.Move(versionPath, dst, overwrite: true);
+                        versioned = false;
+                    }
+                    catch (Exception restoreEx)
+                    {
+                        Logger.Warn($"失敗後の元ファイル復元に失敗しました（前の版は {versionPath} に残っています）: {restoreEx.Message}");
+                    }
+                }
+                else if (verifyFailed && File.Exists(dst))
+                {
+                    // 検証に失敗した不完全なファイルが残ると次回スキップされる恐れがあるため削除する
+                    try { File.Delete(dst); } catch { }
+                }
+                throw;
             }
 
             return versioned;
@@ -1056,14 +1116,14 @@ namespace FilesBackup.Services
             if (existing == null)
                 return true;
 
+            // サイズが違う場合は更新日時が近くても（または古くても）必ずコピーする
+            if (src.Length != existing.Length)
+                return true;
+
             if (src.LastWriteTimeUtc - existing.LastWriteTimeUtc <= TimestampTolerance)
                 return false;
 
             if (!Options.CompareByHash)
-                return true;
-
-            // 時刻だけ新しく内容が同じなら、コピーを省く
-            if (src.Length != existing.Length)
                 return true;
 
             // コピー先がオンラインのみ（クラウド上）なら、読むとダウンロードが始まるので大きさだけで判断する
@@ -1071,6 +1131,18 @@ namespace FilesBackup.Services
                 return false;
 
             return !HashEquals(src.FullName, existing.FullName);
+        }
+
+        private static string ResolveRealPath(string path)
+        {
+            try
+            {
+                var target = new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true);
+                if (target != null)
+                    return NormalizePath(target.FullName);
+            }
+            catch { }
+            return NormalizePath(path);
         }
 
         private static bool HashEquals(string a, string b)

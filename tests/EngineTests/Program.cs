@@ -51,6 +51,7 @@ internal static class Program
             ("接続できないコピー先は延期", UnreachableDestinationPostponed),
             ("ネットワークドライブの読み替え", NetworkDriveResolve),
             ("オンラインのみのファイルの判定・コピー後の確認", OnlineOnlyAndVerify),
+            ("サイズ不一致のコピー・循環リンク防止・失敗時復元・中止時集計", EngineSafetyFixes),
         };
 
         foreach (var (name, body) in tests)
@@ -231,6 +232,66 @@ internal static class Program
         F(Path.Combine(src, "a.bin"), new string('z', 100_000));
         var r = M(new[] { (src, dst) }, options: new BackupOptions { VerifyAfterCopy = true }).ExecuteAllWithResult();
         Check(r.FilesCopied == 1 && r.Errors == 0, "コピー後の確認つきでコピー");
+    }
+
+    private static void EngineSafetyFixes()
+    {
+        // 1. 時刻が同じ（または古い）でもサイズが違えばコピーする
+        string s1 = D("sf1_src"), d1 = D("sf1_dst");
+        var t0 = DateTime.UtcNow.AddMinutes(-5);
+        F(Path.Combine(s1, "a.txt"), "hello world", t0);
+        F(Path.Combine(d1, "a.txt"), "hi", t0);
+        var r1 = M(new[] { (s1, d1) }).ExecuteAllWithResult();
+        Check(r1.FilesCopied == 1 && File.ReadAllText(Path.Combine(d1, "a.txt")) == "hello world",
+            "更新日時が同じでもサイズが異なるファイルはコピーする");
+
+        // 2. 循環ジャンクション（FollowReparsePoints = true でも無限ループしない）
+        string s2 = D("sf2_src"), d2 = Path.Combine(_root, "sf2_dst");
+        string sub2 = D(Path.Combine("sf2_src", "sub"));
+        F(Path.Combine(s2, "root.txt"), "r");
+        F(Path.Combine(sub2, "sub.txt"), "s");
+        string loopLink = Path.Combine(sub2, "loop");
+        Junction(loopLink, s2);
+        try
+        {
+            var r2 = M(new[] { (s2, d2) }, options: new BackupOptions { FollowReparsePoints = true }).ExecuteAllWithResult();
+            Check(r2.FilesCopied == 2 && !Directory.Exists(Path.Combine(d2, "sub", "loop")),
+                "循環ジャンクションはリンク追跡オンでもスキップする");
+        }
+        finally
+        {
+            if (Directory.Exists(loopLink)) Directory.Delete(loopLink);
+        }
+
+        // 3. 世代管理有効時にコピー失敗したら退避した元のファイルをコピー先に復元する
+        string s3 = D("sf3_src"), d3 = D("sf3_dst");
+        string srcLocked = F(Path.Combine(s3, "doc.txt"), "new-version-data", DateTime.UtcNow);
+        string dstExisting = F(Path.Combine(d3, "doc.txt"), "old-good-data", DateTime.UtcNow.AddHours(-1));
+        using (new FileStream(srcLocked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var r3 = M(new[] { (s3, d3) }, options: new BackupOptions { KeepVersions = true }).ExecuteAllWithResult();
+            Check(r3.Errors >= 1 && File.Exists(dstExisting) && File.ReadAllText(dstExisting) == "old-good-data",
+                "コピー失敗時は退避した既存ファイルをコピー先に復元する");
+        }
+
+        // 4. 途中中止時にも、それまでにコピーした件数と容量を結果に反映する
+        string s4 = D("sf4_src"), d4 = Path.Combine(_root, "sf4_dst");
+        for (int i = 0; i < 400; i++) F(Path.Combine(s4, $"f{i:D3}.bin"), new string('a', 4096));
+        using var cts = new CancellationTokenSource();
+        var m4 = M(new[] { (s4, d4) }, options: new BackupOptions { MaxDegreeOfParallelism = 1 });
+        var t4 = Task.Run(() => m4.ExecuteAllWithResult(ct: cts.Token));
+        while (!t4.IsCompleted)
+        {
+            if (Directory.Exists(d4) && Directory.GetFiles(d4).Length >= 5)
+            {
+                cts.Cancel();
+                break;
+            }
+            Thread.Sleep(5);
+        }
+        var r4 = t4.Result;
+        Check(r4.Cancelled && r4.FilesCopied >= 1 && r4.BytesCopied >= 4096 && r4.TaskResults[0].FilesCopied == r4.FilesCopied,
+            $"途中中止でもコピー済み件数・容量を記録（{r4.FilesCopied}件, {r4.BytesCopied}B）");
     }
 
     private static void Junction(string link, string target)
