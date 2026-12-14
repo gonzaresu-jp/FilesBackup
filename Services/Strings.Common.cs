@@ -15,6 +15,13 @@ namespace FilesBackup.Services
             d["容量不足"] = "Not enough space";
             d["自動"] = "Auto";
             d["手動"] = "Manual";
+
+            // ファイルごとに訳が分かれた文言をそろえる（この表は最後に登録するので、ここが優先される）
+            d["最高特権"] = "Highest";
+            d["標準権限"] = "Standard";
+            d["保護とネットワーク"] = "Protection and network";
+            d["フォルダを選択"] = "Browse";
+            d["バックアップまたはアップデートの実行中は表示を切り替えられません。"] = "You can't change this while a backup or update is running.";
         }
     }
 }

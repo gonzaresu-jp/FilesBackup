@@ -60,7 +60,7 @@ namespace FilesBackup.Services
             d["一般"] = "General";
             d["アップデート"] = "Updates";
             d["新しい版"] = "New version";
-            d["保護とネットワーク"] = "Protection & network";
+            d["保護とネットワーク"] = "Protection and network";
             d["オフ"] = "Off";
             d["通知"] = "Notifications";
             d["暗号化アーカイブ"] = "Encrypted archive";

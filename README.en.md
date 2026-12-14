@@ -97,9 +97,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Open the storage folder, **import/export settings**, **restart as administrator**, and switch **administrator mode**.
 - **Language**: in Settings → General → Language, choose Auto (follows the Windows display language), 日本語 or English.
-- Settings → Protection & network configures the following (applies to both manual and scheduled runs).
+- Settings → Protection and network configures the following (applies to both manual and scheduled runs).
 
-![Protection & network](docs/protection.png)
+![Protection and network](docs/protection.png)
 
 #### Keep previous versions (versioning)
 

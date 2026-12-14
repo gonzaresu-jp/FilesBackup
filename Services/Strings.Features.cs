@@ -108,7 +108,7 @@ namespace FilesBackup.Services
             d["フォルダを読めません: {0}"] = "Can't read the folder: {0}";
             d["フォルダ"] = "Folder";
             d["ファイル"] = "File";
-            d["フォルダ {0:N0} 個、ファイル {1:N0} 個"] = "{0:N0} folders, {1:N0} files";
+            d["フォルダ {0:N0} 個、ファイル {1:N0} 個"] = "Folders: {0:N0}, files: {1:N0}";
             d["（先頭の {0:N0} 個だけ表示。フォルダごと戻すとすべて戻します）"] = " (showing only the first {0:N0}; restoring the whole folder restores everything)";
             d["。フォルダはダブルクリックで開きます。Ctrl / Shift で複数選べます"] = ". Double-click a folder to open it. Use Ctrl / Shift to select multiple items";
             d["バックアップの実行中は戻せません。終わってからもう一度お試しください。"] = "Can't restore while a backup is running. Please try again when it finishes.";

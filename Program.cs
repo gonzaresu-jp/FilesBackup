@@ -117,7 +117,7 @@ namespace FilesBackup
                     string message = elevatedOtherRunning
                         ? L.T("既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。")
                         : L.T("既に実行されていますが、ウィンドウの呼び出しに失敗しました。");
-                    MessageBox.Show(message, L.T("通知"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(message, "FilesBackup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }

@@ -767,7 +767,7 @@ namespace FilesBackup
             btnCheck = Btn(L.T("事前チェック"), Glyph.CheckList, click: btnCheck_Click);
             btnPreview = Btn(L.T("プレビュー"), Glyph.Preview, click: async (s, e) => await RunBackupAsync(dryRun: true));
             btnPause = Btn(L.T("一時停止"), Glyph.Pause, click: btnPause_Click);
-            btnCancel = Btn(L.T("中止"), Glyph.Stop, ButtonKind.Danger, btnCancel_Click);
+            btnCancel = Btn(L.IsEnglish ? "Cancel" : "中止", Glyph.Stop, ButtonKind.Danger, btnCancel_Click);
             btnStart = Btn(L.T("バックアップ開始"), Glyph.Play, ButtonKind.Primary, async (s, e) => await RunBackupAsync(dryRun: false));
             btnStart.Width = Math.Max(btnStart.Width, S(170));
             var runRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
@@ -1781,7 +1781,7 @@ namespace FilesBackup
                 Process.Start(psi);
             }
             else
-                MessageBox.Show(L.T("ログファイルがありません。"), L.T("通知"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("ログファイルがありません。"), "FilesBackup", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         // ================================================================
@@ -2204,7 +2204,7 @@ namespace FilesBackup
             var selected = lstIgnore.SelectedItems.OfType<IgnoreItem>().ToList();
             if (selected.Count == 0)
             {
-                MessageBox.Show(L.T("削除する項目を選択してください。"), L.T("通知"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("削除する項目を選択してください。"), "FilesBackup", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             foreach (var item in selected) _ignore.Remove(item);
