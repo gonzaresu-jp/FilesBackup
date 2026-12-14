@@ -9,7 +9,7 @@ FilesBackup に興味を持ってくれてありがとうございます。
 [Issue テンプレート](https://github.com/gonzaresu-jp/FilesBackup/issues/new/choose)
 からお願いします。次の情報があると再現しやすくなります。
 
-- FilesBackup のバージョン（設定画面、またはインストーラーのファイル名）
+- FilesBackup のバージョン（「設定」→「バージョン情報」）
 - Windows のバージョン
 - コピー元・コピー先の種類（内蔵ドライブ / 外付け / NAS / OneDrive など）
 - ミラーモードや世代管理などの設定、エラーメッセージ
@@ -32,6 +32,11 @@ dotnet run --project tests/EngineTests -c Release
 `tests/EngineTests` は設定・ログ・履歴を一時フォルダに書き込むため、
 実際の環境には影響しません。バックアップエンジン（`Services/`）を変更した
 場合は、EngineTests に確認項目を足してください。
+
+Microsoft Store 用のパッケージは `pwsh packaging\build-msix.ps1` で作れます
+（`-Register` でこの PC に開発用として登録。Windows の開発者モードが必要です）。
+リリースは `v*` のタグで `.github/workflows/store.yml` がパッケージを作り、
+メンテナーが Partner Center から Microsoft Store に提出します。
 
 ## Pull Request
 

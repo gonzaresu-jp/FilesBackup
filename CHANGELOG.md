@@ -2,8 +2,8 @@
 
 FilesBackup の主な変更を記録します。形式は
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に寄せています。
-ダウンロードは [GitHub Releases](https://github.com/gonzaresu-jp/FilesBackup/releases)
-から行ってください。
+3.0.0 からは [Microsoft Store](https://apps.microsoft.com/detail/9N6W6DR7ND6F)
+で配布しています（2.6.0 までは GitHub Releases で配布していました）。
 
 ## [Unreleased]
 
@@ -14,6 +14,22 @@ FilesBackup の主な変更を記録します。形式は
 - Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
   Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
 - Ko-fi への寄付導線（Sponsor ボタン）
+
+## [3.0.0] - 2026-12-14
+
+### 変更
+
+- Microsoft Store で配布するようにした。アップデートは Microsoft Store から自動で配信され、「設定」→「アップデート」には「Microsoft Store で開く」だけを置く
+- サインイン時の起動に、Microsoft Store 版の StartupTask を使うようにした。Windows の「設定」→「アプリ」→「スタートアップ」でオフにした場合は、アプリからはオンに戻せないため、その画面でオンにするよう案内する
+- データフォルダを `%LocalAppData%\Packages\Yuzuki17.FilesBackup_kn0j6kbt5hdxj\LocalState` に変更。初回起動時に、`%LocalAppData%\FilesBackup` にある以前の版の設定・履歴・ネットワークドライブの割り当ての控えをコピーする（元のファイルは残す）。管理者運用モードは引き続き `%ProgramData%\FilesBackup` を使う
+- タスク スケジューラのタスクと「管理者として再起動」は、アプリ実行エイリアス（`%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe`）を通して起動するようにした。以前の版から移行した場合は、スケジュールを保存し直す必要がある
+- .NET ランタイムを含めた（self-contained）パッケージにした。x64 と ARM64 に対応
+- 動作環境を Windows 10 バージョン 2004（ビルド 19041）以降にした
+
+### 削除
+
+- GitHub Releases でのインストーラー（`FilesBackup-Setup.exe`）と zip の配布
+- アプリ内の自動アップデート（GitHub Releases からの確認・ダウンロード・インストール）と、トレイの「更新を確認」
 
 ## [2.6.0] - 2026-12-14
 

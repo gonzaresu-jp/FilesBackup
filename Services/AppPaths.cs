@@ -6,13 +6,17 @@ namespace FilesBackup.Services
     /// <summary>
     /// 設定・ログ・履歴の保存先。
     ///  - 通常：ユーザー単位の %LocalAppData%\FilesBackup
+    ///    （Microsoft Store 版はパッケージ専用の %LocalAppData%\Packages\ファミリ名\LocalState）
     ///  - 管理者運用モード：全ユーザー共通の %ProgramData%\FilesBackup（設定の変更には管理者権限が必要）
     /// 以前は exe と同じフォルダ（例: C:\Program Files\FilesBackup\Config）に保存していたため、起動時に移行する。
     /// </summary>
     public static class AppPaths
     {
-        public static readonly string UserDataDir = Path.Combine(
+        /// <summary>パッケージにしていない版（GitHub で配布していた版）の保存先</summary>
+        public static readonly string DesktopUserDataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FilesBackup");
+
+        public static readonly string UserDataDir = PackageInfo.LocalStateDir ?? DesktopUserDataDir;
 
         public static readonly string MachineDataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "FilesBackup");
@@ -52,9 +56,6 @@ namespace FilesBackup.Services
         /// <summary>アプリ自体の設定（常駐・更新）は、管理者運用モードでもユーザーごとに保存する</summary>
         public static string AppSettingsPath => Path.Combine(OverrideDir ?? UserDataDir, "app_settings.json");
 
-        /// <summary>アップデートの結果（更新後の起動時に読んで知らせる）</summary>
-        public static string UpdateResultPath => Path.Combine(OverrideDir ?? UserDataDir, "update_result.txt");
-
         /// <summary>
         /// ネットワークドライブの割り当て（Z: → \\server\share）の控え。
         /// 実行時のコピー元・コピー先を決める情報なので、管理者運用モードでは設定と同じく
@@ -64,9 +65,6 @@ namespace FilesBackup.Services
         public static string NetworkDrivesPath => IsMachineMode
             ? Path.Combine(ConfigDir, "network_drives.json")
             : Path.Combine(DataDir, "network_drives.json");
-
-        /// <summary>更新前の版の控え</summary>
-        public static string InstallBackupDir => Path.Combine(OverrideDir ?? UserDataDir, "InstallBackup");
 
         private static readonly string[] LegacyFiles =
         {
@@ -81,6 +79,44 @@ namespace FilesBackup.Services
         /// 旧保存先の設定を新しい保存先へコピーする（新しい側に既にあるファイルは上書きしない）。
         /// 旧ファイルは念のため残す。
         /// </summary>
+        /// <summary>
+        /// Microsoft Store 版を初めて起動したとき、GitHub で配布していた版の設定・履歴
+        /// （%LocalAppData%\FilesBackup）を引き継ぐ。元のファイルはそのまま残す
+        /// </summary>
+        public static void MigrateFromDesktopVersion()
+        {
+            if (!PackageInfo.IsPackaged || IsOverridden) return;
+            try
+            {
+                if (!Directory.Exists(DesktopUserDataDir) ||
+                    File.Exists(Path.Combine(UserDataDir, "app_settings.json")) ||
+                    Directory.Exists(Path.Combine(UserDataDir, "Config")))
+                    return;
+
+                CopyIfMissing(Path.Combine(DesktopUserDataDir, "app_settings.json"), Path.Combine(UserDataDir, "app_settings.json"));
+                CopyIfMissing(Path.Combine(DesktopUserDataDir, "history.json"), Path.Combine(UserDataDir, "history.json"));
+                CopyIfMissing(Path.Combine(DesktopUserDataDir, "network_drives.json"), Path.Combine(UserDataDir, "network_drives.json"));
+                CopyIfMissing(Path.Combine(DesktopUserDataDir, "Logs", "alert_state.json"), Path.Combine(UserDataDir, "Logs", "alert_state.json"));
+                string oldConfig = Path.Combine(DesktopUserDataDir, "Config");
+                if (Directory.Exists(oldConfig))
+                    foreach (var file in Directory.GetFiles(oldConfig, "*.json"))
+                        CopyIfMissing(file, Path.Combine(UserDataDir, "Config", Path.GetFileName(file)));
+
+                Logger.Info(L.F("以前の版の設定と履歴を引き継ぎました: {0} → {1}", DesktopUserDataDir, UserDataDir));
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(L.T("以前の版の設定の引き継ぎに失敗しました"), ex);
+            }
+        }
+
+        private static void CopyIfMissing(string from, string to)
+        {
+            if (!File.Exists(from) || File.Exists(to)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(from, to);
+        }
+
         public static void MigrateLegacyConfig()
         {
             try

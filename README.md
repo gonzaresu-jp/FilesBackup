@@ -1,6 +1,6 @@
 ﻿# FilesBackup
 
-[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [English](README.en.md) | 日本語
 
@@ -26,42 +26,48 @@ FilesBackup は、素材・写真・完成したデータのような静的な�
 
 ## ダウンロード
 
-[最新リリース](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) から
-`FilesBackup-Setup.exe` をダウンロードして実行してください。
-[.NET 8 デスクトップ ランタイム](https://dotnet.microsoft.com/download/dotnet/8.0) が必要です
-（入っていなければインストーラーが案内します）。
-インストーラーを使わない場合は `FilesBackup.zip` でも使えます。
-インストール先の選び方は次の「インストール」を見てください。
+Microsoft Store から入手できます。
 
-- 対応環境：Windows（.NET 8 デスクトップ ランタイムが必要）
-- 料金：無料（[MIT ライセンス](LICENSE)）
-- 通信：自動アップデートの確認とダウンロード（GitHub の HTTPS のみ）だけです。
-  設定・ログ・履歴や、バックアップ対象のファイルが外部へ送信されることはありません
+<a href="https://apps.microsoft.com/detail/9N6W6DR7ND6F"><img src="https://get.microsoft.com/images/ja%20dark.svg" alt="Microsoft Store から入手" width="200"></a>
+
+- 対応環境：Windows 10 バージョン 2004（ビルド 19041）以降、x64 / ARM64
+  （.NET ランタイムはアプリに含まれているので、別に入れる必要はありません）
+- 料金：無料（ソースコードは [MIT ライセンス](LICENSE) で公開しています）
+- アップデート：Microsoft Store から自動で配信されます
+- 通信：設定したコピー先（NAS など）へのコピーと、設定した場合の通知メールの送信だけです。
+  設定・ログ・履歴や、バックアップ対象のファイルが開発者へ送信されることはありません（[プライバシーポリシー](docs/privacy-policy.md)）
 - 変更履歴：[CHANGELOG.md](CHANGELOG.md)
+
+> バージョン 2.6.0 までは GitHub Releases でインストーラーと zip を配布していましたが、3.0.0 から Microsoft Store だけで配布しています。
 
 ## インストール
 
-インストーラーの最初の画面で、インストール先を選びます。
-   - **すべてのユーザー**（既定）：`C:\Program Files\FilesBackup` に入れます。管理者権限が必要で、アップデートのたびに UAC の確認が出ます。
-   - **自分だけ**：`%LocalAppData%\Programs\FilesBackup` に入れます。管理者権限は不要で、アップデートも確認なしで進みます。
-
-インストール後のアップデートは、アプリが自動で行います。
-
-> インストーラーには署名していないため、ダウンロードして実行すると「Windows によって PC が保護されました」と表示されることがあります。
-> その場合は「詳細情報」→「実行」で進めてください。アプリの自動アップデートでは表示されません。
-
-インストーラーを使わない場合は、`FilesBackup.zip` を任意の場所に解凍して `FilesBackup.exe` を実行しても使えます（この場合のアップデートは、フォルダ内のファイルを入れ替えます）。
+[Microsoft Store のページ](https://apps.microsoft.com/detail/9N6W6DR7ND6F) で「入手」を押すと、インストールされます。
+以後のアップデートは Microsoft Store が自動で行います（Microsoft Store アプリの「ライブラリ」で今すぐ確認することもできます）。
 
 アプリは通常、管理者権限なしで動きます。管理者権限が必要なフォルダをバックアップする場合は「設定」→「実行権限」から管理者として再起動してください。
 
+### GitHub で配布していた版から移行する場合
+
+次の順に進めてください。
+
+1. Microsoft Store 版をインストールします。
+2. 以前の版を、Windows の「設定」→「アプリ」→「インストールされているアプリ」からアンインストールします。
+   以前の版が登録したサインイン時の自動起動とタスク スケジューラのタスクも削除されます（設定・ログ・履歴は残ります）。
+   zip で使っていた場合は、トレイから終了してフォルダを削除してください。
+3. Microsoft Store 版を起動します。初回の起動で、`%LocalAppData%\FilesBackup` にある以前の版の設定・履歴・ネットワークドライブの割り当ての控えを自動でコピーします（元のファイルは残します）。
+4. スケジュールを使っていた場合は、「スケジュール」を開いて **スケジュールを保存** し直してください。
+   タスクが Microsoft Store 版を起動するように登録し直されます。
+
 ## アンインストール
 
-Windows の「設定」→「アプリ」→「インストールされているアプリ」から **FilesBackup** をアンインストールします。
-サインイン時の自動起動とタスク スケジューラのタスク（**FilesBackupAutoTask**）も一緒に削除します。
-設定・ログ・履歴は残すので、不要なら `%LocalAppData%\FilesBackup` を削除してください。
+アンインストールする前に、「スケジュール」で自動実行をオフにしてください（または、タスク スケジューラの **FilesBackupAutoTask** を削除してください）。
+Microsoft Store 版はアンインストールのときにこのタスクを削除できないため、残ったタスクが実行に失敗し続けます。
 
-zip から使っていた場合は、「設定」→「一般」で「サインイン時に起動」をオフにしてトレイから終了し、
-フォルダとタスク スケジューラの **FilesBackupAutoTask** を削除してください。
+そのあと、Windows の「設定」→「アプリ」→「インストールされているアプリ」から **FilesBackup** をアンインストールします。
+サインイン時の自動起動と、アプリのデータフォルダ（設定・ログ・履歴）も一緒に削除されます。
+残しておきたい場合は、先に「設定」→「設定をエクスポート」で設定を保存してください。
+管理者運用モードで使っていた場合、`%ProgramData%\FilesBackup` は残るので、不要なら削除してください。
 
 ## 機能
 
@@ -97,6 +103,7 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
   さらに、予定の実行が行われていないことをアプリを開いたときに知らせ、その場で実行できます。
 - 自動実行が異常終了した場合は、15 分おきに最大 3 回再試行します。
 - 登録状況（次回・前回の実行、権限）と最後のバックアップ結果を表示します。
+- タスク スケジューラのタスク名は **FilesBackupAutoTask** です。タスクは、アプリ実行エイリアス `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` を通してアプリを起動します（「管理者として再起動」も同じです）。
 
 ### 除外設定
 
@@ -121,7 +128,7 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
   2列目で、自動／手動や、完了／要確認／中止に絞り込めます。
 - 行をダブルクリックすると、設定ごとの結果とエラー内容を表示します。
 - NAS などで使えない名前（長すぎる名前・使えない文字）のファイルは、他のエラーと分けて件数を表示します。
-- ログ（`%LocalAppData%\FilesBackup\Logs\backup_YYYY-MM-DD.log`）は 30 日で自動削除します。
+- ログ（データフォルダの `Logs\backup_YYYY-MM-DD.log`。データフォルダは「設定ファイル」を参照）は 30 日で自動削除します。
   同じ原因のエラーが大量に出た場合、ログには先頭 200 件だけ詳細を書きます（件数は集計します）。
 
 ### 設定
@@ -210,21 +217,18 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
 ### タスクトレイ常駐
 
 - **Windows のサインイン時に起動して、タスクトレイに常駐** します（ウィンドウは出しません。「設定」→「一般」でオフにできます）。
+  Windows の「設定」→「アプリ」→「スタートアップ」で FilesBackup をオフにした場合は、アプリからはオンに戻せません。同じ画面でオンにしてください（アプリがそのように案内します）。
 - ウィンドウを閉じたり最小化したりしても終了せず、トレイに残ります。トレイのアイコンをクリックすると開きます。
-- トレイのメニューから **今すぐバックアップ／中止／更新を確認／終了** ができます。
-- 予定のバックアップが実行されていなかった場合、バックアップが失敗した場合、新しいバージョンが出た場合は、トレイの通知で知らせます。
+- トレイのメニューから **開く／今すぐバックアップ／中止／終了** ができます。
+- 予定のバックアップが実行されていなかった場合や、バックアップが失敗した場合は、トレイの通知で知らせます。
   失敗している間は、トレイのアイコンに警告の印が付きます。
 - 常駐中は画面を作らずに待機し、使わないメモリは OS に返すため、待機中のメモリ使用量は数 MB〜20 MB 程度です
   （ウィンドウを開くと画面を作り、閉じると捨てます。バックアップの実行中は対象のファイル数に応じて増えます）。
 
-### 自動アップデート
+### アップデート
 
-- 1日1回、GitHub の最新リリースを確認します（「設定」→「アップデート」で手動確認・オフも可能）。
-- 新しいバージョンがあるとトレイの通知と画面でお知らせし、**「更新する」を押すとダウンロードからインストール、起動し直しまで自動** で行います。
-  - ダウンロードしたファイルは SHA-256 で検証してから使います（取得先は GitHub の HTTPS のみ）。
-  - 更新前のバージョンは `%LocalAppData%\FilesBackup\InstallBackup` に保存します。設定・履歴はそのまま引き継ぎます。
-  - `C:\Program Files` のように書き込みに管理者権限が必要な場所にインストールしている場合は、更新のたびに UAC の確認が1回表示されます。
-  - バックアップの実行中（自動実行を含む）は更新しません。
+- 新しいバージョンは Microsoft Store から自動で配信されます。設定・履歴はそのまま引き継ぎます。
+- 「設定」→「アップデート」の **Microsoft Store で開く** から、このアプリのページを開けます。
 
 ![ダークモード](docs/backup_dark.png)
 
@@ -244,7 +248,16 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
 
 ## 設定ファイル
 
-`%LocalAppData%\FilesBackup\Config` に保存します（以前のバージョンは exe と同じフォルダの `Config` に保存していました。初回起動時に自動でコピーし、旧ファイルは残します）。
+設定・ログ・履歴は、次のデータフォルダに保存します。
+
+| 版 | データフォルダ |
+| --- | --- |
+| Microsoft Store 版 | `%LocalAppData%\Packages\Yuzuki17.FilesBackup_kn0j6kbt5hdxj\LocalState` |
+| GitHub で配布していた版（2.6.0 まで） | `%LocalAppData%\FilesBackup` |
+| 管理者運用モード | `%ProgramData%\FilesBackup` |
+
+設定ファイルは、データフォルダの `Config` に入っています。「設定」→「保存先」から、データフォルダを開けます。
+Microsoft Store 版を初めて起動したときは、`%LocalAppData%\FilesBackup` に以前の版の設定・履歴・ネットワークドライブの割り当ての控えがあれば自動でコピーします（元のファイルは残します）。
 
 **管理者運用モード**（「設定」→「保存先」）にすると、全ユーザー共通の `%ProgramData%\FilesBackup` に保存します。
 設定の変更には管理者権限が必要になり、ログと履歴は標準権限の自動実行からも書き込めるようにします。
@@ -259,7 +272,7 @@ zip から使っていた場合は、「設定」→「一般」で「サイン�
 | `alert_config.json` | 通知とメールの設定（パスワードは DPAPI で暗号化。エクスポートには含めません） |
 | `archive_config.json` | 暗号化アーカイブの設定（パスワードは DPAPI で暗号化。エクスポートには含めません） |
 
-ネットワークドライブの割り当ての控えは `%LocalAppData%\FilesBackup\network_drives.json` に保存します。
+ネットワークドライブの割り当ての控えは、データフォルダの `network_drives.json` に保存します（管理者運用モードでは、管理者だけが書き込める `%ProgramData%\FilesBackup\Config` に保存します）。
 
 ### インポート/エクスポートの形式
 
@@ -330,24 +343,41 @@ README の画面写真は、サンプルの設定を入れたフォルダを `FI
 .\bin\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
 ```
 
+## Microsoft Store 用パッケージの作成
+
+Windows SDK（`makeappx.exe`）が必要です。.NET ランタイムを含めた（self-contained）パッケージを作ります。
+
+```powershell
+pwsh packaging\build-msix.ps1              # x64 の .msix を packaging\out に作る
+pwsh packaging\build-msix.ps1 -Arch arm64  # ARM64 版
+pwsh packaging\build-bundle.ps1            # x64 と ARM64 をまとめた .msixbundle を作る
+```
+
+`-Register` を付けると、作ったレイアウトをこの PC に開発用として登録して、パッケージとして動かせます（Windows の開発者モードが必要です）。
+
+Store 用の画像（タイルやロゴ）は、次のように作り直せます。
+
+```powershell
+.\bin\Release\net8.0-windows\FilesBackup.exe --make-store-images packaging\Images
+```
+
 ## リリース手順
 
 `FilesBackup.csproj` の `Version` を上げ、`CHANGELOG.md` に変更内容を書いてコミットし、同じ番号のタグを push すると、
-GitHub Actions（`.github/workflows/release.yml`）がテスト・ビルド・インストーラーの作成を行い、
-`FilesBackup-Setup.exe`・`FilesBackup.zip` と、それぞれの `.sha256` を GitHub Releases に公開します。
-インストーラーは Inno Setup（`installer/FilesBackup.iss`）で作ります。
-インストール済みのアプリは、このリリースを見つけて自動アップデートします。
+GitHub Actions（`.github/workflows/store.yml`）がテストと x64 / ARM64 のパッケージの作成を行い、
+`.msixbundle` を Actions の成果物（Artifacts）に置きます。
 
 ```powershell
-git tag v2.1.0
+git tag v3.0.0
 ```
 
 ```powershell
-git push origin v2.1.0
+git push origin v3.0.0
 ```
 
-タグは `v` + バージョン番号（例: `v2.1.0`）にしてください。それ以外のタグやプレリリースは、自動アップデートの対象になりません。
-タグと `FilesBackup.csproj` の `Version` が一致しない場合、Release ワークフローは失敗します。
+タグは `v` + バージョン番号（例: `v3.0.0`）にしてください。タグと `FilesBackup.csproj` の `Version` が一致しない場合、ワークフローは失敗します。
+Microsoft Store への提出は、成果物の `.msixbundle` を Partner Center にアップロードして手動で行います。
+ストアの説明文などは [packaging/store/listing.md](packaging/store/listing.md) にまとめています。
 
 ## サポート
 

@@ -1,6 +1,6 @@
 # FilesBackup
 
-[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 English | [日本語](README.md)
 
@@ -28,17 +28,20 @@ the files in the destination can be opened as they are.
 
 ## ⬇️ Download
 
-Download `FilesBackup-Setup.exe` from the [latest release](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) and run it.
-The [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) is required
-(the installer tells you if it is missing).
-If you prefer not to use the installer, `FilesBackup.zip` works too.
-See "Installation" below for details.
+FilesBackup is available from the Microsoft Store.
 
-- Requirements: Windows (.NET 8 Desktop Runtime)
-- Price: free ([MIT License](LICENSE))
-- Network use: only checking for and downloading updates (HTTPS to GitHub only).
-  Your settings, logs, history and backed-up files are never sent anywhere
+<a href="https://apps.microsoft.com/detail/9N6W6DR7ND6F"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="200"></a>
+
+- Requirements: Windows 10 version 2004 (build 19041) or later, x64 or ARM64
+  (the .NET runtime is included in the app, so you don't need to install it separately)
+- Price: free (the source code is published under the [MIT License](LICENSE))
+- Updates: delivered automatically through the Microsoft Store
+- Network use: only copying to the destinations you configure (such as a NAS) and, if you set it up, sending notification emails.
+  Your settings, logs, history and backed-up files are never sent to the developer ([privacy policy](docs/privacy-policy.md))
 - Changes: [CHANGELOG.md](CHANGELOG.md)
+
+> Up to version 2.6.0, an installer and a zip were distributed through GitHub Releases. From 3.0.0, FilesBackup is distributed only through the Microsoft Store.
+> See "Installation" below for moving from the GitHub version.
 
 ## 🧩 Features
 
@@ -74,6 +77,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
 - If a scheduled run ends abnormally, it is retried every 15 minutes, up to 3 times.
 - Shows the registration status (next and last run, privileges) and the result of the last backup.
+- The Task Scheduler task is named **FilesBackupAutoTask**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (so does "Restart as administrator").
 
 ### 3. Exclusions
 
@@ -98,7 +102,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   Filter in the second column by scheduled / manual or completed / needs attention / cancelled.
 - Double-click a row to see the results and errors for each job.
 - Files whose names can't be used on a NAS or similar (names too long, invalid characters) are counted separately from other errors.
-- Logs (`%LocalAppData%\FilesBackup\Logs\backup_YYYY-MM-DD.log`) are deleted automatically after 30 days.
+- Logs (`Logs\backup_YYYY-MM-DD.log` in the data folder; see "Settings files") are deleted automatically after 30 days.
   When many errors share the same cause, only the first 200 are logged in detail (all of them are counted).
 
 ### 5. Settings
@@ -187,21 +191,18 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 ### 7. Runs in the system tray
 
 - **Starts when you sign in to Windows and stays in the system tray** (without opening a window; turn this off in Settings → General).
+  If you turned FilesBackup off in Windows Settings → Apps → Startup, the app can't turn it back on; turn it on again on that page (the app tells you so).
 - Closing or minimizing the window doesn't quit the app; it stays in the tray. Click the tray icon to open it.
-- The tray menu offers **Back up now / Cancel / Check for updates / Exit**.
-- Tray notifications tell you when a scheduled backup was missed, when a backup failed, and when a new version is available.
+- The tray menu offers **Open / Back up now / Cancel / Exit**.
+- Tray notifications tell you when a scheduled backup was missed and when a backup failed.
   While backups are failing, the tray icon shows a warning mark.
 - While idle in the tray, the app doesn't build its window and returns unused memory to the OS, so it uses only a few MB to about 20 MB
   (the window is built when you open it and discarded when you close it; memory use during a backup grows with the number of files).
 
-### 8. Automatic updates
+### 8. Updates
 
-- Checks GitHub for the latest release once a day (check manually or turn this off in Settings → Updates).
-- When a new version is available, you are told in a tray notification and in the window. **Click "Update" and the download, installation and restart happen automatically.**
-  - Downloaded files are verified with SHA-256 before use (they are fetched only from GitHub over HTTPS).
-  - The previous version is saved to `%LocalAppData%\FilesBackup\InstallBackup`. Settings and history carry over unchanged.
-  - If the app is installed where writing requires administrator privileges, such as `C:\Program Files`, a UAC prompt appears once for each update.
-  - No update is installed while a backup is running (including scheduled runs).
+- New versions are delivered automatically through the Microsoft Store. Settings and history carry over unchanged.
+- **Open in Microsoft Store** in Settings → Updates opens the app's Store page.
 
 ![Dark mode](docs/backup_dark.png)
 
@@ -221,7 +222,16 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ## ⚙️ Settings files
 
-Settings are stored in `%LocalAppData%\FilesBackup\Config` (earlier versions stored them in a `Config` folder next to the exe; they are copied over automatically on first start and the old files are left in place).
+Settings, logs and history are stored in the following data folder.
+
+| Version | Data folder |
+| --- | --- |
+| Microsoft Store version | `%LocalAppData%\Packages\Yuzuki17.FilesBackup_kn0j6kbt5hdxj\LocalState` |
+| GitHub version (up to 2.6.0) | `%LocalAppData%\FilesBackup` |
+| Administrator mode | `%ProgramData%\FilesBackup` |
+
+The settings files are in the `Config` folder inside the data folder. You can open the data folder from Settings → Storage.
+The first time the Microsoft Store version starts, it copies the settings, history and remembered network drive mappings of the earlier version from `%LocalAppData%\FilesBackup`, if they exist (the original files are left in place).
 
 In **administrator mode** (Settings → Storage), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
@@ -236,7 +246,7 @@ Switching modes requires administrator privileges and restarts the app.
 | `alert_config.json` | Notification and email settings (the password is encrypted with DPAPI and not included in exports) |
 | `archive_config.json` | Encrypted archive settings (the password is encrypted with DPAPI and not included in exports) |
 
-Remembered network drive mappings are stored in `%LocalAppData%\FilesBackup\network_drives.json`.
+Remembered network drive mappings are stored in `network_drives.json` in the data folder (in admin-managed mode, in `%ProgramData%\FilesBackup\Config`, which only administrators can write to).
 
 ### Import/export format
 
@@ -287,31 +297,32 @@ On import, the format version and dangerous settings (such as a destination insi
 
 ## 📦 Installation
 
-1. Open the latest version on the [Releases page](https://github.com/gonzaresu-jp/FilesBackup/releases/latest)
-2. Download `FilesBackup-Setup.exe` and run it
-3. On the first screen, choose where to install
-   - **All users** (default): installs to `C:\Program Files\FilesBackup`. Requires administrator privileges, and each update shows a UAC prompt.
-   - **Only me**: installs to `%LocalAppData%\Programs\FilesBackup`. No administrator privileges needed, and updates proceed without prompts.
-
-The installer is shown in English or Japanese, following the Windows display language.
-The [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) is required (the installer tells you if it is missing).
-After installation, the app updates itself.
-
-> The installer isn't code-signed, so when you download and run it Windows may show "Windows protected your PC".
-> If so, click "More info" → "Run anyway". This doesn't appear for the app's automatic updates.
-
-Without the installer, you can unzip `FilesBackup.zip` anywhere and run `FilesBackup.exe` (in that case, updates replace the files in that folder).
+Click "Get" on the [Microsoft Store page](https://apps.microsoft.com/detail/9N6W6DR7ND6F) to install the app.
+After that, the Microsoft Store updates it automatically (you can also check right away under Library in the Microsoft Store app).
 
 The app normally runs without administrator privileges. To back up folders that require them, restart as administrator from Settings → Privileges.
 
+### Moving from the GitHub version
+
+Follow these steps in order.
+
+1. Install the Microsoft Store version.
+2. Uninstall the earlier version from Windows Settings → Apps → Installed apps.
+   This also removes the sign-in startup entry and the Task Scheduler task that the earlier version registered (settings, logs and history are kept).
+   If you used the zip version, exit from the tray and delete the folder.
+3. Start the Microsoft Store version. On first start it copies the earlier version's settings, history and remembered network drive mappings from `%LocalAppData%\FilesBackup` (the original files are left in place).
+4. If you used a schedule, open Schedule and click **Save schedule** again.
+   The task is registered again so that it starts the Microsoft Store version.
+
 ## ❌ Uninstallation
 
-Uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.
-This also removes the sign-in startup entry and the Task Scheduler task (**FilesBackupAutoTask**).
-Settings, logs and history are kept; delete `%LocalAppData%\FilesBackup` if you don't need them.
+Before uninstalling, turn off the schedule in Schedule (or delete the **FilesBackupAutoTask** task in Task Scheduler).
+The Microsoft Store version can't remove this task when it is uninstalled, so a leftover task would keep failing.
 
-If you used the zip version, turn off "Start at sign-in" in Settings → General, exit from the tray,
-then delete the folder and the **FilesBackupAutoTask** task in Task Scheduler.
+Then uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.
+This also removes the sign-in startup entry and the app's data folder (settings, logs and history).
+If you want to keep your settings, export them first from Settings → Export settings.
+If you used administrator mode, `%ProgramData%\FilesBackup` is left in place; delete it if you don't need it.
 
 ## 🛠️ Building and testing
 
@@ -335,24 +346,41 @@ The app icon (`Assets\app.ico`) is drawn from the same shape as the logo in the 
 .\bin\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
 ```
 
-## 🚀 Publishing a release (delivering automatic updates)
+## 📦 Building the Microsoft Store package
+
+The Windows SDK (`makeappx.exe`) is required. The package is self-contained (it includes the .NET runtime).
+
+```powershell
+pwsh packaging\build-msix.ps1              # builds the x64 .msix in packaging\out
+pwsh packaging\build-msix.ps1 -Arch arm64  # ARM64
+pwsh packaging\build-bundle.ps1            # bundles x64 and ARM64 into a .msixbundle
+```
+
+Add `-Register` to register the built layout on this PC for development, so you can run it as a package (requires Windows Developer Mode).
+
+The Store images (tiles and logos) can be regenerated like this:
+
+```powershell
+.\bin\Release\net8.0-windows\FilesBackup.exe --make-store-images packaging\Images
+```
+
+## 🚀 Publishing a release
 
 Bump `Version` in `FilesBackup.csproj`, describe the changes in `CHANGELOG.md`, commit, and push a tag with the same number.
-GitHub Actions (`.github/workflows/release.yml`) then runs the tests, builds the app and the installer,
-and publishes `FilesBackup-Setup.exe`, `FilesBackup.zip` and their `.sha256` files to GitHub Releases.
-The installer is built with Inno Setup (`installer/FilesBackup.iss`).
-Installed copies of the app find this release and update themselves.
+GitHub Actions (`.github/workflows/store.yml`) then runs the tests, builds the x64 and ARM64 packages,
+and uploads the `.msixbundle` as an Actions artifact.
 
 ```powershell
-git tag v2.1.0
+git tag v3.0.0
 ```
 
 ```powershell
-git push origin v2.1.0
+git push origin v3.0.0
 ```
 
-Tags must be `v` + the version number (e.g. `v2.1.0`). Other tags and pre-releases are not offered as automatic updates.
-If the tag doesn't match `Version` in `FilesBackup.csproj`, the Release workflow fails.
+Tags must be `v` + the version number (e.g. `v3.0.0`). If the tag doesn't match `Version` in `FilesBackup.csproj`, the workflow fails.
+Submission to the Microsoft Store is done manually by uploading the artifact's `.msixbundle` in Partner Center.
+The Store listing text is kept in [packaging/store/listing.md](packaging/store/listing.md).
 
 ## 🗺️ Improvement log
 
@@ -397,7 +425,7 @@ Please send new requests through an [Issue](https://github.com/gonzaresu-jp/File
 - [x] **Progress bar / current file / estimated time left** (the estimate is per job, based on the file count from the previous run)
 - [x] **Redesigned window** (new design built from an icon bar, lists and cards; light/dark)
 - [x] **System tray** (starts at sign-in, notifications, tray menu)
-- [x] **Automatic updates** (downloaded from GitHub Releases, verified and installed)
+- [x] **Automatic updates** (now delivered through the Microsoft Store)
 - [x] **Cancel/pause/resume**
 - [x] **Pre-run check** (`dst` inside `src`, not writable, missing drive, etc.)
 - [x] **Import/export of settings** (JSON schema shown above)
