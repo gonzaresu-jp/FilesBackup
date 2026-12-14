@@ -1,4 +1,4 @@
-using System.Text.Encodings.Web;
+﻿using System.Text.Encodings.Web;
 using System.Text.Json;
 using FilesBackup.Models;
 
@@ -83,17 +83,22 @@ namespace FilesBackup.Services
             catch { }
         }
 
+        /// <summary>履歴を読む（自動実行が書き込んでいる途中のファイルを読まないよう、書き込みと同じロックを取る）</summary>
         public static List<BackupResult> LoadHistory()
         {
-            lock (_lock)
+            List<BackupResult> result = new();
+            WithHistoryLock(() => result = LoadHistoryCore());
+            return result;
+        }
+
+        private static List<BackupResult> LoadHistoryCore()
+        {
+            try
             {
-                try
-                {
-                    if (!File.Exists(AppPaths.HistoryPath)) return new();
-                    return JsonSerializer.Deserialize<List<BackupResult>>(File.ReadAllText(AppPaths.HistoryPath)) ?? new();
-                }
-                catch { return new(); }
+                if (!File.Exists(AppPaths.HistoryPath)) return new();
+                return JsonSerializer.Deserialize<List<BackupResult>>(File.ReadAllText(AppPaths.HistoryPath)) ?? new();
             }
+            catch { return new(); }
         }
 
         private static void WithHistoryLock(Action action)
@@ -104,7 +109,7 @@ namespace FilesBackup.Services
                 bool acquired = false;
                 try
                 {
-                    mutex = new Mutex(false, HistoryMutexName);
+                    mutex = SharedMutex.Open(HistoryMutexName);
                     try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
                     catch (AbandonedMutexException) { acquired = true; }
                 }
@@ -156,8 +161,16 @@ namespace FilesBackup.Services
                 else
                 {
                     string temp = $"{AppPaths.HistoryPath}.{Guid.NewGuid():N}.tmp";
-                    File.WriteAllText(temp, json);
-                    File.Move(temp, AppPaths.HistoryPath, overwrite: true);
+                    try
+                    {
+                        File.WriteAllText(temp, json);
+                        File.Move(temp, AppPaths.HistoryPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        // 失敗した場合に、一時ファイルが毎回別名で溜まらないようにする
+                        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    }
                 }
             }
             catch { }
@@ -194,7 +207,7 @@ namespace FilesBackup.Services
         {
             WithHistoryLock(() =>
             {
-                var history = LoadHistory();
+                var history = LoadHistoryCore();
                 history.Add(result);
                 SaveHistoryCore(history);
             });

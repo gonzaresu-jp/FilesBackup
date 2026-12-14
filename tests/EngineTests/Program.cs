@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 using FilesBackup.Models;
 using FilesBackup.Services;
@@ -282,17 +282,18 @@ internal static class Program
         for (int i = 0; i < 400; i++) F(Path.Combine(s4, $"f{i:D3}.bin"), new string('a', 4096));
         using var cts = new CancellationTokenSource();
         var m4 = M(new[] { (s4, d4) }, options: new BackupOptions { MaxDegreeOfParallelism = 1 });
-        var t4 = Task.Run(() => m4.ExecuteAllWithResult(ct: cts.Token));
-        while (!t4.IsCompleted)
+        BackupResult r4;
+        // 途中のファイルを開いたままにして、そこでコピーを数秒止める（速い環境でも、中止する前に全部終わらないように）
+        using (new FileStream(Path.Combine(s4, "f200.bin"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            if (Directory.Exists(d4) && Directory.GetFiles(d4).Length >= 5)
-            {
-                cts.Cancel();
-                break;
-            }
-            Thread.Sleep(5);
+            var t4 = Task.Run(() => m4.ExecuteAllWithResult(ct: cts.Token));
+            var waitUntil = DateTime.UtcNow.AddSeconds(30);
+            while (!t4.IsCompleted && DateTime.UtcNow < waitUntil &&
+                   !(Directory.Exists(d4) && Directory.GetFiles(d4).Length >= 5))
+                Thread.Sleep(5);
+            cts.Cancel();
+            r4 = t4.Result;
         }
-        var r4 = t4.Result;
         Check(r4.Cancelled && r4.FilesCopied >= 1 && r4.BytesCopied >= 4096 && r4.TaskResults[0].FilesCopied == r4.FilesCopied,
             $"途中中止でもコピー済み件数・容量を記録（{r4.FilesCopied}件, {r4.BytesCopied}B）");
     }

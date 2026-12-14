@@ -23,7 +23,7 @@ namespace FilesBackup.Services
             Mutex? mutex = null;
             try
             {
-                mutex = new Mutex(false, MutexName);
+                mutex = SharedMutex.Open(MutexName);
                 bool acquired;
                 try
                 {

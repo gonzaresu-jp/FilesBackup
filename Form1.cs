@@ -1296,6 +1296,8 @@ namespace FilesBackup
                     SetStartButtonsEnabled(!_backupRunning);
             }
 
+            // ここから _backupRunning = true までの間に await を入れないこと
+            // （_startingBackup が下りた後に隙間ができ、二重に開始できてしまう）
             _runLock = runLock;
             _backupRunning = true;
             _runningDryRun = dryRun;
@@ -1336,7 +1338,7 @@ namespace FilesBackup
                     UpdateTiles();
                     RefreshSide();
                 }
-                ShowResult(result, dryRun);
+                await ShowResultAsync(result, dryRun);
             }
 
             // バックアップで使ったメモリを返す（ウィンドウを閉じていれば画面も捨てる）
@@ -1430,7 +1432,7 @@ namespace FilesBackup
             return $"約{(int)t.TotalHours}時間{t.Minutes}分";
         }
 
-        private void ShowResult(BackupResult result, bool dryRun)
+        private async Task ShowResultAsync(BackupResult result, bool dryRun)
         {
             var sb = new StringBuilder();
             if (dryRun)
@@ -1459,17 +1461,30 @@ namespace FilesBackup
             if (dryRun)
             {
                 sb.AppendLine();
+                // 接続できなかった（延期した）コピー先は問い合わせない。NAS の応答待ちで画面が固まらないよう、
+                // 空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
+                var targets = new List<(string Root, string Path)>();
                 var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var t in result.TaskResults)
                 {
-                    if (string.IsNullOrWhiteSpace(t.Destination)) continue;
+                    if (string.IsNullOrWhiteSpace(t.Destination) || t.Status == "延期") continue;
                     string resolved = NetworkPaths.Resolve(t.Destination);
                     string? root = SafeRoot(resolved);
-                    if (root == null || !seenRoots.Add(root)) continue;
+                    if (root != null && seenRoots.Add(root)) targets.Add((root, resolved));
+                }
 
-                    long free = NetworkPaths.GetFreeSpace(resolved);
-                    if (free >= 0)
-                        sb.AppendLine($"空き容量 {root}: {FormatBytes(free)}");
+                if (targets.Count > 0)
+                {
+                    var query = Task.Run(() => targets.Select(x => (x.Root, Free: NetworkPaths.GetFreeSpace(x.Path))).ToList());
+                    if (await Task.WhenAny(query, Task.Delay(TimeSpan.FromSeconds(5))) == query)
+                    {
+                        foreach (var (root, free) in query.Result)
+                            if (free >= 0) sb.AppendLine($"空き容量 {root}: {FormatBytes(free)}");
+                    }
+                    else
+                    {
+                        sb.AppendLine("空き容量: コピー先から応答が無いため確認できませんでした");
+                    }
                 }
             }
 
@@ -2648,11 +2663,9 @@ namespace FilesBackup
         {
             _allowVisible = true;
             // 常駐中に自動バックアップが実行された場合も、開いたときに最新の履歴と予定を反映する
+            // （タスク スケジューラへの問い合わせは時間がかかることがあるので、表示してから別のスレッドで行う）
             if (!_backupRunning)
-            {
                 _history = Logger.LoadHistory();
-                _taskStatus = SchedulerService.GetStatus();
-            }
 
             if (!_uiBuilt)
             {
@@ -2672,6 +2685,24 @@ namespace FilesBackup
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             BringToFront();
             Activate();
+
+            if (!_backupRunning)
+                _ = RefreshTaskStatusAsync();
+        }
+
+        /// <summary>スケジュールの登録状況を取得し直して、表示に反映する</summary>
+        private async Task RefreshTaskStatusAsync()
+        {
+            try
+            {
+                var status = await Task.Run(SchedulerService.GetStatus);
+                if (IsDisposed) return;
+                _taskStatus = status;
+                if (!_uiBuilt) return;
+                UpdateTiles();
+                if (_page == "schedule") UpdateScheduleStatus();
+            }
+            catch { }
         }
 
         // トレイに隠す（初回だけ、トレイで動いていることを知らせる）
@@ -2719,7 +2750,9 @@ namespace FilesBackup
         {
             if (_screenshotDir != null) return;
 
-            // Windows のシャットダウン・ログオフや強制終了の要求はブロックせず終了する
+            // Windows のシャットダウン・ログオフや強制終了の要求はブロックせず終了する。
+            // ApplicationExitCall もバックアップ中かどうかを確かめずに終了する。このアプリ自身は Environment.Exit で
+            // 終了するので今は来ないが、Application.Exit() を使う場合はバックアップ中でないことを確かめてから呼ぶこと
             if (e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing or CloseReason.ApplicationExitCall)
             {
                 trayIcon.Visible = false;
