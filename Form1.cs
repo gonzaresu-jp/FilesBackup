@@ -43,6 +43,7 @@ namespace FilesBackup
         private bool _updating;
         private Card bannerUpdate = null!;
         private ThemedLabel lblBannerUpdate = null!;
+        private ModernButton btnBannerUpdate = null!;
         private ThemedLabel lblUpdateStatus = null!, lblUpdateNotes = null!;
         private ModernButton btnInstallUpdate = null!, btnCheckUpdate = null!;
         private ThinProgress updateProgress = null!;
@@ -72,6 +73,7 @@ namespace FilesBackup
         private int _taskIndex = -1;
 
         // ---- 実行中 ----
+        private bool _startingBackup;
         private bool _backupRunning;
         private bool _runningDryRun;
         private CancellationTokenSource? _cts;
@@ -292,7 +294,7 @@ namespace FilesBackup
         /// </summary>
         private void ReleaseUiIfIdle()
         {
-            if (!_uiBuilt || _backupRunning || _updating || Visible || _screenshotDir != null) return;
+            if (!_uiBuilt || _backupRunning || _startingBackup || _updating || Visible || _screenshotDir != null) return;
 
             CaptureScheduleUi();
             SuspendLayout();
@@ -679,9 +681,9 @@ namespace FilesBackup
 
         private void ToggleTheme()
         {
-            if (_backupRunning)
+            if (_backupRunning || _startingBackup || _updating)
             {
-                MessageBox.Show("バックアップ実行中は表示を切り替えられません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("バックアップまたはアップデートの実行中は表示を切り替えられません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             CaptureScheduleUi();
@@ -720,7 +722,8 @@ namespace FilesBackup
                 TrySaveAppSettings();
                 bannerUpdate.Visible = false;
             }));
-            updateRow.AddRight(Btn("更新する", Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync()));
+            btnBannerUpdate = Btn("更新する", Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync());
+            updateRow.AddRight(btnBannerUpdate);
             bannerUpdate.Add(updateRow);
             bannerUpdate.Visible = false;
             page.Controls.Add(bannerUpdate);
@@ -1117,6 +1120,7 @@ namespace FilesBackup
 
         private async void btnCheck_Click(object? sender, EventArgs e)
         {
+            if (_backupRunning || _startingBackup) return;
             if (!ConfirmUnsavedTasks()) return;
 
             btnCheck.Enabled = false;
@@ -1156,7 +1160,8 @@ namespace FilesBackup
             }
             finally
             {
-                btnCheck.Enabled = !_backupRunning;
+                if (btnCheck != null && !btnCheck.IsDisposed)
+                    btnCheck.Enabled = !_backupRunning && !_startingBackup;
             }
         }
 
@@ -1219,24 +1224,38 @@ namespace FilesBackup
             return true;
         }
 
+        private void SetStartButtonsEnabled(bool enabled)
+        {
+            if (btnStart == null || btnStart.IsDisposed) return;
+            btnStart.Enabled = enabled;
+            btnPreview.Enabled = enabled;
+            btnCheck.Enabled = enabled;
+        }
+
         private async Task RunBackupAsync(bool dryRun)
         {
-            if (_backupRunning) return;
+            if (_backupRunning || _startingBackup) return;
             if (!ConfirmUnsavedTasks()) return;
 
-            // 自動実行と重ならないようにする（取得したUIスレッドで解放する）
-            var runLock = RunLock.TryAcquire();
-            if (!runLock.Acquired)
-            {
-                runLock.Dispose();
-                MessageBox.Show("別のバックアップ（スケジュールによる自動実行など）が実行中です。終わってから実行してください。",
-                    "実行中", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            // 事前検証（await）中にボタン連打やトレイ起動で二重起動・同一スレッド Mutex 再入が起きないよう先にロックする
+            _startingBackup = true;
+            SetStartButtonsEnabled(false);
 
+            RunLock? runLock = null;
             BackupManager manager;
             try
             {
+                // 自動実行と重ならないようにする（取得したUIスレッドで解放する）
+                runLock = RunLock.TryAcquire();
+                if (!runLock.Acquired)
+                {
+                    runLock.Dispose();
+                    runLock = null;
+                    MessageBox.Show("別のバックアップ（スケジュールによる自動実行など）が実行中です。終わってから実行してください。",
+                        "実行中", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
                 manager = CreateManager();
 
                 if (!dryRun)
@@ -1251,6 +1270,7 @@ namespace FilesBackup
                         if (answer != DialogResult.Yes)
                         {
                             runLock.Dispose();
+                            runLock = null;
                             return;
                         }
                     }
@@ -1258,9 +1278,16 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
-                runLock.Dispose();
+                runLock?.Dispose();
+                runLock = null;
                 ShowError("設定の読み込みに失敗しました", ex);
                 return;
+            }
+            finally
+            {
+                _startingBackup = false;
+                if (runLock == null)
+                    SetStartButtonsEnabled(!_backupRunning);
             }
 
             _runLock = runLock;
@@ -2313,7 +2340,7 @@ namespace FilesBackup
                 _loading = false;
             }
 
-            if (_backupRunning || _tasksDirty || _ignoreDirty || _scheduleDirty)
+            if (_backupRunning || _startingBackup || _tasksDirty || _ignoreDirty || _scheduleDirty)
             {
                 MessageBox.Show("バックアップの実行中や、保存していない変更があるときは切り替えられません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Revert();
@@ -2449,7 +2476,7 @@ namespace FilesBackup
 
         private void ImportSettings()
         {
-            if (_backupRunning)
+            if (_backupRunning || _startingBackup)
             {
                 MessageBox.Show("バックアップ実行中はインポートできません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -2518,7 +2545,7 @@ namespace FilesBackup
 
         private void RestartApp(bool elevated)
         {
-            if (_backupRunning)
+            if (_backupRunning || _startingBackup)
             {
                 MessageBox.Show("バックアップ実行中は再起動できません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -2616,7 +2643,7 @@ namespace FilesBackup
 
         private void ExitApp()
         {
-            if (_backupRunning)
+            if (_backupRunning || _startingBackup)
             {
                 ShowWindow();
                 MessageBox.Show("バックアップ実行中です。中止してから終了してください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2645,7 +2672,14 @@ namespace FilesBackup
         {
             if (_screenshotDir != null) return;
 
-            if (_backupRunning)
+            // Windows のシャットダウン・ログオフや強制終了の要求はブロックせず終了する
+            if (e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing or CloseReason.ApplicationExitCall)
+            {
+                trayIcon.Visible = false;
+                return;
+            }
+
+            if (_backupRunning || _startingBackup)
             {
                 MessageBox.Show("バックアップ実行中です。完了または中止してから閉じてください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 e.Cancel = true;
@@ -2815,6 +2849,8 @@ namespace FilesBackup
             bannerUpdate.Visible = available && _update!.Version.ToString() != _appSettings.SkippedVersion;
             if (available) lblBannerUpdate.Text = $"新しいバージョン {_update!.Version} が公開されています（今のバージョン: {UpdateService.CurrentVersion}）";
 
+            if (btnBannerUpdate != null && !btnBannerUpdate.IsDisposed)
+                btnBannerUpdate.Enabled = !_updating;
             btnInstallUpdate.Visible = available;
             btnInstallUpdate.Enabled = !_updating;
             btnCheckUpdate.Enabled = !_updating;
@@ -2851,7 +2887,7 @@ namespace FilesBackup
         {
             if (_update == null || _updating) return;
 
-            if (_backupRunning || RunLock.IsBackupRunning())
+            if (_backupRunning || _startingBackup || RunLock.IsBackupRunning())
             {
                 MessageBox.Show("バックアップの実行中は更新できません。終わってからもう一度お試しください。", "アップデート", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -2873,16 +2909,22 @@ namespace FilesBackup
                 return;
 
             _updating = true;
+            if (_uiBuilt && (_page != "settings" || _sideKey != "update"))
+                Navigate("settings", "update");
             UpdateUpdateUi();
-            updateProgress.Visible = true;
-            updateProgress.Value = 0;
+            if (updateProgress != null && !updateProgress.IsDisposed)
+            {
+                updateProgress.Visible = true;
+                updateProgress.Value = 0;
+            }
             SetUpdateStatus("ダウンロードしています...");
 
             try
             {
                 var progressReporter = new Progress<double>(p =>
                 {
-                    updateProgress.Value = (float)p;
+                    if (updateProgress != null && !updateProgress.IsDisposed)
+                        updateProgress.Value = (float)p;
                     SetUpdateStatus($"ダウンロードしています... {p:P0}");
                 });
                 string package = await UpdateService.DownloadAsync(_update, installDir, progressReporter);
@@ -2893,7 +2935,8 @@ namespace FilesBackup
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
                 _updating = false;
-                updateProgress.Visible = false;
+                if (updateProgress != null && !updateProgress.IsDisposed)
+                    updateProgress.Visible = false;
                 SetUpdateStatus("管理者権限の確認がキャンセルされたため、更新しませんでした。");
                 UpdateUpdateUi();
                 return;
@@ -2901,7 +2944,8 @@ namespace FilesBackup
             catch (Exception ex)
             {
                 _updating = false;
-                updateProgress.Visible = false;
+                if (updateProgress != null && !updateProgress.IsDisposed)
+                    updateProgress.Visible = false;
                 Logger.Error("アップデートに失敗しました", ex);
                 UpdateUpdateUi();
                 ShowError("アップデートに失敗しました", ex);

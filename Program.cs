@@ -55,10 +55,22 @@ namespace FilesBackup
             }
 
             bool createdNew;
-            using Mutex mutex = new(true, MutexName, out createdNew);
+            bool elevatedOtherRunning = false;
+            Mutex? mutex = null;
+            try
+            {
+                mutex = new Mutex(true, MutexName, out createdNew);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 管理者権限で動いているインスタンスが作成したミューテックスは、標準権限からは開けない
+                createdNew = false;
+                elevatedOtherRunning = true;
+            }
+            using var mutexGuard = mutex;
 
             // アプリ自身が再起動した場合は、元のプロセスが終了するのを待ってから起動する
-            if (!createdNew && args.Contains(RestartArg, StringComparer.OrdinalIgnoreCase))
+            if (!createdNew && !elevatedOtherRunning && mutex != null && args.Contains(RestartArg, StringComparer.OrdinalIgnoreCase))
             {
                 try { createdNew = mutex.WaitOne(TimeSpan.FromSeconds(15)); }
                 catch (AbandonedMutexException) { createdNew = true; }
@@ -80,7 +92,10 @@ namespace FilesBackup
                 }
                 catch
                 {
-                    MessageBox.Show("既に実行されていますが、ウィンドウの呼び出しに失敗しました。", "通知失敗");
+                    string message = elevatedOtherRunning
+                        ? "既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。"
+                        : "既に実行されていますが、ウィンドウの呼び出しに失敗しました。";
+                    MessageBox.Show(message, "通知", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }
@@ -166,9 +181,10 @@ namespace FilesBackup
 
             try
             {
+                using var appIcon = UI.Theme.CreateAppIcon();
                 using var notifyIcon = new NotifyIcon
                 {
-                    Icon = UI.Theme.CreateAppIcon(),
+                    Icon = appIcon,
                     Visible = true,
                     BalloonTipTitle = title,
                     BalloonTipText = text.Length > 250 ? text[..250] : text,

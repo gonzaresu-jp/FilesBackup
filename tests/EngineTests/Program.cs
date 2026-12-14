@@ -777,6 +777,10 @@ internal static class Program
         Check(!UpdateService.IsInstalledByInstaller(fakeInstall), "アンインストーラーが無ければ zip で更新");
         F(Path.Combine(fakeInstall, "unins000.exe"));
         Check(UpdateService.IsInstalledByInstaller(fakeInstall), "インストーラーで入れたならインストーラーで更新");
+        Check(!UpdateService.IsPerUserInstall(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "FilesBackup")),
+            "Program Files 配下は権限によらず全ユーザー版として扱う");
+        Check(UpdateService.IsPerUserInstall(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "FilesBackup")),
+            "LocalAppData 配下はユーザー版として扱う");
 
         Check(UpdateService.ParseRelease(json.Replace("\"prerelease\": false", "\"prerelease\": true")) == null, "プレリリースは対象外");
         Check(UpdateService.ParseRelease(json.Replace("FilesBackup.zip\"", "Other.zip\"")) == null, "FilesBackup の zip が無ければ対象外");

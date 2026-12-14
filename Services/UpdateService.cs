@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace FilesBackup.Services
 {
@@ -151,7 +152,10 @@ namespace FilesBackup.Services
             string dir = Path.Combine(Path.GetTempPath(), "FilesBackupUpdate");
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
             Directory.CreateDirectory(dir);
-            string path = Path.Combine(dir, asset.Name);
+            string safeName = Path.GetFileName(asset.Name);
+            if (string.IsNullOrWhiteSpace(safeName))
+                throw new InvalidDataException("更新ファイル名が不正です。");
+            string path = Path.Combine(dir, safeName);
 
             using (var response = await Http.Value.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, ct))
             {
@@ -213,6 +217,51 @@ namespace FilesBackup.Services
             }
         }
 
+        private const string UninstallSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{775E0EFD-AC7F-4597-9A1E-864EF75D0A25}_is1";
+
+        /// <summary>
+        /// ユーザー単位（/CURRENTUSER）でインストールされた場所かを判定する。
+        /// 管理者権限で実行中でも Program Files 配下は全ユーザー（/ALLUSERS）として扱う。
+        /// </summary>
+        public static bool IsPerUserInstall(string installDir)
+        {
+            string normalized = Path.GetFullPath(installDir).TrimEnd('\\', '/');
+
+            static bool IsUnder(string path, Environment.SpecialFolder folder)
+            {
+                string root = Environment.GetFolderPath(folder);
+                if (string.IsNullOrWhiteSpace(root)) return false;
+                root = Path.GetFullPath(root).TrimEnd('\\', '/');
+                return path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                       path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (IsUnder(normalized, Environment.SpecialFolder.ProgramFiles) ||
+                IsUnder(normalized, Environment.SpecialFolder.ProgramFilesX86))
+                return false;
+
+            if (IsUnder(normalized, Environment.SpecialFolder.LocalApplicationData) ||
+                IsUnder(normalized, Environment.SpecialFolder.UserProfile))
+                return true;
+
+            try
+            {
+                static bool MatchesRegistry(RegistryKey rootKey, string dir)
+                {
+                    using var key = rootKey.OpenSubKey(UninstallSubKey);
+                    if (key?.GetValue("InstallLocation") is string loc && !string.IsNullOrWhiteSpace(loc))
+                        return Path.GetFullPath(loc).TrimEnd('\\', '/').Equals(dir, StringComparison.OrdinalIgnoreCase);
+                    return false;
+                }
+
+                if (MatchesRegistry(Registry.LocalMachine, normalized)) return false;
+                if (MatchesRegistry(Registry.CurrentUser, normalized)) return true;
+            }
+            catch { }
+
+            return !NeedsElevation(normalized);
+        }
+
         /// <summary>
         /// 入れ替えのスクリプトを起動する（package は zip またはインストーラー）。呼び出し側はこの後すぐアプリを終了すること。
         /// UAC で「いいえ」が選ばれた場合は Win32Exception（NativeErrorCode 1223）になる。
@@ -227,9 +276,10 @@ namespace FilesBackup.Services
             string backup = Path.Combine(AppPaths.InstallBackupDir, $"v{CurrentVersion}_{DateTime.Now:yyyyMMdd_HHmmss}");
             bool elevate = NeedsElevation(installDir);
             bool isSetup = package.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            bool perUser = isSetup && IsPerUserInstall(installDir);
 
             string packageArg = isSetup
-                ? $"-SetupExe \"{package}\"" + (elevate ? "" : " -PerUser")   // 書き込めるなら「自分だけ」のインストール
+                ? $"-SetupExe \"{package}\"" + (perUser ? " -PerUser" : "")
                 : $"-Zip \"{package}\"";
 
             var psi = new ProcessStartInfo("powershell.exe")
