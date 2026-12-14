@@ -57,8 +57,8 @@ namespace FilesBackup.Services
         {
             Kind.Ssd => "SSD",
             Kind.Hdd => "HDD",
-            Kind.Network => "ネットワーク",
-            _ => "不明",
+            Kind.Network => L.T("ネットワーク"),
+            _ => L.T("不明"),
         };
 
         /// <summary>コピー元とコピー先の種類から並列数を決める</summary>

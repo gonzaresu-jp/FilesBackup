@@ -1,0 +1,208 @@
+﻿namespace FilesBackup.Services
+{
+    // 英語の対応表：Services（バックアップの処理・通知・復元・スケジュール・更新）の文言とログ
+    public static partial class L
+    {
+        static partial void RegisterServices(Dictionary<string, string> d)
+        {
+            // AlertService
+            d["まだ実行していません"] = "Not run yet";
+            d["エラー {0:N0} 件"] = "{0:N0} errors";
+            d["（{0}）"] = " ({0})";
+            d["{0:M/d HH:mm} のバックアップが失敗しました"] = "The backup at {0:M/d HH:mm} failed";
+            d["{0} 日間、バックアップが成功していません"] = "No successful backup for {0} days";
+            d["最後に成功: {0}"] = "Last success: {0}";
+            d["なし"] = "None";
+            d["PC の電源が切れていた、スケジュールが無効になっている、などが考えられます。"] = "The PC may have been turned off, or the schedule may be disabled.";
+            d["正常"] = "OK";
+            d["失敗の通知メールを送信しました: {0}"] = "Sent a failure notification email: {0}";
+            d["通知メールを送信できませんでした"] = "Could not send the notification email";
+            d["詳しくは FilesBackup の「履歴」またはログを確認してください。"] = "For details, check History or the logs in FilesBackup.";
+            d["ログ: {0}"] = "Logs: {0}";
+            d["SMTP サーバーと宛先を設定してください"] = "Set the SMTP server and the recipient";
+
+            // AppPaths
+            d["設定を移行しました: {0} → {1}"] = "Migrated settings: {0} → {1}";
+            d["設定の移行に失敗しました"] = "Failed to migrate settings";
+            d["FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"] = "FilesBackup saves its settings, logs and history in this folder. Delete this file to go back to per-user storage.";
+
+            // ArchiveService
+            d["暗号化アーカイブのパスワードが設定されていない（または、この PC・ユーザーでは読めない）ため作成しませんでした"] = "Encrypted archive not created: no password is set (or it cannot be read on this PC / by this user)";
+            d["コピー元が見つかりません: {0}"] = "Source not found: {0}";
+            d["暗号化アーカイブ: フォルダを読み取れません: {0} - {1}"] = "Encrypted archive: cannot read folder: {0} - {1}";
+            d["暗号化アーカイブを作成中: {0:N0} 件"] = "Creating encrypted archive: {0:N0} files";
+            d["暗号化アーカイブ: 読み取れないファイルをスキップ: {0} - {1}"] = "Encrypted archive: skipped unreadable file: {0} - {1}";
+            d["暗号化アーカイブを作成: {0}（{1:N0} 件, {2}）"] = "Created encrypted archive: {0} ({1:N0} files, {2})";
+            d[" / 読み取れないファイル {0:N0} 件"] = " / {0:N0} unreadable files";
+            d["古い暗号化アーカイブを削除できませんでした: {0} - {1}"] = "Could not delete old encrypted archive: {0} - {1}";
+
+            // BackupManager: validation
+            d["設定ファイルが見つかりません"] = "Settings file not found";
+            d["コピー先がコピー元の配下になっています: {0} → {1}"] = "The destination is inside the source: {0} → {1}";
+            d["コピー先がシステムドライブ直下です: {0}"] = "The destination is the root of the system drive: {0}";
+            d["コピー先がシステムの保護領域です: {0}（{1}）"] = "The destination is a protected system location: {0} ({1})";
+            d["パスが不正です: {0} → {1}（{2}）"] = "Invalid path: {0} → {1} ({2})";
+            d["コピー元とコピー先が重なっています: {0} → {1}"] = "The source and destination overlap: {0} → {1}";
+            d["コピー先が他の設定のコピー先と重なっています: {0} と {1}"] = "The destination overlaps another entry's destination: {0} and {1}";
+            d["コピー先が他の設定のコピー元と重なっています: {0} と {1}"] = "The destination overlaps another entry's source: {0} and {1}";
+            d["バックアップ設定がありません。"] = "No backup entries.";
+            d["コピー元またはコピー先が空の設定があります（実行時はスキップします）。"] = "Some entries have an empty source or destination (they will be skipped).";
+            d["コピー元に接続できません（実行時は延期します）: {0}（{1}）"] = "Cannot connect to the source (will be postponed): {0} ({1})";
+            d["コピー元が見つかりません（実行時はスキップします）: {0}"] = "Source not found (will be skipped): {0}";
+            d["コピー先に接続できません（実行時は延期します）: {0}（{1}）"] = "Cannot connect to the destination (will be postponed): {0} ({1})";
+            d["コピー先に書き込めません: {0}（{1}）"] = "Cannot write to the destination: {0} ({1})";
+            d["ミラーモードを適用しません（{0}）"] = "Mirror mode will not be applied ({0})";
+            d["フォルダがありません"] = "The folder does not exist";
+
+            // BackupManager: run
+            d["プレビュー"] = "Preview";
+            d["バックアップ"] = "Backup";
+            d["=== {0}開始 ==="] = "=== {0} started ===";
+            d["ミラーモードを適用しません: {0}"] = "Mirror mode not applied: {0}";
+            d["コピーの速さを {0}/秒 までに抑えます"] = "Limiting copy speed to {0}/s";
+            d["中止しました: {0} -> {1}"] = "Cancelled: {0} -> {1}";
+            d["タスクの実行に失敗しました: {0} -> {1}"] = "Task failed: {0} -> {1}";
+            d["=== {0}中止: コピー{1}件, スキップ{2}件, 削除{3}件, エラー{4}件 ({5:F1}秒, {6}) ==="] = "=== {0} cancelled: {1} copied, {2} skipped, {3} deleted, {4} errors ({5:F1}s, {6}) ===";
+            d["=== {0}完了: コピー{1}件, スキップ{2}件, 削除{3}件, エラー{4}件 ({5:F1}秒, {6}) ==="] = "=== {0} completed: {1} copied, {2} skipped, {3} deleted, {4} errors ({5:F1}s, {6}) ===";
+            d["暗号化アーカイブの保存先が設定されていないため、作成しませんでした"] = "Encrypted archive not created: no destination folder is set";
+            d["{0} → 暗号化アーカイブ"] = "{0} → encrypted archive";
+            d[" / 古いアーカイブを {0} 件削除"] = " / deleted {0} old archives";
+            d["暗号化アーカイブを作成できませんでした: {0}"] = "Could not create encrypted archive: {0}";
+            d["コピー元またはコピー先が空です"] = "The source or destination is empty";
+            d["スキップ（コピー元またはコピー先が空）"] = "Skipped (empty source or destination)";
+            d["スキップ（危険な設定）: {0}"] = "Skipped (unsafe setting): {0}";
+            d["ネットワークドライブを UNC パスで扱います: {0} -> {1}"] = "Using UNC paths for network drives: {0} -> {1}";
+            d["コピー元に接続できないため、最大 {0:0} 分待ちます: {1}"] = "Cannot connect to the source; waiting up to {0:0} min: {1}";
+            d["コピー先に接続できないため、最大 {0:0} 分待ちます: {1}"] = "Cannot connect to the destination; waiting up to {0:0} min: {1}";
+            d["コピー元への接続を待っています…（{0}）"] = "Waiting for the source to connect… ({0})";
+            d["コピー先への接続を待っています…（{0}）"] = "Waiting for the destination to connect… ({0})";
+            d["コピー元に接続できません: {0}"] = "Cannot connect to the source: {0}";
+            d["コピー先に接続できません: {0}"] = "Cannot connect to the destination: {0}";
+            d["延期（コピー元に接続できません）: {0} - {1}"] = "Postponed (cannot connect to the source): {0} - {1}";
+            d["延期（コピー先に接続できません）: {0} - {1}"] = "Postponed (cannot connect to the destination): {0} - {1}";
+            d["コピー元が見つかりません"] = "Source not found";
+            d["スキップ（コピー元が見つかりません）: {0}"] = "Skipped (source not found): {0}";
+            d["コピー元が除外設定に含まれています"] = "The source is excluded by the exclusion settings";
+            d["スキップ（コピー元が除外設定に含まれています）: {0}"] = "Skipped (source is excluded): {0}";
+            d["並列数 {0}"] = "parallelism {0}";
+            d["並列数 自動→{0}（{1}）"] = "parallelism auto→{0} ({1})";
+            d["処理中: {0} -> {1}（{2}）"] = "Processing: {0} -> {1} ({2})";
+            d["（ミラーモード）"] = " (mirror mode)";
+            d["（プレビュー）"] = " (preview)";
+            d["ディスク容量不足: {0} 空き{1}, 必要{2}"] = "Not enough disk space: {0} free {1}, needed {2}";
+            d["スキップ（ディスク容量不足）: {0} -> {1}"] = "Skipped (not enough disk space): {0} -> {1}";
+            d["ディスク容量不足のため中断: {0}（空き {1} / 必要 {2}）"] = "Stopped, not enough disk space: {0} (free {1} / needed {2})";
+            d["空き {0} / 必要 {1}"] = "Free {0} / needed {1}";
+            d["コピー元を読み取れません: {0}"] = "Cannot read the source: {0}";
+            d["フォルダを読み取れません（スキップ）: {0} - {1}"] = "Cannot read folder (skipped): {0} - {1}";
+            d["コピー先フォルダを読み取れません: {0} - {1}"] = "Cannot read destination folder: {0} - {1}";
+            d["名前を変換して保存: {0} → {1}"] = "Saved under a converted name: {0} → {1}";
+            d["循環するジャンクション/シンボリックリンクをスキップ: {0} -> {1}"] = "Skipped circular junction/symbolic link: {0} -> {1}";
+            d["途中で接続が切れたため中断しました（次回の実行で続きからコピーします）"] = "Stopped because the connection was lost (the next run will resume)";
+            d["中断（接続が切れました）: {0} -> {1}"] = "Stopped (connection lost): {0} -> {1}";
+            d["コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}"] = "The source is empty, so mirror deletion was not performed (the wrong drive may be connected): {0}";
+            d["コピー元が空のためミラー削除を中止: {0}"] = "Mirror deletion cancelled because the source is empty: {0}";
+
+            // BackupManager: result notes
+            d["コピー先で使えない名前のファイル {0:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）"] = "{0:N0} files have names the destination cannot use (NAS devices and similar limit name/path length and allowed characters)";
+            d["。一覧: {0}"] = ". List: {0}";
+            d["使用中のファイル {0:N0} 件をスナップショットから取得"] = "Read {0:N0} in-use files from a snapshot";
+            d["使用中でコピーできなかったファイル {0:N0} 件"] = "{0:N0} files could not be copied because they were in use";
+            d["（管理者権限で動く自動実行では、スナップショットから取得します）"] = " (scheduled runs with administrator rights read them from a snapshot)";
+            d["（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"] = " (turn on \"Read in-use files from a snapshot\" to copy them)";
+            d["定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました"] = "Verification: {0:N0} files checked, {1:N0} with different content were copied again";
+            d["定期検証 {0:N0} 件：すべて一致"] = "Verification: {0:N0} files checked, all match";
+            d["名前を変換して保存 {0:N0} 件（NAS で使えない名前のため。変換内容はログに記録）"] = "Saved {0:N0} files under converted names (names not allowed on the NAS; see the log for details)";
+            d["オンラインのみのファイル {0:N0} 件をスキップ（クラウドから未ダウンロード）"] = "Skipped {0:N0} online-only files (not downloaded from the cloud)";
+            d["前の版を {0:N0} 件保存（{1}）"] = "Kept {0:N0} previous versions ({1})";
+            d["読み取れないフォルダ {0:N0} 件をスキップ"] = "Skipped {0:N0} unreadable folders";
+            d["エラーが多いため、ログには先頭 {0} 件だけ詳細を記録"] = "Too many errors; only the first {0} are logged in detail";
+            d["完了: コピー{0}件, スキップ{1}件"] = "Done: {0} copied, {1} skipped";
+            d[", 削除{0}件"] = ", {0} deleted";
+            d[", リンク除外{0}件"] = ", {0} links skipped";
+            d[", 読取不可フォルダ{0}件"] = ", {0} unreadable folders";
+            d[", 前の版を保存{0}件"] = ", {0} previous versions kept";
+            d[", オンラインのみ{0}件"] = ", {0} online-only";
+            d[", 名前変換{0}件"] = ", {0} renamed";
+            d[", スナップショットから{0}件"] = ", {0} from snapshot";
+            d[", 定期検証{0}件（不一致{1}件）"] = ", {0} verified ({1} mismatched)";
+
+            // BackupManager: copy
+            d["コピー先で使えない名前: "] = "Name not allowed at the destination: ";
+            d["コピーエラー: {0}"] = "Copy error: {0}";
+            d["エラーが多いため、以降のエラーはログへの記録を省略します（件数は集計します）"] = "Too many errors; further errors will not be logged (they are still counted)";
+            d["定期検証: コピー先の内容がコピー元と違うため、コピーし直します: {0}"] = "Verification: the destination differs from the source, copying again: {0}";
+            d["検証中: {0}"] = "Verifying: {0}";
+            d["# コピー先で使えない名前・長すぎるパスのファイル: {0} -> {1}"] = "# Files with names the destination cannot use or paths that are too long: {0} -> {1}";
+            d["# パスの文字数 / いちばん長い名前の UTF-8 バイト数 / コピー先のパス"] = "# Path length (characters) / UTF-8 bytes of the longest name / destination path";
+            d["# NAS では多くの場合、1つの名前は 255 バイトまでです。深いフォルダは名前を短くするか、浅い場所へ移してください"] = "# Most NAS devices allow up to 255 bytes per name. Shorten names in deep folders or move them to a shallower location";
+            d["使えない名前の一覧を書き出せませんでした: {0}"] = "Could not write the list of unsupported names: {0}";
+            d["コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）"] = "After copying, the source and destination contents do not match (the file may have changed during the copy)";
+            d["失敗後の元ファイル復元に失敗しました（前の版は {0} に残っています）: {1}"] = "Could not restore the original file after the failure (the previous version is kept in {0}): {1}";
+            d["前の版を残せませんでした（そのまま上書きします）: {0} - {1}"] = "Could not keep the previous version (overwriting it): {0} - {1}";
+            d["接続が何度も切れるため、この設定を中断します"] = "The connection keeps dropping; stopping this entry";
+            d["接続が切れました。再接続を最大 {0:0} 分待ちます: {1} -> {2}"] = "Connection lost. Waiting up to {0:0} min to reconnect: {1} -> {2}";
+            d["接続が切れました。再接続を待っています…"] = "Connection lost. Waiting to reconnect…";
+            d["再接続しました。続きからコピーします"] = "Reconnected. Resuming the copy";
+            d["保持期間を過ぎた版を削除: {0}"] = "Deleted version past the retention period: {0}";
+            d["古い版を削除できませんでした: {0} - {1}"] = "Could not delete old version: {0} - {1}";
+            d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
+            d["コピー先フォルダを読み取れません（ミラー削除の対象外）: {0} - {1}"] = "Cannot read destination folder (excluded from mirror deletion): {0} - {1}";
+            d["削除（ミラー・前の版として保存）: {0}"] = "Deleted (mirror, kept as previous version): {0}";
+            d["削除（ミラー）: {0}"] = "Deleted (mirror): {0}";
+            d["削除失敗 {0}: {1}"] = "Delete failed {0}: {1}";
+            d["削除失敗: {0}"] = "Delete failed: {0}";
+            d["ジャンクション/シンボリックリンクをスキップ: {0}"] = "Skipped junction/symbolic link: {0}";
+            d["不明"] = "Unknown";
+
+            // ConfigStore
+            d["設定ファイルを読み込めませんでした。"] = "Could not read the settings file.";
+            d["対応していない形式のバージョンです（SchemaVersion: {0}）。"] = "Unsupported format version (SchemaVersion: {0}).";
+            d["バックアップ設定に空の項目があります。"] = "The backup settings contain an empty entry.";
+            d["危険な設定が含まれているため読み込めません。"] = "Cannot load the file because it contains unsafe settings.";
+
+            // DriveProbe / Logger / NetworkPaths
+            d["ネットワーク"] = "Network";
+            d["履歴ファイルを整理しました: {0:N0} MB → {1:N0} KB"] = "Trimmed the history file: {0:N0} MB → {1:N0} KB";
+            d["パスが不正です"] = "Invalid path";
+            d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
+            d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";
+            d["{0} に接続できません（NAS の電源やネットワークを確認してください）"] = "Cannot connect to {0} (check the NAS power and the network)";
+
+            // RestoreService
+            d["今のバックアップ"] = "Current backup";
+            d["{0:yyyy/MM/dd HH:mm} より前の版"] = "Version before {0:yyyy/MM/dd HH:mm}";
+            d["{0} (復元前 {1}){2}"] = "{0} (before restore {1}){2}";
+            d["復元できませんでした: {0} -> {1} - {2}"] = "Could not restore: {0} -> {1} - {2}";
+            d["=== 復元開始: {0} -> {1} ==="] = "=== Restore started: {0} -> {1} ===";
+            d["戻す先に、バックアップの中のフォルダは選べません"] = "You cannot restore into a folder inside the backup";
+            d["戻す対象が、選んだ時点のフォルダの外にあります: {0}"] = "The item to restore is outside the selected snapshot folder: {0}";
+            d["=== 復元完了: {0} 件（{1}）, エラー {2} 件, 名前を変えて残した既存のファイル {3} 件 ==="] = "=== Restore completed: {0} files ({1}), {2} errors, {3} existing files kept under new names ===";
+
+            // SchedulerService
+            d["FilesBackup 定期バックアップタスク"] = "FilesBackup scheduled backup task";
+            d["スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"] = "The schedule is incomplete (for weekly, choose the days of the week).";
+            d["最高特権"] = "Highest privileges";
+            d["標準権限"] = "Standard privileges";
+
+            // ShadowCopySet
+            d["使用中のファイルがありますが、管理者権限ではないためスナップショットを作れません: {0}"] = "Some files are in use, but a snapshot cannot be created without administrator rights: {0}";
+            d["スナップショットを作れないドライブです（固定ディスクではありません）: {0}"] = "Snapshots are not supported on this drive (not a fixed disk): {0}";
+            d["スナップショットの作成に失敗しました（コード {0}）: {1}"] = "Failed to create a snapshot (code {0}): {1}";
+            d["使用中のファイルを読むため、スナップショットを作成しました: {0} ({1})"] = "Created a snapshot to read in-use files: {0} ({1})";
+            d["スナップショットを作成できませんでした: {0} - {1}"] = "Could not create a snapshot: {0} - {1}";
+            d["スナップショットを削除できませんでした（{0}）: {1}"] = "Could not delete snapshot ({0}): {1}";
+            d["スナップショットを削除しました（{0} 件）"] = "Deleted snapshots ({0})";
+
+            // UpdateService
+            d["更新ファイルの取得先が GitHub ではありません。"] = "The update file is not hosted on GitHub.";
+            d["更新ファイル名が不正です。"] = "Invalid update file name.";
+            d["ハッシュファイルの取得先が GitHub ではありません。"] = "The hash file is not hosted on GitHub.";
+            d["ハッシュファイルを読み取れませんでした。"] = "Could not read the hash file.";
+            d["更新ファイルのハッシュが公開されていないため、安全を確認できません。"] = "The update's hash is not published, so its integrity cannot be verified.";
+            d["ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"] = "The downloaded file is corrupted (hash mismatch).";
+            d["更新ファイルに FilesBackup.exe が含まれていません。"] = "The update file does not contain FilesBackup.exe.";
+            d["アップデートを開始します: {0} → {1}（{2}）"] = "Starting update: {0} → {1} ({2})";
+        }
+    }
+}

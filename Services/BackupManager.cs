@@ -122,7 +122,7 @@ namespace FilesBackup.Services
         public void LoadFromJson(string jsonPath)
         {
             if (!File.Exists(jsonPath))
-                throw new FileNotFoundException("設定ファイルが見つかりません", jsonPath);
+                throw new FileNotFoundException(L.T("設定ファイルが見つかりません"), jsonPath);
             string json = File.ReadAllText(jsonPath);
             Tasks = JsonSerializer.Deserialize<List<BackupTask>>(json) ?? new();
         }
@@ -199,23 +199,23 @@ namespace FilesBackup.Services
                 {
                     if (IsSameOrInside(task.Destination, task.Source))
                     {
-                        errors.Add($"コピー先がコピー元の配下になっています: {task.Source} → {task.Destination}");
+                        errors.Add(L.F("コピー先がコピー元の配下になっています: {0} → {1}", task.Source, task.Destination));
                         continue;
                     }
 
                     if (NormalizePath(task.Destination).Equals(systemRoot, StringComparison.OrdinalIgnoreCase))
                     {
-                        errors.Add($"コピー先がシステムドライブ直下です: {task.Destination}");
+                        errors.Add(L.F("コピー先がシステムドライブ直下です: {0}", task.Destination));
                         continue;
                     }
 
                     string? hit = protectedDirs.FirstOrDefault(p => IsSameOrInside(task.Destination, p));
                     if (hit != null)
-                        errors.Add($"コピー先がシステムの保護領域です: {task.Destination}（{hit}）");
+                        errors.Add(L.F("コピー先がシステムの保護領域です: {0}（{1}）", task.Destination, hit));
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"パスが不正です: {task.Source} → {task.Destination}（{ex.Message}）");
+                    errors.Add(L.F("パスが不正です: {0} → {1}（{2}）", task.Source, task.Destination, ex.Message));
                 }
             }
             return errors;
@@ -242,7 +242,7 @@ namespace FilesBackup.Services
                     if (Overlaps(a.Destination, a.Source))
                     {
                         blocked.Add(i);
-                        messages.Add($"コピー元とコピー先が重なっています: {a.Source} → {a.Destination}");
+                        messages.Add(L.F("コピー元とコピー先が重なっています: {0} → {1}", a.Source, a.Destination));
                         continue;
                     }
 
@@ -256,13 +256,13 @@ namespace FilesBackup.Services
                         if (Overlaps(a.Destination, b.Destination))
                         {
                             blocked.Add(i);
-                            messages.Add($"コピー先が他の設定のコピー先と重なっています: {a.Destination} と {b.Destination}");
+                            messages.Add(L.F("コピー先が他の設定のコピー先と重なっています: {0} と {1}", a.Destination, b.Destination));
                             break;
                         }
                         if (Overlaps(a.Destination, b.Source))
                         {
                             blocked.Add(i);
-                            messages.Add($"コピー先が他の設定のコピー元と重なっています: {a.Destination} と {b.Source}");
+                            messages.Add(L.F("コピー先が他の設定のコピー元と重なっています: {0} と {1}", a.Destination, b.Source));
                             break;
                         }
                     }
@@ -282,13 +282,13 @@ namespace FilesBackup.Services
             var warnings = new List<string>();
 
             if (Tasks.Count == 0)
-                warnings.Add("バックアップ設定がありません。");
+                warnings.Add(L.T("バックアップ設定がありません。"));
 
             foreach (var task in Tasks)
             {
                 if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
                 {
-                    warnings.Add("コピー元またはコピー先が空の設定があります（実行時はスキップします）。");
+                    warnings.Add(L.T("コピー元またはコピー先が空の設定があります（実行時はスキップします）。"));
                     continue;
                 }
 
@@ -298,25 +298,25 @@ namespace FilesBackup.Services
                     string dst = NetworkPaths.Resolve(task.Destination);
 
                     if (NetworkPaths.IsUnc(src) && !NetworkPaths.IsReachable(src, out string srcReason))
-                        warnings.Add($"コピー元に接続できません（実行時は延期します）: {task.Source}（{srcReason}）");
+                        warnings.Add(L.F("コピー元に接続できません（実行時は延期します）: {0}（{1}）", task.Source, srcReason));
                     else if (!Directory.Exists(src))
-                        warnings.Add($"コピー元が見つかりません（実行時はスキップします）: {task.Source}");
+                        warnings.Add(L.F("コピー元が見つかりません（実行時はスキップします）: {0}", task.Source));
 
                     if (!NetworkPaths.IsReachable(dst, out string dstReason))
-                        errors.Add($"コピー先に接続できません（実行時は延期します）: {task.Destination}（{dstReason}）");
+                        errors.Add(L.F("コピー先に接続できません（実行時は延期します）: {0}（{1}）", task.Destination, dstReason));
                     else if (!CanWrite(dst, out string reason))
-                        errors.Add($"コピー先に書き込めません: {task.Destination}（{reason}）");
+                        errors.Add(L.F("コピー先に書き込めません: {0}（{1}）", task.Destination, reason));
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"パスが不正です: {task.Source} → {task.Destination}（{ex.Message}）");
+                    errors.Add(L.F("パスが不正です: {0} → {1}（{2}）", task.Source, task.Destination, ex.Message));
                 }
             }
 
             if (Options.MirrorMode)
             {
                 foreach (var m in FindMirrorConflicts(Tasks, out _))
-                    warnings.Add($"ミラーモードを適用しません（{m}）");
+                    warnings.Add(L.F("ミラーモードを適用しません（{0}）", m));
             }
 
             return new ValidationReport(errors.Distinct().ToList(), warnings.Distinct().ToList());
@@ -332,7 +332,7 @@ namespace FilesBackup.Services
                 while (!Directory.Exists(dir))
                 {
                     string? parent = Path.GetDirectoryName(dir);
-                    if (string.IsNullOrEmpty(parent)) { reason = "フォルダがありません"; return false; }
+                    if (string.IsNullOrEmpty(parent)) { reason = L.T("フォルダがありません"); return false; }
                     dir = parent;
                 }
 
@@ -367,9 +367,9 @@ namespace FilesBackup.Services
             _errorMessages.Clear();
             _errorCount = 0;
 
-            string label = dryRun ? "プレビュー" : "バックアップ";
+            string label = dryRun ? L.T("プレビュー") : L.T("バックアップ");
             Logger.CleanOldLogs();
-            Logger.Info($"=== {label}開始 ===");
+            Logger.Info(L.F("=== {0}開始 ===", label));
 
             // 割り当てが見えているネットワークドライブを覚えておく（管理者権限のタスクで UNC パスに読み替えるため）
             NetworkPaths.Remember();
@@ -378,7 +378,7 @@ namespace FilesBackup.Services
             if (Options.MirrorMode)
             {
                 foreach (var m in FindMirrorConflicts(Tasks, out mirrorBlocked))
-                    Logger.Warn($"ミラーモードを適用しません: {m}");
+                    Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
             }
 
             var estimates = EstimateScanCounts();
@@ -387,7 +387,7 @@ namespace FilesBackup.Services
             _shadow = Options.UseShadowCopy && !dryRun ? new ShadowCopySet() : null;
             _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
             if (_limiter != null)
-                Logger.Info($"コピーの速さを {FormatBytes(Options.MaxBytesPerSecond)}/秒 までに抑えます");
+                Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
 
             try
             {
@@ -414,7 +414,7 @@ namespace FilesBackup.Services
                     {
                         tr.Status = "中止";
                         result.Cancelled = true;
-                        Logger.Warn($"中止しました: {task.Source} -> {task.Destination}");
+                        Logger.Warn(L.F("中止しました: {0} -> {1}", task.Source, task.Destination));
                     }
                     catch (Exception ex)
                     {
@@ -422,7 +422,7 @@ namespace FilesBackup.Services
                         tr.Message = ex.Message;
                         tr.Errors++;
                         RecordError($"{task.Source} -> {task.Destination}: {ex.Message}");
-                        Logger.Error($"タスクの実行に失敗しました: {task.Source} -> {task.Destination}", ex);
+                        Logger.Error(L.F("タスクの実行に失敗しました: {0} -> {1}", task.Source, task.Destination), ex);
                     }
 
                     result.FilesScanned += tr.FilesScanned;
@@ -448,9 +448,11 @@ namespace FilesBackup.Services
             result.Errors = _errorCount;
             result.ErrorMessages = _errorMessages.Take(MaxStoredErrors).ToList();
 
-            Logger.Info($"=== {label}{(result.Cancelled ? "中止" : "完了")}: " +
-                        $"コピー{result.FilesCopied}件, スキップ{result.FilesSkipped}件, 削除{result.FilesDeleted}件, エラー{result.Errors}件" +
-                        $" ({result.Duration.TotalSeconds:F1}秒, {FormatBytes(result.BytesCopied)}) ===");
+            Logger.Info(L.F(result.Cancelled
+                    ? "=== {0}中止: コピー{1}件, スキップ{2}件, 削除{3}件, エラー{4}件 ({5:F1}秒, {6}) ==="
+                    : "=== {0}完了: コピー{1}件, スキップ{2}件, 削除{3}件, エラー{4}件 ({5:F1}秒, {6}) ===",
+                label, result.FilesCopied, result.FilesSkipped, result.FilesDeleted, result.Errors,
+                result.Duration.TotalSeconds, FormatBytes(result.BytesCopied)));
 
             if (!dryRun)
                 Logger.AppendHistory(result);
@@ -484,7 +486,7 @@ namespace FilesBackup.Services
 
             if (string.IsNullOrWhiteSpace(archive.Folder))
             {
-                Logger.Warn("暗号化アーカイブの保存先が設定されていないため、作成しませんでした");
+                Logger.Warn(L.T("暗号化アーカイブの保存先が設定されていないため、作成しませんでした"));
                 return;
             }
 
@@ -497,7 +499,7 @@ namespace FilesBackup.Services
 
                 var tr = new TaskResult { Source = task.Source, Destination = archive.Folder };
                 result.TaskResults.Add(tr);
-                string label = $"{task.Source} → 暗号化アーカイブ";
+                string label = L.F("{0} → 暗号化アーカイブ", task.Source);
                 try
                 {
                     var outcome = ArchiveService.Create(task.Source, archive.Folder, password, now,
@@ -520,7 +522,7 @@ namespace FilesBackup.Services
                     {
                         tr.Status = outcome.Errors > 0 ? "完了（エラーあり）" : "完了";
                         int removed = ArchiveService.Prune(archive.Folder, task.Source, archive.Keep);
-                        if (removed > 0) tr.Message += $" / 古いアーカイブを {removed} 件削除";
+                        if (removed > 0) tr.Message += L.F(" / 古いアーカイブを {0} 件削除", removed);
                     }
                 }
                 catch (OperationCanceledException)
@@ -534,7 +536,7 @@ namespace FilesBackup.Services
                     tr.Message = ex.Message;
                     tr.Errors++;
                     RecordError($"{label}: {ex.Message}");
-                    Logger.Error($"暗号化アーカイブを作成できませんでした: {task.Source}", ex);
+                    Logger.Error(L.F("暗号化アーカイブを作成できませんでした: {0}", task.Source), ex);
                 }
             }
         }
@@ -575,8 +577,8 @@ namespace FilesBackup.Services
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
             {
                 tr.Status = "スキップ";
-                tr.Message = "コピー元またはコピー先が空です";
-                Logger.Warn("スキップ（コピー元またはコピー先が空）");
+                tr.Message = L.T("コピー元またはコピー先が空です");
+                Logger.Warn(L.T("スキップ（コピー元またはコピー先が空）"));
                 return;
             }
 
@@ -587,7 +589,7 @@ namespace FilesBackup.Services
                 tr.Message = configErrors[0];
                 tr.Errors++;
                 RecordError(configErrors[0]);
-                Logger.Warn($"スキップ（危険な設定）: {configErrors[0]}");
+                Logger.Warn(L.F("スキップ（危険な設定）: {0}", configErrors[0]));
                 return;
             }
 
@@ -600,48 +602,48 @@ namespace FilesBackup.Services
 
             if (!src.Equals(Path.GetFullPath(task.Source), StringComparison.OrdinalIgnoreCase) ||
                 !dst.Equals(Path.GetFullPath(task.Destination), StringComparison.OrdinalIgnoreCase))
-                Logger.Info($"ネットワークドライブを UNC パスで扱います: {src} -> {dst}");
+                Logger.Info(L.F("ネットワークドライブを UNC パスで扱います: {0} -> {1}", src, dst));
 
             void ReportStatus(string text) =>
                 progress?.Report(new BackupProgress(BackupPhase.Scanning, taskLabel, 0, estimate, 0, 0, 0, 0, text));
 
             // つながらないドライブ・共有は、ファイルごとにエラーを出さず「延期」にする
-            bool EnsureReachable(string path, string what)
+            bool EnsureReachable(string path, bool isSource)
             {
                 TimeSpan wait = NetworkPaths.IsUnc(path) ? NetworkWait : TimeSpan.Zero;
                 if (NetworkPaths.WaitUntilReachable(path, wait, ct, out string reason, r =>
                     {
-                        Logger.Warn($"{what}に接続できないため、最大 {wait.TotalMinutes:0} 分待ちます: {r}");
-                        ReportStatus($"{what}への接続を待っています…（{r}）");
+                        Logger.Warn(L.F(isSource ? "コピー元に接続できないため、最大 {0:0} 分待ちます: {1}" : "コピー先に接続できないため、最大 {0:0} 分待ちます: {1}", wait.TotalMinutes, r));
+                        ReportStatus(L.F(isSource ? "コピー元への接続を待っています…（{0}）" : "コピー先への接続を待っています…（{0}）", r));
                     }))
                     return true;
 
                 tr.Status = "延期";
-                tr.Message = $"{what}に接続できません: {reason}";
+                tr.Message = L.F(isSource ? "コピー元に接続できません: {0}" : "コピー先に接続できません: {0}", reason);
                 tr.Errors++;
                 RecordError($"{taskLabel}: {tr.Message}");
-                Logger.Warn($"延期（{what}に接続できません）: {path} - {reason}");
+                Logger.Warn(L.F(isSource ? "延期（コピー元に接続できません）: {0} - {1}" : "延期（コピー先に接続できません）: {0} - {1}", path, reason));
                 return false;
             }
 
-            if (NetworkPaths.IsUnc(src) && !EnsureReachable(src, "コピー元"))
+            if (NetworkPaths.IsUnc(src) && !EnsureReachable(src, isSource: true))
                 return;
-            if (!EnsureReachable(dst, "コピー先"))
+            if (!EnsureReachable(dst, isSource: false))
                 return;
 
             if (!Directory.Exists(src))
             {
                 tr.Status = "スキップ";
-                tr.Message = "コピー元が見つかりません";
-                Logger.Warn($"スキップ（コピー元が見つかりません）: {src}");
+                tr.Message = L.T("コピー元が見つかりません");
+                Logger.Warn(L.F("スキップ（コピー元が見つかりません）: {0}", src));
                 return;
             }
 
             if (_ignorePathList.Any(p => IsSameOrInsideNormalized(NormalizePath(src), p)))
             {
                 tr.Status = "スキップ";
-                tr.Message = "コピー元が除外設定に含まれています";
-                Logger.Warn($"スキップ（コピー元が除外設定に含まれています）: {src}");
+                tr.Message = L.T("コピー元が除外設定に含まれています");
+                Logger.Warn(L.F("スキップ（コピー元が除外設定に含まれています）: {0}", src));
                 return;
             }
 
@@ -651,15 +653,15 @@ namespace FilesBackup.Services
             if (Options.MaxDegreeOfParallelism > 0)
             {
                 dop = Math.Clamp(Options.MaxDegreeOfParallelism, 1, 8);
-                dopNote = $"並列数 {dop}";
+                dopNote = L.F("並列数 {0}", dop);
             }
             else
             {
                 dop = DriveProbe.SuggestParallelism(src, dst, out string why);
-                dopNote = $"並列数 自動→{dop}（{why}）";
+                dopNote = L.F("並列数 自動→{0}（{1}）", dop, why);
             }
 
-            Logger.Info($"処理中: {src} -> {dst}（{dopNote}）{(mirror ? "（ミラーモード）" : "")}{(dryRun ? "（プレビュー）" : "")}");
+            Logger.Info(L.F("処理中: {0} -> {1}（{2}）", src, dst, dopNote) + (mirror ? L.T("（ミラーモード）") : "") + (dryRun ? L.T("（プレビュー）") : ""));
 
             var c = new Counters();
             var chunk = new List<PlanItem>();
@@ -701,12 +703,12 @@ namespace FilesBackup.Services
                 if (!dryRun && !HasEnoughSpace(dst, needed, out long free))
                 {
                     string root = Path.GetPathRoot(dst) ?? dst;
-                    Logger.Warn($"ディスク容量不足: {root} 空き{FormatBytes(free)}, 必要{FormatBytes(needed)}");
-                    Logger.Warn($"スキップ（ディスク容量不足）: {src} -> {dst}");
-                    RecordError($"ディスク容量不足のため中断: {dst}（空き {FormatBytes(free)} / 必要 {FormatBytes(needed)}）");
+                    Logger.Warn(L.F("ディスク容量不足: {0} 空き{1}, 必要{2}", root, FormatBytes(free), FormatBytes(needed)));
+                    Logger.Warn(L.F("スキップ（ディスク容量不足）: {0} -> {1}", src, dst));
+                    RecordError(L.F("ディスク容量不足のため中断: {0}（空き {1} / 必要 {2}）", dst, FormatBytes(free), FormatBytes(needed)));
                     c.Errors++;
                     tr.Status = "容量不足";
-                    tr.Message = $"空き {FormatBytes(free)} / 必要 {FormatBytes(needed)}";
+                    tr.Message = L.F("空き {0} / 必要 {1}", FormatBytes(free), FormatBytes(needed));
                     return false;
                 }
 
@@ -764,7 +766,7 @@ namespace FilesBackup.Services
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
                     {
                         if (isRoot)
-                            throw new IOException($"コピー元を読み取れません: {ex.Message}", ex);
+                            throw new IOException(L.F("コピー元を読み取れません: {0}", ex.Message), ex);
 
                         // 接続が切れていたら再接続を待って読み直す
                         var state = CheckConnection(src, dst, ct, ReportStatus);
@@ -772,7 +774,7 @@ namespace FilesBackup.Services
                         if (state == ConnectionState.Lost) { aborted = true; break; }
 
                         c.UnreadableDirs++;
-                        Logger.Warn($"フォルダを読み取れません（スキップ）: {srcDir} - {ex.Message}");
+                        Logger.Warn(L.F("フォルダを読み取れません（スキップ）: {0} - {1}", srcDir, ex.Message));
                         continue;   // 読めなかったフォルダは、ミラーでも削除対象にしない
                     }
 
@@ -800,7 +802,7 @@ namespace FilesBackup.Services
                             if (state == ConnectionState.Recovered) { stack.Push(entry); continue; }
                             if (state == ConnectionState.Lost) { aborted = true; break; }
 
-                            Logger.Warn($"コピー先フォルダを読み取れません: {dstDir} - {ex.Message}");
+                            Logger.Warn(L.F("コピー先フォルダを読み取れません: {0} - {1}", dstDir, ex.Message));
                             dstFiles = null;
                             mirrorHere = false;
                         }
@@ -875,7 +877,7 @@ namespace FilesBackup.Services
                             {
                                 c.Renamed++;
                                 if (c.Renamed <= MaxLoggedErrorsPerTask)
-                                    Logger.Info($"名前を変換して保存: {file.FullName} → {dstName}");
+                                    Logger.Info(L.F("名前を変換して保存: {0} → {1}", file.FullName, dstName));
                             }
                             chunk.Add(new PlanItem(
                                 isRoot ? file.Name : Path.Combine(rel, file.Name),
@@ -953,7 +955,7 @@ namespace FilesBackup.Services
                                 entry.Ancestors.Any(a => IsSameOrInsideNormalized(a, targetReal)))
                             {
                                 c.LinksSkipped++;
-                                Logger.Warn($"循環するジャンクション/シンボリックリンクをスキップ: {dir.FullName} -> {targetReal}");
+                                Logger.Warn(L.F("循環するジャンクション/シンボリックリンクをスキップ: {0} -> {1}", dir.FullName, targetReal));
                                 continue;
                             }
                             childReal = targetReal;
@@ -992,10 +994,10 @@ namespace FilesBackup.Services
                 if (aborted)
                 {
                     tr.Status = "延期";
-                    tr.Message = "途中で接続が切れたため中断しました（次回の実行で続きからコピーします）";
+                    tr.Message = L.T("途中で接続が切れたため中断しました（次回の実行で続きからコピーします）");
                     c.Errors++;
                     RecordError($"{taskLabel}: {tr.Message}");
-                    Logger.Warn($"中断（接続が切れました）: {src} -> {dst}");
+                    Logger.Warn(L.F("中断（接続が切れました）: {0} -> {1}", src, dst));
                 }
 
                 // ---- ミラー削除（コピーが最後まで成功した場合のみ）----
@@ -1003,8 +1005,8 @@ namespace FilesBackup.Services
                 {
                     if (rootEntries == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
                     {
-                        Logger.Warn($"コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {src}");
-                        RecordError($"コピー元が空のためミラー削除を中止: {src}");
+                        Logger.Warn(L.F("コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}", src));
+                        RecordError(L.F("コピー元が空のためミラー削除を中止: {0}", src));
                         c.Errors++;
                     }
                     else
@@ -1024,41 +1026,41 @@ namespace FilesBackup.Services
                 if (c.UnsupportedNames > 0)
                 {
                     string? report = WriteBadNameReport(src, dst);
-                    notes.Add($"コピー先で使えない名前のファイル {c.UnsupportedNames:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）" +
-                              (report != null ? $"。一覧: {report}" : ""));
+                    notes.Add(L.F("コピー先で使えない名前のファイル {0:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）", c.UnsupportedNames) +
+                              (report != null ? L.F("。一覧: {0}", report) : ""));
                 }
                 if (c.FromShadow > 0)
-                    notes.Add($"使用中のファイル {c.FromShadow:N0} 件をスナップショットから取得");
+                    notes.Add(L.F("使用中のファイル {0:N0} 件をスナップショットから取得", c.FromShadow));
                 if (c.Locked > 0)
-                    notes.Add($"使用中でコピーできなかったファイル {c.Locked:N0} 件" +
-                              (Options.UseShadowCopy ? "（管理者権限で動く自動実行では、スナップショットから取得します）" : "（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"));
+                    notes.Add(L.F("使用中でコピーできなかったファイル {0:N0} 件", c.Locked) +
+                              (Options.UseShadowCopy ? L.T("（管理者権限で動く自動実行では、スナップショットから取得します）") : L.T("（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）")));
                 if (c.ScrubChecked > 0)
                     notes.Add(c.ScrubMismatch > 0
-                        ? $"定期検証 {c.ScrubChecked:N0} 件のうち、内容が違った {c.ScrubMismatch:N0} 件をコピーし直しました"
-                        : $"定期検証 {c.ScrubChecked:N0} 件：すべて一致");
+                        ? L.F("定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました", c.ScrubChecked, c.ScrubMismatch)
+                        : L.F("定期検証 {0:N0} 件：すべて一致", c.ScrubChecked));
                 if (c.Renamed > 0)
-                    notes.Add($"名前を変換して保存 {c.Renamed:N0} 件（NAS で使えない名前のため。変換内容はログに記録）");
+                    notes.Add(L.F("名前を変換して保存 {0:N0} 件（NAS で使えない名前のため。変換内容はログに記録）", c.Renamed));
                 if (c.OnlineOnly > 0)
-                    notes.Add($"オンラインのみのファイル {c.OnlineOnly:N0} 件をスキップ（クラウドから未ダウンロード）");
+                    notes.Add(L.F("オンラインのみのファイル {0:N0} 件をスキップ（クラウドから未ダウンロード）", c.OnlineOnly));
                 if (c.Versioned > 0)
-                    notes.Add($"前の版を {c.Versioned:N0} 件保存（{VersionsFolderName}）");
+                    notes.Add(L.F("前の版を {0:N0} 件保存（{1}）", c.Versioned, VersionsFolderName));
                 if (c.UnreadableDirs > 0)
-                    notes.Add($"読み取れないフォルダ {c.UnreadableDirs:N0} 件をスキップ");
+                    notes.Add(L.F("読み取れないフォルダ {0:N0} 件をスキップ", c.UnreadableDirs));
                 if (c.Errors > MaxLoggedErrorsPerTask)
-                    notes.Add($"エラーが多いため、ログには先頭 {MaxLoggedErrorsPerTask} 件だけ詳細を記録");
+                    notes.Add(L.F("エラーが多いため、ログには先頭 {0} 件だけ詳細を記録", MaxLoggedErrorsPerTask));
                 tr.Message = string.Join(" / ", notes);
 
                 Report(BackupPhase.Copying, "", force: true);
-                Logger.Info($"完了: コピー{c.Copied}件, スキップ{c.Skipped}件" +
-                            (mirror ? $", 削除{c.Deleted}件" : "") +
-                            (c.LinksSkipped > 0 ? $", リンク除外{c.LinksSkipped}件" : "") +
-                            (c.UnreadableDirs > 0 ? $", 読取不可フォルダ{c.UnreadableDirs}件" : "") +
-                            (c.Versioned > 0 ? $", 前の版を保存{c.Versioned}件" : "") +
-                            (c.OnlineOnly > 0 ? $", オンラインのみ{c.OnlineOnly}件" : "") +
-                            (c.Renamed > 0 ? $", 名前変換{c.Renamed}件" : "") +
-                            (c.FromShadow > 0 ? $", スナップショットから{c.FromShadow}件" : "") +
-                            (c.ScrubChecked > 0 ? $", 定期検証{c.ScrubChecked}件（不一致{c.ScrubMismatch}件）" : "") +
-                            (dryRun ? "（プレビュー）" : ""));
+                Logger.Info(L.F("完了: コピー{0}件, スキップ{1}件", c.Copied, c.Skipped) +
+                            (mirror ? L.F(", 削除{0}件", c.Deleted) : "") +
+                            (c.LinksSkipped > 0 ? L.F(", リンク除外{0}件", c.LinksSkipped) : "") +
+                            (c.UnreadableDirs > 0 ? L.F(", 読取不可フォルダ{0}件", c.UnreadableDirs) : "") +
+                            (c.Versioned > 0 ? L.F(", 前の版を保存{0}件", c.Versioned) : "") +
+                            (c.OnlineOnly > 0 ? L.F(", オンラインのみ{0}件", c.OnlineOnly) : "") +
+                            (c.Renamed > 0 ? L.F(", 名前変換{0}件", c.Renamed) : "") +
+                            (c.FromShadow > 0 ? L.F(", スナップショットから{0}件", c.FromShadow) : "") +
+                            (c.ScrubChecked > 0 ? L.F(", 定期検証{0}件（不一致{1}件）", c.ScrubChecked, c.ScrubMismatch) : "") +
+                            (dryRun ? L.T("（プレビュー）") : ""));
             }
             finally
             {
@@ -1141,13 +1143,13 @@ namespace FilesBackup.Services
                             {
                                 Interlocked.Increment(ref c.Locked);
                             }
-                            RecordError($"{s} -> {(badName ? "コピー先で使えない名前: " : "")}{ex.Message}");
+                            RecordError($"{s} -> {(badName ? L.T("コピー先で使えない名前: ") : "")}{ex.Message}");
 
                             // 同じ原因のエラーが大量に出てもログが肥大化しないよう、詳細は先頭だけ書く（件数は集計する）
                             if (n <= MaxLoggedErrorsPerTask)
-                                Logger.Error($"コピーエラー: {s}", ex);
+                                Logger.Error(L.F("コピーエラー: {0}", s), ex);
                             else if (n == MaxLoggedErrorsPerTask + 1)
-                                Logger.Warn("エラーが多いため、以降のエラーはログへの記録を省略します（件数は集計します）");
+                                Logger.Warn(L.T("エラーが多いため、以降のエラーはログへの記録を省略します（件数は集計します）"));
                             break;
                         }
                     }
@@ -1184,7 +1186,7 @@ namespace FilesBackup.Services
                         if (!same)
                         {
                             Interlocked.Increment(ref c.ScrubMismatch);
-                            Logger.Warn($"定期検証: コピー先の内容がコピー元と違うため、コピーし直します: {d}");
+                            Logger.Warn(L.F("定期検証: コピー先の内容がコピー元と違うため、コピーし直します: {0}", d));
                             bad.Add(item);
                         }
                     }
@@ -1192,7 +1194,7 @@ namespace FilesBackup.Services
                     {
                         // 使用中などで読めないファイルは、今回は確かめない
                     }
-                    report(BackupPhase.Copying, $"検証中: {s}", false);
+                    report(BackupPhase.Copying, L.F("検証中: {0}", s), false);
                 });
             }
             catch (AggregateException ae) when (ae.Flatten().InnerExceptions.All(e => e is OperationCanceledException))
@@ -1211,9 +1213,9 @@ namespace FilesBackup.Services
                 Directory.CreateDirectory(AppPaths.LogDir);
                 string path = Path.Combine(AppPaths.LogDir, $"unsupported_names_{DateTime.Now:yyyy-MM-dd_HHmmss}.txt");
                 using var writer = new StreamWriter(path, false, new System.Text.UTF8Encoding(true));
-                writer.WriteLine($"# コピー先で使えない名前・長すぎるパスのファイル: {src} -> {dst}");
-                writer.WriteLine("# パスの文字数 / いちばん長い名前の UTF-8 バイト数 / コピー先のパス");
-                writer.WriteLine("# NAS では多くの場合、1つの名前は 255 バイトまでです。深いフォルダは名前を短くするか、浅い場所へ移してください");
+                writer.WriteLine(L.F("# コピー先で使えない名前・長すぎるパスのファイル: {0} -> {1}", src, dst));
+                writer.WriteLine(L.T("# パスの文字数 / いちばん長い名前の UTF-8 バイト数 / コピー先のパス"));
+                writer.WriteLine(L.T("# NAS では多くの場合、1つの名前は 255 バイトまでです。深いフォルダは名前を短くするか、浅い場所へ移してください"));
                 foreach (var p in _badNamePaths.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                 {
                     int maxSegment = p.Split('\\').Max(seg => System.Text.Encoding.UTF8.GetByteCount(seg));
@@ -1223,7 +1225,7 @@ namespace FilesBackup.Services
             }
             catch (Exception ex)
             {
-                Logger.Warn($"使えない名前の一覧を書き出せませんでした: {ex.Message}");
+                Logger.Warn(L.F("使えない名前の一覧を書き出せませんでした: {0}", ex.Message));
                 return null;
             }
         }
@@ -1284,7 +1286,7 @@ namespace FilesBackup.Services
                     if (!HashEquals(readFrom, dst))
                     {
                         verifyFailed = true;
-                        throw new IOException("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）");
+                        throw new IOException(L.T("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）"));
                     }
                 }
             }
@@ -1300,7 +1302,7 @@ namespace FilesBackup.Services
                     }
                     catch (Exception restoreEx)
                     {
-                        Logger.Warn($"失敗後の元ファイル復元に失敗しました（前の版は {versionPath} に残っています）: {restoreEx.Message}");
+                        Logger.Warn(L.F("失敗後の元ファイル復元に失敗しました（前の版は {0} に残っています）: {1}", versionPath, restoreEx.Message));
                     }
                 }
                 else if (verifyFailed && File.Exists(dst))
@@ -1344,7 +1346,7 @@ namespace FilesBackup.Services
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Logger.Warn($"前の版を残せませんでした（そのまま上書きします）: {path} - {ex.Message}");
+                Logger.Warn(L.F("前の版を残せませんでした（そのまま上書きします）: {0} - {1}", path, ex.Message));
                 return false;
             }
         }
@@ -1365,19 +1367,19 @@ namespace FilesBackup.Services
 
                 if (++_reconnects > MaxReconnects)
                 {
-                    Logger.Warn("接続が何度も切れるため、この設定を中断します");
+                    Logger.Warn(L.T("接続が何度も切れるため、この設定を中断します"));
                     _connectionLost = true;
                     return ConnectionState.Lost;
                 }
 
-                Logger.Warn($"接続が切れました。再接続を最大 {ReconnectWait.TotalMinutes:0} 分待ちます: {srcRoot} -> {dstRoot}");
-                status("接続が切れました。再接続を待っています…");
+                Logger.Warn(L.F("接続が切れました。再接続を最大 {0:0} 分待ちます: {1} -> {2}", ReconnectWait.TotalMinutes, srcRoot, dstRoot));
+                status(L.T("接続が切れました。再接続を待っています…"));
 
                 bool back = NetworkPaths.WaitUntilReachable(srcRoot, ReconnectWait, ct, out _, interval: TimeSpan.FromSeconds(10)) &&
                             NetworkPaths.WaitUntilReachable(dstRoot, ReconnectWait, ct, out _, interval: TimeSpan.FromSeconds(10));
                 if (back)
                 {
-                    Logger.Info("再接続しました。続きからコピーします");
+                    Logger.Info(L.T("再接続しました。続きからコピーします"));
                     return ConnectionState.Recovered;
                 }
 
@@ -1474,17 +1476,17 @@ namespace FilesBackup.Services
                     {
                         // リンクがあっても中身は辿らない（Directory.Delete はリンク自体を消す）
                         Directory.Delete(dir, recursive: true);
-                        Logger.Info($"保持期間を過ぎた版を削除: {dir}");
+                        Logger.Info(L.F("保持期間を過ぎた版を削除: {0}", dir));
                     }
                     catch (Exception ex)
                     {
-                        Logger.Warn($"古い版を削除できませんでした: {dir} - {ex.Message}");
+                        Logger.Warn(L.F("古い版を削除できませんでした: {0} - {1}", dir, ex.Message));
                     }
                 }
             }
             catch (Exception ex)
             {
-                Logger.Warn($"古い版の整理に失敗しました: {root} - {ex.Message}");
+                Logger.Warn(L.F("古い版の整理に失敗しました: {0} - {1}", root, ex.Message));
             }
         }
 
@@ -1583,7 +1585,7 @@ namespace FilesBackup.Services
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    Logger.Warn($"コピー先フォルダを読み取れません（ミラー削除の対象外）: {dir.FullName} - {ex.Message}");
+                    Logger.Warn(L.F("コピー先フォルダを読み取れません（ミラー削除の対象外）: {0} - {1}", dir.FullName, ex.Message));
                 }
             }
         }
@@ -1614,20 +1616,20 @@ namespace FilesBackup.Services
                         Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(versionDir, Path.GetRelativePath(dstRoot, file)))!);
                         File.Move(file, Path.Combine(versionDir, Path.GetRelativePath(dstRoot, file)), overwrite: true);
                         c.Versioned++;
-                        Logger.Info($"削除（ミラー・前の版として保存）: {file}");
+                        Logger.Info(L.F("削除（ミラー・前の版として保存）: {0}", file));
                     }
                     else
                     {
                         File.Delete(file);
-                        Logger.Info($"削除（ミラー）: {file}");
+                        Logger.Info(L.F("削除（ミラー）: {0}", file));
                     }
                     c.Deleted++;
                 }
                 catch (Exception ex)
                 {
                     c.Errors++;
-                    RecordError($"削除失敗 {file}: {ex.Message}");
-                    Logger.Error($"削除失敗: {file}", ex);
+                    RecordError(L.F("削除失敗 {0}: {1}", file, ex.Message));
+                    Logger.Error(L.F("削除失敗: {0}", file), ex);
                 }
 
                 report(BackupPhase.Mirroring, file, false);
@@ -1711,7 +1713,7 @@ namespace FilesBackup.Services
             if (!Options.FollowReparsePoints && (attrs & FileAttributes.ReparsePoint) != 0)
             {
                 c.LinksSkipped++;
-                Logger.Info($"ジャンクション/シンボリックリンクをスキップ: {dir.FullName}");
+                Logger.Info(L.F("ジャンクション/シンボリックリンクをスキップ: {0}", dir.FullName));
                 return true;
             }
 
@@ -1822,7 +1824,7 @@ namespace FilesBackup.Services
 
         public static string FormatBytes(long bytes)
         {
-            if (bytes < 0) return "不明";
+            if (bytes < 0) return L.T("不明");
             string[] sizes = ["B", "KB", "MB", "GB", "TB"];
             double len = bytes;
             int order = 0;

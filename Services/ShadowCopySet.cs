@@ -70,7 +70,7 @@ namespace FilesBackup.Services
         {
             if (!IsElevated)
             {
-                Logger.Warn($"使用中のファイルがありますが、管理者権限ではないためスナップショットを作れません: {volume}");
+                Logger.Warn(L.F("使用中のファイルがありますが、管理者権限ではないためスナップショットを作れません: {0}", volume));
                 return null;
             }
 
@@ -79,7 +79,7 @@ namespace FilesBackup.Services
                 var drive = new DriveInfo(volume);
                 if (drive.DriveType != DriveType.Fixed)
                 {
-                    Logger.Warn($"スナップショットを作れないドライブです（固定ディスクではありません）: {volume}");
+                    Logger.Warn(L.F("スナップショットを作れないドライブです（固定ディスクではありません）: {0}", volume));
                     return null;
                 }
 
@@ -92,7 +92,7 @@ namespace FilesBackup.Services
                 string id = outParams["ShadowID"] as string ?? "";
                 if (code != 0 || id.Length == 0)
                 {
-                    Logger.Warn($"スナップショットの作成に失敗しました（コード {code}）: {volume}");
+                    Logger.Warn(L.F("スナップショットの作成に失敗しました（コード {0}）: {1}", code, volume));
                     return null;
                 }
 
@@ -102,12 +102,12 @@ namespace FilesBackup.Services
                 string device = shadow["DeviceObject"] as string ?? "";
                 if (device.Length == 0) return null;
 
-                Logger.Info($"使用中のファイルを読むため、スナップショットを作成しました: {volume} ({device})");
+                Logger.Info(L.F("使用中のファイルを読むため、スナップショットを作成しました: {0} ({1})", volume, device));
                 return device;
             }
             catch (Exception ex)
             {
-                Logger.Warn($"スナップショットを作成できませんでした: {volume} - {ex.Message}");
+                Logger.Warn(L.F("スナップショットを作成できませんでした: {0} - {1}", volume, ex.Message));
                 return null;
             }
         }
@@ -139,11 +139,11 @@ namespace FilesBackup.Services
                 }
                 catch (Exception ex)
                 {
-                    Logger.Warn($"スナップショットを削除できませんでした（{id}）: {ex.Message}");
+                    Logger.Warn(L.F("スナップショットを削除できませんでした（{0}）: {1}", id, ex.Message));
                 }
             }
             if (ids.Count > 0)
-                Logger.Info($"スナップショットを削除しました（{ids.Count} 件）");
+                Logger.Info(L.F("スナップショットを削除しました（{0} 件）", ids.Count));
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

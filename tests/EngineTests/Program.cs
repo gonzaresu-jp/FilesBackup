@@ -61,6 +61,7 @@ internal static class Program
             ("暗号化アーカイブ", EncryptedArchive),
             ("失敗の通知の判定", Alerts),
             ("復元", Restore),
+            ("英語の対応表", EnglishStrings),
         };
 
         foreach (var (name, body) in tests)
@@ -1168,5 +1169,27 @@ internal static class Program
             Check(runningSeenFromOtherThread, "他から見て実行中");
         }
         Check(!Task.Run(RunLock.IsBackupRunning).Result, "解放後は実行中でない");
+    }
+
+    private static void EnglishStrings()
+    {
+        var mismatches = L.FindPlaceholderMismatches();
+        Check(mismatches.Count == 0, $"英語の埋め込み（{{0}} など）の数が日本語と同じ（{string.Join(" / ", mismatches)}）");
+        Check(L.Count > 100, $"英語の対応表がある（{L.Count} 件）");
+
+        string src = D("en_src");
+        var task = new BackupTask { Source = src, Destination = Path.Combine(src, "inner") };
+        try
+        {
+            L.Set(english: true);
+            var errors = BackupManager.FindConfigErrors(new[] { task });
+            Check(errors.Count == 1 && errors[0].StartsWith("The destination is inside the source: "), $"英語のときは処理の文言も英語（{string.Join(" / ", errors)}）");
+        }
+        finally
+        {
+            L.Set(english: false);
+        }
+        var ja = BackupManager.FindConfigErrors(new[] { task });
+        Check(ja.Count == 1 && ja[0].StartsWith("コピー先がコピー元の配下になっています: "), "日本語に戻すと日本語の文言");
     }
 }

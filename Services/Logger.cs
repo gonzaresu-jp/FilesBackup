@@ -194,7 +194,7 @@ namespace FilesBackup.Services
                 SaveHistory(history);
 
                 file.Refresh();
-                Info($"履歴ファイルを整理しました: {before / 1024 / 1024:N0} MB → {file.Length / 1024:N0} KB");
+                Info(L.F("履歴ファイルを整理しました: {0:N0} MB → {1:N0} KB", before / 1024 / 1024, file.Length / 1024));
                 return true;
             }
             catch
