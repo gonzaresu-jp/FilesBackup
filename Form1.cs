@@ -1565,12 +1565,12 @@ namespace FilesBackup
         {
             var view = new Panel { BackColor = Theme.Surface, Padding = new Padding(S(40), S(34), S(40), S(34)) };
 
-            historyHeader = new PageHeader("履歴", "行をダブルクリックすると、設定ごとの結果とエラー内容を表示します") { Dock = DockStyle.Top, Height = S(72) };
+            historyHeader = new PageHeader(L.T("履歴"), L.T("行をダブルクリックすると、設定ごとの結果とエラー内容を表示します")) { Dock = DockStyle.Top, Height = S(72) };
 
             var buttons = new RowPanel { Dock = DockStyle.Top, Height = S(44), BackColor = Theme.Surface };
-            buttons.AddLeft(Btn("ログを開く", Glyph.Document, click: (s, e) => OpenLatestLog()));
-            buttons.AddLeft(Btn("ログフォルダを開く", Glyph.Folder, click: (s, e) => OpenFolder(AppPaths.LogDir)));
-            buttons.AddRight(Btn("履歴をクリア", Glyph.Delete, ButtonKind.Danger, (s, e) => ClearHistory()));
+            buttons.AddLeft(Btn(L.T("ログを開く"), Glyph.Document, click: (s, e) => OpenLatestLog()));
+            buttons.AddLeft(Btn(L.T("ログフォルダを開く"), Glyph.Folder, click: (s, e) => OpenFolder(AppPaths.LogDir)));
+            buttons.AddRight(Btn(L.T("履歴をクリア"), Glyph.Delete, ButtonKind.Danger, (s, e) => ClearHistory()));
 
             var spacer = new Panel { Dock = DockStyle.Top, Height = S(14), BackColor = Theme.Surface };
 
@@ -1590,15 +1590,15 @@ namespace FilesBackup
                 SmallImageList = historyRowImages,
             };
             lvHistory.Disposed += (s, e) => historyRowImages.Dispose();
-            lvHistory.Columns.Add("日時", S(128));
-            lvHistory.Columns.Add("種別", S(46));
-            lvHistory.Columns.Add("所要時間", S(80));
-            lvHistory.Columns.Add("コピー", S(64), HorizontalAlignment.Right);
-            lvHistory.Columns.Add("スキップ", S(84), HorizontalAlignment.Right);
-            lvHistory.Columns.Add("削除", S(46), HorizontalAlignment.Right);
-            lvHistory.Columns.Add("エラー", S(52), HorizontalAlignment.Right);
-            lvHistory.Columns.Add("コピー量", S(84), HorizontalAlignment.Right);
-            lvHistory.Columns.Add("状態", S(110));
+            lvHistory.Columns.Add(L.T("日時"), S(128));
+            lvHistory.Columns.Add(L.T("種別"), S(60));
+            lvHistory.Columns.Add(L.T("所要時間"), S(80));
+            lvHistory.Columns.Add(L.T("コピー"), S(64), HorizontalAlignment.Right);
+            lvHistory.Columns.Add(L.T("スキップ"), S(84), HorizontalAlignment.Right);
+            lvHistory.Columns.Add(L.T("削除"), S(60), HorizontalAlignment.Right);
+            lvHistory.Columns.Add(L.T("エラー"), S(52), HorizontalAlignment.Right);
+            lvHistory.Columns.Add(L.T("コピー量"), S(84), HorizontalAlignment.Right);
+            lvHistory.Columns.Add(L.T("状態"), S(110));
             lvHistory.DrawColumnHeader += ListView_DrawColumnHeader;
             lvHistory.DrawItem += (s, e) => e.DrawDefault = true;
             lvHistory.DrawSubItem += (s, e) => e.DrawDefault = true;
@@ -1647,12 +1647,12 @@ namespace FilesBackup
 
             historyHeader.TitleLabel.Text = _sideKey switch
             {
-                "auto" => "履歴：自動実行",
-                "manual" => "履歴：手動実行",
-                "ok" => "履歴：完了",
-                "warn" => "履歴：要確認",
-                "cancel" => "履歴：中止",
-                _ => "履歴",
+                "auto" => L.T("履歴：自動実行"),
+                "manual" => L.T("履歴：手動実行"),
+                "ok" => L.T("履歴：完了"),
+                "warn" => L.T("履歴：要確認"),
+                "cancel" => L.T("履歴：中止"),
+                _ => L.T("履歴"),
             };
 
             lvHistory.BeginUpdate();
@@ -1682,15 +1682,15 @@ namespace FilesBackup
 
         private static string SummaryStatus(BackupResult h)
         {
-            if (h.Cancelled) return "中止";
+            if (h.Cancelled) return L.T("中止");
             int capacity = h.TaskResults.Count(t => t.Status == "容量不足");
             int postponed = h.TaskResults.Count(t => t.Status == "延期");
             int skipped = h.TaskResults.Count(t => t.Status.StartsWith("スキップ"));
-            if (capacity > 0) return $"容量不足（{capacity}件）";
-            if (postponed > 0) return $"延期（{postponed}件）";
-            if (skipped > 0) return $"スキップあり（{skipped}件）";
-            if (h.Errors > 0) return "エラーあり";
-            return "完了";
+            if (capacity > 0) return L.F("容量不足（{0}件）", capacity);
+            if (postponed > 0) return L.F("延期（{0}件）", postponed);
+            if (skipped > 0) return L.F("スキップあり（{0}件）", skipped);
+            if (h.Errors > 0) return L.T("エラーあり");
+            return L.T("完了");
         }
 
         private void lvHistory_DoubleClick(object? sender, EventArgs e)
@@ -1698,19 +1698,19 @@ namespace FilesBackup
             if (lvHistory.SelectedItems.Count == 0 || lvHistory.SelectedItems[0].Tag is not BackupResult h) return;
 
             var sb = new StringBuilder();
-            sb.AppendLine($"日時: {h.Timestamp:yyyy/MM/dd HH:mm:ss}（{TriggerLabel(h.Trigger)}）");
-            sb.AppendLine($"所要時間: {FormatDuration(h.Duration)}");
-            sb.AppendLine($"コピー: {h.FilesCopied:N0} 件（{FormatBytes(h.BytesCopied)}）　スキップ: {h.FilesSkipped:N0} 件　削除: {h.FilesDeleted:N0} 件　エラー: {h.Errors:N0} 件");
-            if (h.Cancelled) sb.AppendLine("※ 途中で中止されました");
+            sb.AppendLine(L.F("日時: {0:yyyy/MM/dd HH:mm:ss}（{1}）", h.Timestamp, TriggerLabel(h.Trigger)));
+            sb.AppendLine(L.F("所要時間: {0}", FormatDuration(h.Duration)));
+            sb.AppendLine(L.F("コピー: {0:N0} 件（{1}）　スキップ: {2:N0} 件　削除: {3:N0} 件　エラー: {4:N0} 件", h.FilesCopied, FormatBytes(h.BytesCopied), h.FilesSkipped, h.FilesDeleted, h.Errors));
+            if (h.Cancelled) sb.AppendLine(L.T("※ 途中で中止されました"));
             sb.AppendLine();
 
             if (h.TaskResults.Count > 0)
             {
-                sb.AppendLine("【設定ごとの結果】");
+                sb.AppendLine(L.T("【設定ごとの結果】"));
                 foreach (var t in h.TaskResults)
                 {
-                    sb.AppendLine($"■ {t.Source} → {t.Destination}　{(string.IsNullOrEmpty(t.Status) ? "" : $"[{t.Status}]")}");
-                    sb.AppendLine($"　コピー {t.FilesCopied:N0} 件（{FormatBytes(t.BytesCopied)}）／スキップ {t.FilesSkipped:N0} 件／削除 {t.FilesDeleted:N0} 件／エラー {t.Errors:N0} 件");
+                    sb.AppendLine($"■ {t.Source} → {t.Destination}　{(string.IsNullOrEmpty(t.Status) ? "" : $"[{L.T(t.Status)}]")}");
+                    sb.AppendLine(L.F("　コピー {0:N0} 件（{1}）／スキップ {2:N0} 件／削除 {3:N0} 件／エラー {4:N0} 件", t.FilesCopied, FormatBytes(t.BytesCopied), t.FilesSkipped, t.FilesDeleted, t.Errors));
                     if (!string.IsNullOrEmpty(t.Message)) sb.AppendLine($"　{t.Message}");
                 }
                 sb.AppendLine();
@@ -1718,11 +1718,11 @@ namespace FilesBackup
 
             if (h.ErrorMessages.Count > 0)
             {
-                sb.AppendLine($"【エラー内容】（先頭 {h.ErrorMessages.Count:N0} 件）");
+                sb.AppendLine(L.F("【エラー内容】（先頭 {0:N0} 件）", h.ErrorMessages.Count));
                 foreach (var m in h.ErrorMessages) sb.AppendLine(m);
             }
 
-            ShowTextDialog("履歴の詳細", sb.ToString());
+            ShowTextDialog(L.T("履歴の詳細"), sb.ToString());
         }
 
         private void ShowTextDialog(string title, string text)
@@ -1760,7 +1760,7 @@ namespace FilesBackup
 
         private void ClearHistory()
         {
-            if (MessageBox.Show("履歴を全て削除しますか？", "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (MessageBox.Show(L.T("履歴を全て削除しますか？"), L.T("確認"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Logger.SaveHistory(new List<BackupResult>());
             _history = Logger.LoadHistory();
             FillHistory();
@@ -1781,7 +1781,7 @@ namespace FilesBackup
                 Process.Start(psi);
             }
             else
-                MessageBox.Show("ログファイルがありません。", "通知", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("ログファイルがありません。"), L.T("通知"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         // ================================================================
@@ -1791,10 +1791,10 @@ namespace FilesBackup
         private Control BuildSchedule()
         {
             var page = NewPage();
-            scheduleHeader = new PageHeader("スケジュール", "Windows のタスク スケジューラに登録して、自動でバックアップします");
+            scheduleHeader = new PageHeader(L.T("スケジュール"), L.T("Windows のタスク スケジューラに登録して、自動でバックアップします"));
             page.Controls.Add(scheduleHeader);
 
-            var timing = new Card("実行のタイミング", "実行頻度は左の一覧で選びます");
+            var timing = new Card(L.T("実行のタイミング"), L.T("実行頻度は左の一覧で選びます"));
             lblFrequency = Label("", ThemedLabel.Style.Body, 24);
             cmbHour = Combo(Enumerable.Range(0, 24).Select(h => h.ToString("00")), 80);
             cmbMinute = Combo(Enumerable.Range(0, 60).Select(m => m.ToString("00")), 80);
@@ -1802,27 +1802,27 @@ namespace FilesBackup
             var colon = Label(":", width: 14);
             colon.AutoEllipsis = false;
             colon.TextAlign = ContentAlignment.MiddleCenter;
-            rowTime.AddLeft(Label("時刻", width: 60)).AddLeft(cmbHour).AddLeft(colon).AddLeft(cmbMinute);
+            rowTime.AddLeft(Label(L.T("時刻"), width: 60)).AddLeft(cmbHour).AddLeft(colon).AddLeft(cmbMinute);
             dayChips = new DayChips { Height = S(40), Width = S(7 * 48) };
             rowDays = new RowPanel { Height = S(44), BackColor = Theme.Card };
-            rowDays.AddLeft(Label("曜日", width: 60)).AddLeft(dayChips);
+            rowDays.AddLeft(Label(L.T("曜日"), width: 60)).AddLeft(dayChips);
             timing.Add(lblFrequency, rowTime, rowDays);
             page.Controls.Add(timing);
 
-            var conditions = new Card("実行の条件");
-            tglHighest = Toggle("最高特権で実行する", "管理者権限が必要なフォルダがある場合だけオンにします（登録に管理者権限が必要）");
-            tglAcOnly = Toggle("AC電源に接続している時だけ実行する");
-            tglWake = Toggle("スリープ中なら、スリープを解除して実行する");
-            tglNotify = Toggle("予定の実行が行われていなければ知らせる", "PC の電源が切れていた場合などに、アプリを開いたときに今すぐ実行するか確認します");
+            var conditions = new Card(L.T("実行の条件"));
+            tglHighest = Toggle(L.T("最高特権で実行する"), L.T("管理者権限が必要なフォルダがある場合だけオンにします（登録に管理者権限が必要）"));
+            tglAcOnly = Toggle(L.T("AC電源に接続している時だけ実行する"));
+            tglWake = Toggle(L.T("スリープ中なら、スリープを解除して実行する"));
+            tglNotify = Toggle(L.T("予定の実行が行われていなければ知らせる"), L.T("PC の電源が切れていた場合などに、アプリを開いたときに今すぐ実行するか確認します"));
             conditions.Add(tglHighest, tglAcOnly, tglWake, tglNotify);
             page.Controls.Add(conditions);
 
-            btnSaveSchedule = Btn("スケジュールを保存", Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule());
+            btnSaveSchedule = Btn(L.T("スケジュールを保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule());
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveSchedule);
             page.Controls.Add(actions);
 
-            var status = new Card("登録状況");
+            var status = new Card(L.T("登録状況"));
             lblScheduleStatus = Label("", ThemedLabel.Style.Body, 74);
             status.Add(lblScheduleStatus);
             page.Controls.Add(status);
@@ -1846,9 +1846,9 @@ namespace FilesBackup
             {
                 lblFrequency.Text = _schedule.Frequency switch
                 {
-                    "毎週" => "毎週、選んだ曜日に実行します",
-                    "起動時" => "PC の起動時に実行します",
-                    _ => "毎日、決まった時刻に実行します",
+                    "毎週" => L.T("毎週、選んだ曜日に実行します"),
+                    "起動時" => L.T("PC の起動時に実行します"),
+                    _ => L.T("毎日、決まった時刻に実行します"),
                 };
                 cmbHour.SelectedIndex = Math.Clamp(_schedule.Time.Hours, 0, 23);
                 cmbMinute.SelectedIndex = Math.Clamp(_schedule.Time.Minutes, 0, 59);
@@ -1891,7 +1891,7 @@ namespace FilesBackup
             CaptureScheduleUi();
             if (_schedule.Frequency == "毎週" && (_schedule.DaysOfWeek == null || _schedule.DaysOfWeek.Count == 0))
             {
-                MessageBox.Show("曜日を1つ以上選んでください。", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("曜日を1つ以上選んでください。"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             RegisterSchedule(_schedule, showMessage: true);
@@ -1905,7 +1905,7 @@ namespace FilesBackup
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
                 if (showMessage)
-                    MessageBox.Show("スケジュールを保存し、タスクに登録しました。", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(L.T("スケジュールを保存し、タスクに登録しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return true;
             }
             catch (UnauthorizedAccessException) when (!IsElevated)
@@ -1915,20 +1915,20 @@ namespace FilesBackup
                 try { ConfigStore.SaveSchedule(config); _scheduleDirty = false; saved = true; } catch { }
 
                 string saveNote = saved
-                    ? "設定は保存しました。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを保存」をもう一度押してください。"
-                    : "管理者運用モードのため設定の保存にも管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後にスケジュールを設定し直して「スケジュールを保存」を押してください。";
+                    ? L.T("設定は保存しました。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを保存」をもう一度押してください。")
+                    : L.T("管理者運用モードのため設定の保存にも管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後にスケジュールを設定し直して「スケジュールを保存」を押してください。");
                 var answer = MessageBox.Show(
-                    "タスク スケジューラへの登録に管理者権限が必要です。\n" +
-                    "（「最高特権で実行する」がオンの場合や、以前のバージョンが管理者として登録したタスクを置き換える場合）\n\n" +
+                    L.T("タスク スケジューラへの登録に管理者権限が必要です。\n") +
+                    L.T("（「最高特権で実行する」がオンの場合や、以前のバージョンが管理者として登録したタスクを置き換える場合）\n\n") +
                     saveNote,
-                    "管理者権限が必要です", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                    L.T("管理者権限が必要です"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                 if (answer == DialogResult.Yes)
                     RestartApp(elevated: true);
                 return false;
             }
             catch (Exception ex)
             {
-                ShowSaveError("スケジュールの保存に失敗しました", ex);
+                ShowSaveError(L.T("スケジュールの保存に失敗しました"), ex);
                 return false;
             }
             finally
@@ -1948,20 +1948,20 @@ namespace FilesBackup
             var status = _taskStatus ?? SchedulerService.GetStatus();
 
             if (!string.IsNullOrEmpty(status.Error))
-                sb.AppendLine($"タスクの状態を取得できませんでした（{status.Error}）");
+                sb.AppendLine(L.F("タスクの状態を取得できませんでした（{0}）", status.Error));
             else if (!status.Exists)
-                sb.AppendLine("タスク スケジューラに未登録です。「スケジュールを保存」で登録されます。");
+                sb.AppendLine(L.T("タスク スケジューラに未登録です。「スケジュールを保存」で登録されます。"));
             else
             {
-                sb.AppendLine($"登録済み（{status.RunLevel}）　次回: {FormatDate(status.NextRun)}　前回: {FormatDate(status.LastRun)}");
+                sb.AppendLine(L.F("登録済み（{0}）　次回: {1}　前回: {2}", L.T(status.RunLevel), FormatDate(status.NextRun), FormatDate(status.LastRun)));
                 if (!string.IsNullOrEmpty(status.ExecutablePath) &&
                     !string.Equals(status.ExecutablePath, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine($"※ 登録されている実行ファイルが、いま開いているものと異なります: {status.ExecutablePath}");
+                    sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
             }
 
             var last = _history.LastOrDefault();
             if (last != null)
-                sb.AppendLine($"最後のバックアップ: {last.Timestamp:yyyy/MM/dd HH:mm}（{TriggerLabel(last.Trigger)}、コピー {last.FilesCopied:N0} 件、エラー {last.Errors:N0} 件）");
+                sb.AppendLine(L.F("最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）", last.Timestamp, TriggerLabel(last.Trigger), last.FilesCopied, last.Errors));
 
             lblScheduleStatus.Text = sb.ToString().TrimEnd();
         }
@@ -1971,11 +1971,15 @@ namespace FilesBackup
             string time = $"{s.Time.Hours:00}:{s.Time.Minutes:00}";
             return s.Frequency switch
             {
-                "毎週" => $"毎週 {string.Join("・", (s.DaysOfWeek ?? new()).OrderBy(d => d).Select(d => "日月火水木金土"[(int)d]))} {time}",
-                "起動時" => "PC の起動時",
-                _ => $"毎日 {time}",
+                "毎週" => L.F("毎週 {0} {1}", string.Join(L.IsEnglish ? ", " : "・", (s.DaysOfWeek ?? new()).OrderBy(d => d).Select(DayName)), time),
+                "起動時" => L.T("PC の起動時"),
+                _ => L.F("毎日 {0}", time),
             };
         }
+
+        /// <summary>曜日の短い名前（英語では Sun・Mon …）</summary>
+        private static string DayName(DayOfWeek d) =>
+            L.IsEnglish ? System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.AbbreviatedDayNames[(int)d] : "日月火水木金土"[(int)d].ToString();
 
         private static string FormatDate(DateTime? value) => value?.ToString("yyyy/MM/dd HH:mm") ?? "—";
 
@@ -1986,21 +1990,21 @@ namespace FilesBackup
         private Control BuildIgnore()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("除外設定", "コピーしないファイルやフォルダを指定します"));
+            page.Controls.Add(new PageHeader(L.T("除外設定"), L.T("コピーしないファイルやフォルダを指定します")));
 
-            var add = new Card("除外を追加");
-            cmbIgnoreKind = Combo(IgnoreKindLabels, 150);
+            var add = new Card(L.T("除外を追加"));
+            cmbIgnoreKind = Combo(IgnoreKindLabels.Select(L.T), 150);
             inIgnore = new ModernInput { Height = S(38) };
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddLeft(cmbIgnoreKind).AddFill(inIgnore).AddRight(Btn("追加", Glyph.Add, ButtonKind.Primary, (s, e) => AddIgnoreFromInput()));
+            row.AddLeft(cmbIgnoreKind).AddFill(inIgnore).AddRight(Btn(L.T("追加"), Glyph.Add, ButtonKind.Primary, (s, e) => AddIgnoreFromInput()));
             var row2 = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row2.AddLeft(Btn("ファイルを選択", Glyph.OpenFile, click: (s, e) => PickIgnoreFile()));
-            row2.AddLeft(Btn("フォルダを選択", Glyph.Folder, click: (s, e) => PickIgnoreFolder()));
+            row2.AddLeft(Btn(L.T("ファイルを選択"), Glyph.OpenFile, click: (s, e) => PickIgnoreFile()));
+            row2.AddLeft(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickIgnoreFolder()));
             lblIgnoreHint = Label("", ThemedLabel.Style.Small, 20);
             add.Add(row, row2, lblIgnoreHint);
             page.Controls.Add(add);
 
-            cardIgnoreList = new Card("すべて");
+            cardIgnoreList = new Card(L.T("すべて"));
             lstIgnore = new ListBox
             {
                 DrawMode = DrawMode.OwnerDrawFixed,
@@ -2016,22 +2020,22 @@ namespace FilesBackup
             lstIgnore.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) RemoveSelectedIgnore(); };
             lstIgnore.HandleCreated += (s, e) => DarkScrollbars(lstIgnore);
             var listActions = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            listActions.AddLeft(Label("Delete キーでも削除できます", ThemedLabel.Style.Small, 20, 260));
-            listActions.AddRight(Btn("選択した項目を削除", Glyph.Delete, ButtonKind.Danger, (s, e) => RemoveSelectedIgnore()));
+            listActions.AddLeft(Label(L.T("Delete キーでも削除できます"), ThemedLabel.Style.Small, 20, 260));
+            listActions.AddRight(Btn(L.T("選択した項目を削除"), Glyph.Delete, ButtonKind.Danger, (s, e) => RemoveSelectedIgnore()));
             cardIgnoreList.Add(lstIgnore, listActions);
             page.Controls.Add(cardIgnoreList);
 
-            btnSaveIgnore = Btn("除外設定を保存", Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
+            btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
             btnSaveIgnore.Highlighted = _ignoreDirty;
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveIgnore);
             page.Controls.Add(actions);
 
-            var opt = new Card("オプション", "手動実行と自動実行の両方に適用されます（変更はすぐに保存されます）");
-            tglHidden = Toggle("隠し/システム属性のファイル・フォルダを除外する");
-            tglLinks = Toggle("ジャンクション/シンボリックリンクを辿る", "通常はオフにしてください。リンク先の意図しない範囲までコピーする恐れがあります");
+            var opt = new Card(L.T("オプション"), L.T("手動実行と自動実行の両方に適用されます（変更はすぐに保存されます）"));
+            tglHidden = Toggle(L.T("隠し/システム属性のファイル・フォルダを除外する"));
+            tglLinks = Toggle(L.T("ジャンクション/シンボリックリンクを辿る"), L.T("通常はオフにしてください。リンク先の意図しない範囲までコピーする恐れがあります"));
             opt.Add(tglHidden, tglLinks,
-                Label("各ドライブ直下の System Volume Information・$RECYCLE.BIN・pagefile.sys などは常に除外します", ThemedLabel.Style.Small, 20));
+                Label(L.T("各ドライブ直下の System Volume Information・$RECYCLE.BIN・pagefile.sys などは常に除外します"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(opt);
 
             _loading = true;
@@ -2054,25 +2058,25 @@ namespace FilesBackup
             var kind = (IgnoreKind)Math.Max(0, cmbIgnoreKind.SelectedIndex);
             (lblIgnoreHint.Text, inIgnore.Placeholder) = kind switch
             {
-                IgnoreKind.Path => ("そのファイル、またはそのフォルダと配下すべてを除外します", @"例: F:\steam"),
-                IgnoreKind.Extension => ("その拡張子のファイルを除外します", "例: .tmp"),
-                IgnoreKind.Pattern => ("* は区切り内の任意の文字、** はフォルダをまたぐ任意の文字、? は1文字", "例: **/Cache/**"),
-                _ => ("どこにあっても、この名前のフォルダを除外します", "例: .git、node_modules"),
+                IgnoreKind.Path => (L.T("そのファイル、またはそのフォルダと配下すべてを除外します"), L.T(@"例: F:\steam")),
+                IgnoreKind.Extension => (L.T("その拡張子のファイルを除外します"), L.T("例: .tmp")),
+                IgnoreKind.Pattern => (L.T("* は区切り内の任意の文字、** はフォルダをまたぐ任意の文字、? は1文字"), L.T("例: **/Cache/**")),
+                _ => (L.T("どこにあっても、この名前のフォルダを除外します"), L.T("例: .git、node_modules")),
             };
         }
 
         private void FillIgnoreList()
         {
             IEnumerable<IgnoreItem> items = _ignore;
-            string title = "すべて";
+            string title = L.T("すべて");
             if (Enum.TryParse<IgnoreKind>(_sideKey, out var kind))
             {
                 items = items.Where(x => x.Kind == kind);
-                title = IgnoreKindLabels[(int)kind];
+                title = L.T(IgnoreKindLabels[(int)kind]);
             }
 
             var list = items.ToList();
-            cardIgnoreList.SetTitle($"{title}（{list.Count} 件）");
+            cardIgnoreList.SetTitle(L.F("{0}（{1} 件）", title, list.Count));
             lstIgnore.BeginUpdate();
             lstIgnore.Items.Clear();
             foreach (var x in list) lstIgnore.Items.Add(x);
@@ -2098,7 +2102,7 @@ namespace FilesBackup
             };
             Theme.DrawGlyph(g, glyph, 11.5f, Theme.Text, new Rectangle(e.Bounds.X + S(10), e.Bounds.Y, S(24), e.Bounds.Height));
 
-            string kindLabel = IgnoreKindLabels[(int)item.Kind];
+            string kindLabel = L.T(IgnoreKindLabels[(int)item.Kind]);
             int kindWidth = TextRenderer.MeasureText(kindLabel, Theme.Small).Width;
             TextRenderer.DrawText(g, item.Value, Theme.Body,
                 new Rectangle(e.Bounds.X + S(44), e.Bounds.Y, e.Bounds.Width - S(44) - kindWidth - S(24), e.Bounds.Height), Theme.Text,
@@ -2119,7 +2123,7 @@ namespace FilesBackup
                 case IgnoreKind.Extension:
                     if (value.IndexOfAny(new[] { '\\', '/', '*', '?', ':' }) >= 0 && !IgnoreConfig.IsExtension(value))
                     {
-                        MessageBox.Show("拡張子を入力してください（例 .tmp）", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(L.T("拡張子を入力してください（例 .tmp）"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     value = IgnoreConfig.NormalizeExtension(value);
@@ -2134,7 +2138,7 @@ namespace FilesBackup
                 case IgnoreKind.Pattern:
                     if (!IgnoreConfig.IsPattern(value))
                     {
-                        MessageBox.Show("* または ? を含むパターンを入力してください（例 **/Cache/**、F:\\work\\*.bak）", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(L.T("* または ? を含むパターンを入力してください（例 **/Cache/**、F:\\work\\*.bak）"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     if (IgnoreConfig.IsExtension(value))
@@ -2148,7 +2152,7 @@ namespace FilesBackup
                     value = value.Trim('\\', '/');
                     if (value.IndexOfAny(new[] { '\\', '/', '*', '?', ':' }) >= 0)
                     {
-                        MessageBox.Show("フォルダ名だけを入力してください（例 .git、node_modules）", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(L.T("フォルダ名だけを入力してください（例 .git、node_modules）"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     break;
@@ -2156,7 +2160,7 @@ namespace FilesBackup
                 default:
                     if (IgnoreConfig.IsPattern(value))
                     {
-                        MessageBox.Show("パスに * や ? は使えません。ワイルドカードを使う場合は種類を「ワイルドカード」にしてください。", "入力エラー", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(L.T("パスに * や ? は使えません。ワイルドカードを使う場合は種類を「ワイルドカード」にしてください。"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
                     break;
@@ -2170,7 +2174,7 @@ namespace FilesBackup
         {
             if (_ignore.Any(x => x.Kind == item.Kind && string.Equals(x.Value, item.Value, StringComparison.OrdinalIgnoreCase)))
             {
-                MessageBox.Show("既に追加されています。", "重複", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("既に追加されています。"), L.T("重複"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
 
@@ -2200,7 +2204,7 @@ namespace FilesBackup
             var selected = lstIgnore.SelectedItems.OfType<IgnoreItem>().ToList();
             if (selected.Count == 0)
             {
-                MessageBox.Show("削除する項目を選択してください。", "通知", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("削除する項目を選択してください。"), L.T("通知"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             foreach (var item in selected) _ignore.Remove(item);
@@ -2230,11 +2234,11 @@ namespace FilesBackup
                 ConfigStore.SaveIgnore(config);
                 _ignoreDirty = false;
                 btnSaveIgnore.Highlighted = false;
-                MessageBox.Show("除外設定を保存しました。", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("除外設定を保存しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                ShowSaveError("除外設定の保存に失敗しました", ex);
+                ShowSaveError(L.T("除外設定の保存に失敗しました"), ex);
             }
         }
 
@@ -2245,11 +2249,11 @@ namespace FilesBackup
         private Control BuildSettingsGeneral()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("一般", "起動と見た目の設定です"));
+            page.Controls.Add(new PageHeader(L.T("一般"), L.T("起動と見た目の設定です")));
 
-            var startup = new Card("起動と常駐");
-            tglStartup = Toggle("Windows のサインイン時に起動して、タスクトレイに常駐する",
-                "ウィンドウは出さずにトレイで待機します。アイコンをクリックすると開きます");
+            var startup = new Card(L.T("起動と常駐"));
+            tglStartup = Toggle(L.T("Windows のサインイン時に起動して、タスクトレイに常駐する"),
+                L.T("ウィンドウは出さずにトレイで待機します。アイコンをクリックすると開きます"));
             tglStartup.Checked = _appSettings.StartWithWindows;
             tglStartup.CheckedChanged += (s, e) =>
             {
@@ -2257,15 +2261,15 @@ namespace FilesBackup
                 TrySaveAppSettings();
                 if (AppPaths.IsOverridden) return;
                 try { StartupRegistration.Apply(_appSettings.StartWithWindows, Application.ExecutablePath); }
-                catch (Exception ex) { ShowError("自動起動の設定に失敗しました", ex); }
+                catch (Exception ex) { ShowError(L.T("自動起動の設定に失敗しました"), ex); }
             };
             startup.Add(tglStartup,
-                Label("ウィンドウを閉じたり最小化したりしても、終了せずにタスクトレイに常駐します（終了はトレイのメニューから）",
+                Label(L.T("ウィンドウを閉じたり最小化したりしても、終了せずにタスクトレイに常駐します（終了はトレイのメニューから）"),
                     ThemedLabel.Style.Small, 20));
             page.Controls.Add(startup);
 
-            var card = new Card("テーマ");
-            tglDark = Toggle("ダークモード", "左下のボタンでも切り替えられます（起動時は Windows の設定に合わせます）");
+            var card = new Card(L.T("テーマ"));
+            tglDark = Toggle(L.T("ダークモード"), L.T("左下のボタンでも切り替えられます（起動時は Windows の設定に合わせます）"));
             tglDark.Checked = Theme.IsDark;
             tglDark.CheckedChanged += (s, e) => { if (tglDark.Checked != Theme.IsDark) BeginInvoke(ToggleTheme); };
             card.Add(tglDark);
@@ -2292,28 +2296,28 @@ namespace FilesBackup
         private Control BuildSettingsUpdate()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("アップデート", $"今のバージョン: {UpdateService.CurrentVersion}"));
+            page.Controls.Add(new PageHeader(L.T("アップデート"), L.F("今のバージョン: {0}", UpdateService.CurrentVersion)));
 
-            var card = new Card("新しいバージョン", "GitHub で公開されている最新版を確認します");
+            var card = new Card(L.T("新しいバージョン"), L.T("GitHub で公開されている最新版を確認します"));
             lblUpdateStatus = Label("", height: 24);
             lblUpdateNotes = Label("", ThemedLabel.Style.Small, 110);
             lblUpdateNotes.Visible = false;
             updateProgress = new ThinProgress { Height = S(6), Visible = false };
-            btnCheckUpdate = Btn("更新を確認", Glyph.Refresh, click: async (s, e) => await CheckForUpdatesAsync(manual: true));
-            btnInstallUpdate = Btn("更新する", Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync());
+            btnCheckUpdate = Btn(L.T("更新を確認"), Glyph.Refresh, click: async (s, e) => await CheckForUpdatesAsync(manual: true));
+            btnInstallUpdate = Btn(L.T("更新する"), Glyph.Download, ButtonKind.Primary, async (s, e) => await InstallUpdateAsync());
             btnInstallUpdate.Visible = false;
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
             row.AddLeft(btnCheckUpdate).AddRight(btnInstallUpdate);
             card.Add(lblUpdateStatus, updateProgress, lblUpdateNotes, row);
             page.Controls.Add(card);
 
-            var auto = new Card("自動で確認");
-            tglAutoUpdate = Toggle("新しいバージョンを自動で確認する（1日1回）",
-                "見つかったらトレイの通知でお知らせします。「更新する」を押すと、ダウンロードからインストールまで自動で行います");
+            var auto = new Card(L.T("自動で確認"));
+            tglAutoUpdate = Toggle(L.T("新しいバージョンを自動で確認する（1日1回）"),
+                L.T("見つかったらトレイの通知でお知らせします。「更新する」を押すと、ダウンロードからインストールまで自動で行います"));
             tglAutoUpdate.Checked = _appSettings.AutoCheckUpdates;
             tglAutoUpdate.CheckedChanged += (s, e) => { _appSettings.AutoCheckUpdates = tglAutoUpdate.Checked; TrySaveAppSettings(); };
             auto.Add(tglAutoUpdate,
-                Label("更新前のバージョンは %LocalAppData%\\FilesBackup\\InstallBackup に保存します", ThemedLabel.Style.Small, 20));
+                Label(L.T("更新前のバージョンは %LocalAppData%\\FilesBackup\\InstallBackup に保存します"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(auto);
             return page;
         }
@@ -2326,80 +2330,80 @@ namespace FilesBackup
         private Control BuildSettingsProtection()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("保護とネットワーク", "手動実行とスケジュールによる自動実行の両方に適用されます（変更はすぐに保存されます）"));
+            page.Controls.Add(new PageHeader(L.T("保護とネットワーク"), L.T("手動実行とスケジュールによる自動実行の両方に適用されます（変更はすぐに保存されます）")));
 
             // 世代管理
-            var versions = new Card("前の版を残す（世代管理）",
-                "コピー元のファイルが壊れたり、ランサムウェアで暗号化されたりしても、上書きされる前の版から戻せます");
-            var tglVersions = Toggle("上書き・削除する前のファイルを残す",
-                $"コピー先の {BackupManager.VersionsFolderName}\\日時\\ に移します（隠しフォルダ）。ミラーモードで削除するファイルも、ここに移します");
-            var cmbRetention = Combo(RetentionChoices.Select(d => $"{d} 日"), 110);
+            var versions = new Card(L.T("前の版を残す（世代管理）"),
+                L.T("コピー元のファイルが壊れたり、ランサムウェアで暗号化されたりしても、上書きされる前の版から戻せます"));
+            var tglVersions = Toggle(L.T("上書き・削除する前のファイルを残す"),
+                L.F("コピー先の {0}\\日時\\ に移します（隠しフォルダ）。ミラーモードで削除するファイルも、ここに移します", BackupManager.VersionsFolderName));
+            var cmbRetention = Combo(RetentionChoices.Select(d => L.F("{0} 日", d)), 110);
             var retentionRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
-            retentionRow.AddLeft(Label("保持する期間", width: 120));
+            retentionRow.AddLeft(Label(L.T("保持する期間"), width: 120));
             retentionRow.AddLeft(cmbRetention);
-            retentionRow.AddFill(Label("これより古い版は、次のバックアップのときに削除します", ThemedLabel.Style.Small, 20));
+            retentionRow.AddFill(Label(L.T("これより古い版は、次のバックアップのときに削除します"), ThemedLabel.Style.Small, 20));
             versions.Add(tglVersions, retentionRow);
             page.Controls.Add(versions);
 
             // ネットワークドライブ
-            var network = new Card("ネットワークドライブ（NAS）",
-                "Z: などの割り当てを覚えておき、管理者権限の自動実行でも \\\\サーバー\\共有 として使います");
+            var network = new Card(L.T("ネットワークドライブ（NAS）"),
+                L.T("Z: などの割り当てを覚えておき、管理者権限の自動実行でも \\\\サーバー\\共有 として使います"));
             var lblDrives = Label("", ThemedLabel.Style.Small, 20);
             void ShowDrives()
             {
                 var map = NetworkPaths.Remembered;
                 lblDrives.Text = map.Count == 0
-                    ? "覚えているネットワークドライブはありません"
-                    : "覚えている割り当て: " + string.Join("、", map.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}: = {kv.Value}"));
+                    ? L.T("覚えているネットワークドライブはありません")
+                    : L.T("覚えている割り当て: ") + string.Join(L.T("、"), map.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}: = {kv.Value}"));
                 lblDrives.Height = S(20 * Math.Max(1, (lblDrives.Text.Length + 79) / 80));
             }
             var driveRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            driveRow.AddLeft(Btn("割り当てを読み込み直す", Glyph.Refresh, click: async (s, e) =>
+            driveRow.AddLeft(Btn(L.T("割り当てを読み込み直す"), Glyph.Refresh, click: async (s, e) =>
             {
                 await System.Threading.Tasks.Task.Run(NetworkPaths.Remember);
                 ShowDrives();
             }));
-            var tglNames = Toggle("NAS で使えない名前を、使える名前に変えて保存する",
-                "長すぎる名前や末尾のピリオドなど。名前の先頭を残して ~識別子 を付けます（ログに記録）");
+            var tglNames = Toggle(L.T("NAS で使えない名前を、使える名前に変えて保存する"),
+                L.T("長すぎる名前や末尾のピリオドなど。名前の先頭を残して ~識別子 を付けます（ログに記録）"));
             network.Add(lblDrives, driveRow, tglNames,
-                Label("接続できない場合は、ファイルごとのエラーにせず「延期」にします。スケジュール実行では最大 10 分、接続を待ちます", ThemedLabel.Style.Small, 20),
-                Label("認証が必要な NAS は、Windows の「資格情報マネージャー」にユーザー名とパスワードを登録してください", ThemedLabel.Style.Small, 20));
+                Label(L.T("接続できない場合は、ファイルごとのエラーにせず「延期」にします。スケジュール実行では最大 10 分、接続を待ちます"), ThemedLabel.Style.Small, 20),
+                Label(L.T("認証が必要な NAS は、Windows の「資格情報マネージャー」にユーザー名とパスワードを登録してください"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(network);
 
             // クラウドの同期フォルダ
-            var cloud = new Card("OneDrive・Google ドライブ",
-                "「オンラインのみ」のファイル（クラウドにだけあり、PC にはまだ無いファイル）の扱いです");
-            var tglOnline = Toggle("オンラインのみのファイルもダウンロードしてコピーする",
-                "オフ（おすすめ）：スキップします。オン：読むたびにダウンロードが始まるので、ディスクと回線を大量に使うことがあります");
+            var cloud = new Card(L.T("OneDrive・Google ドライブ"),
+                L.T("「オンラインのみ」のファイル（クラウドにだけあり、PC にはまだ無いファイル）の扱いです"));
+            var tglOnline = Toggle(L.T("オンラインのみのファイルもダウンロードしてコピーする"),
+                L.T("オフ（おすすめ）：スキップします。オン：読むたびにダウンロードが始まるので、ディスクと回線を大量に使うことがあります"));
             cloud.Add(tglOnline);
             page.Controls.Add(cloud);
 
             // 使用中のファイル
-            var locked = new Card("使用中のファイル", "Outlook のデータファイルや開いたままの Excel など、ほかのアプリがロックしているファイルです");
-            var tglShadow = Toggle("使用中のファイルを、スナップショット（ボリューム シャドウ コピー）から読む",
-                "管理者権限で動くとき（スケジュールの自動実行は最高特権）だけ使えます。ロックされたファイルに出会ったときに作り、終わったら削除します");
+            var locked = new Card(L.T("使用中のファイル"), L.T("Outlook のデータファイルや開いたままの Excel など、ほかのアプリがロックしているファイルです"));
+            var tglShadow = Toggle(L.T("使用中のファイルを、スナップショット（ボリューム シャドウ コピー）から読む"),
+                L.T("管理者権限で動くとき（スケジュールの自動実行は最高特権）だけ使えます。ロックされたファイルに出会ったときに作り、終わったら削除します"));
             locked.Add(tglShadow);
             page.Controls.Add(locked);
 
             // 検証
-            var verify = new Card("コピーの確認");
-            var tglVerify = Toggle("コピーした後に、内容が一致するか確かめる",
-                "コピー元とコピー先を読み直して SHA-256 で比べます。確実になりますが、コピーにかかる時間が増えます");
-            var cmbScrub = Combo(ScrubChoices.Select(n => n == 0 ? "しない" : $"{n} 回で一巡"), 130);
+            var verify = new Card(L.T("コピーの確認"));
+            var tglVerify = Toggle(L.T("コピーした後に、内容が一致するか確かめる"),
+                L.T("コピー元とコピー先を読み直して SHA-256 で比べます。確実になりますが、コピーにかかる時間が増えます"));
+            var cmbScrub = Combo(ScrubChoices.Select(n => n == 0 ? L.T("しない") : L.F("{0} 回で一巡", n)), 150);
             var scrubRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
-            scrubRow.AddLeft(Label("保存先の定期検証", width: 140));
+            scrubRow.AddLeft(Label(L.T("保存先の定期検証"), width: 140));
             scrubRow.AddLeft(cmbScrub);
-            scrubRow.AddFill(Label("実行のたびに一部のファイルを読み直し、保存後に壊れていないか確かめます（違えばコピーし直す）", ThemedLabel.Style.Small, 20));
+            scrubRow.AddFill(Label(L.T("実行のたびに一部のファイルを読み直し、保存後に壊れていないか確かめます（違えばコピーし直す）"), ThemedLabel.Style.Small, 20));
             verify.Add(tglVerify, scrubRow);
             page.Controls.Add(verify);
 
             // 速さ
-            var speed = new Card("コピーの速さ", "Wi-Fi 経由の NAS などで、回線を使い切らないように上限を決められます");
-            var cmbSpeed = Combo(SpeedChoices.Select(b => b == 0 ? "上限なし" : $"{b / (1024 * 1024)} MB/秒"), 130);
+            var speed = new Card(L.T("コピーの速さ"), L.T("Wi-Fi 経由の NAS などで、回線を使い切らないように上限を決められます"));
+            var cmbSpeed = Combo(SpeedChoices.Select(b => b == 0 ? L.T("上限なし") : L.F("{0} MB/秒", b / (1024 * 1024))), 130);
             var speedRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
-            speedRow.AddLeft(Label("速さの上限", width: 140));
+            speedRow.AddLeft(Label(L.T("速さの上限"), width: 140));
             speedRow.AddLeft(cmbSpeed);
-            speedRow.AddFill(Label("すべてのコピーの合計の速さです", ThemedLabel.Style.Small, 20));
+            speedRow.AddFill(Label(L.T("すべてのコピーの合計の速さです"), ThemedLabel.Style.Small, 20));
             speed.Add(speedRow);
             page.Controls.Add(speed);
 
@@ -2457,19 +2461,19 @@ namespace FilesBackup
         private Control BuildSettingsStorage()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("保存先", "設定・ログ・履歴の保存場所です"));
+            page.Controls.Add(new PageHeader(L.T("保存先"), L.T("設定・ログ・履歴の保存場所です")));
 
-            var card = new Card("保存先のフォルダ");
+            var card = new Card(L.T("保存先のフォルダ"));
             var path = new ModernInput { Height = S(38), ReadOnly = true, Value = AppPaths.DataDir };
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddFill(path).AddRight(Btn("フォルダを開く", Glyph.Folder, click: (s, e) => OpenFolder(AppPaths.DataDir)));
+            row.AddFill(path).AddRight(Btn(L.T("フォルダを開く"), Glyph.Folder, click: (s, e) => OpenFolder(AppPaths.DataDir)));
             card.Add(row, Label(AppPaths.IsMachineMode
-                ? "管理者運用モード：全ユーザー共通の保存先を使っています。設定の変更には管理者権限が必要です。"
-                : "ユーザーごとの保存先を使っています。", ThemedLabel.Style.Small, 20));
+                ? L.T("管理者運用モード：全ユーザー共通の保存先を使っています。設定の変更には管理者権限が必要です。")
+                : L.T("ユーザーごとの保存先を使っています。"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
 
-            var machine = new Card("管理者運用モード", "PC の管理者が設定を管理し、全ユーザーで共通の設定を使う場合に使います");
-            tglMachine = Toggle("全ユーザー共通の保存先（%ProgramData%\\FilesBackup）を使う", "切り替えには管理者権限が必要です。切り替え後にアプリを再起動します");
+            var machine = new Card(L.T("管理者運用モード"), L.T("PC の管理者が設定を管理し、全ユーザーで共通の設定を使う場合に使います"));
+            tglMachine = Toggle(L.T("全ユーザー共通の保存先（%ProgramData%\\FilesBackup）を使う"), L.T("切り替えには管理者権限が必要です。切り替え後にアプリを再起動します"));
             tglMachine.Checked = AppPaths.IsMachineMode;
             tglMachine.CheckedChanged += tglMachine_CheckedChanged;
             machine.Add(tglMachine);
@@ -2490,7 +2494,7 @@ namespace FilesBackup
 
             if (_backupRunning || _startingBackup || _tasksDirty || _ignoreDirty || _scheduleDirty)
             {
-                MessageBox.Show("バックアップの実行中や、保存していない変更があるときは切り替えられません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("バックアップの実行中や、保存していない変更があるときは切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Revert();
                 return;
             }
@@ -2498,16 +2502,16 @@ namespace FilesBackup
             if (!IsElevated)
             {
                 Revert();
-                if (MessageBox.Show("切り替えには管理者権限が必要です。管理者としてアプリを再起動しますか？", "管理者権限が必要です",
+                if (MessageBox.Show(L.T("切り替えには管理者権限が必要です。管理者としてアプリを再起動しますか？"), L.T("管理者権限が必要です"),
                         MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     RestartApp(elevated: true);
                 return;
             }
 
             string message = tglMachine.Checked
-                ? "現在の設定と履歴を %ProgramData%\\FilesBackup にコピーし、全ユーザー共通の設定に切り替えます。\n以後、設定の変更には管理者権限が必要です。\n\n切り替えてアプリを再起動しますか？"
-                : "共通の設定を、このユーザーの保存先（%LocalAppData%\\FilesBackup）にコピーして戻します。\n\n切り替えてアプリを再起動しますか？";
-            if (MessageBox.Show(message, "管理者運用モード", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                ? L.T("現在の設定と履歴を %ProgramData%\\FilesBackup にコピーし、全ユーザー共通の設定に切り替えます。\n以後、設定の変更には管理者権限が必要です。\n\n切り替えてアプリを再起動しますか？")
+                : L.T("共通の設定を、このユーザーの保存先（%LocalAppData%\\FilesBackup）にコピーして戻します。\n\n切り替えてアプリを再起動しますか？");
+            if (MessageBox.Show(message, L.T("管理者運用モード"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 Revert();
                 return;
@@ -2521,7 +2525,7 @@ namespace FilesBackup
             catch (Exception ex)
             {
                 Revert();
-                ShowError("切り替えに失敗しました", ex);
+                ShowError(L.T("切り替えに失敗しました"), ex);
                 return;
             }
 
@@ -2531,13 +2535,13 @@ namespace FilesBackup
         private Control BuildSettingsTransfer()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("インポート/エクスポート", "すべての設定を1つの JSON ファイルにまとめて保存・読み込みします"));
+            page.Controls.Add(new PageHeader(L.T("インポート/エクスポート"), L.T("すべての設定を1つの JSON ファイルにまとめて保存・読み込みします")));
 
-            var card = new Card("設定ファイル", "バックアップ・除外・スケジュール・オプションの設定が対象です（履歴は含みません）");
+            var card = new Card(L.T("設定ファイル"), L.T("バックアップ・除外・スケジュール・オプションの設定が対象です（履歴は含みません）"));
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddLeft(Btn("設定をエクスポート", Glyph.Export, click: (s, e) => ExportSettings()));
-            row.AddLeft(Btn("設定をインポート", Glyph.Import, click: (s, e) => ImportSettings()));
-            card.Add(row, Label("ファイルの形式は README の「インポート/エクスポートの形式」に記載しています", ThemedLabel.Style.Small, 20));
+            row.AddLeft(Btn(L.T("設定をエクスポート"), Glyph.Export, click: (s, e) => ExportSettings()));
+            row.AddLeft(Btn(L.T("設定をインポート"), Glyph.Import, click: (s, e) => ImportSettings()));
+            card.Add(row, Label(L.T("ファイルの形式は README の「インポート/エクスポートの形式」に記載しています"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
             return page;
         }
@@ -2545,16 +2549,16 @@ namespace FilesBackup
         private Control BuildSettingsPrivilege()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("実行権限", "通常は管理者権限なしで動きます"));
+            page.Controls.Add(new PageHeader(L.T("実行権限"), L.T("通常は管理者権限なしで動きます")));
 
             bool elevated = IsElevated;
-            var card = new Card("現在の権限");
+            var card = new Card(L.T("現在の権限"));
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddFill(Label(elevated ? "管理者として実行しています" : "標準ユーザーとして実行しています", height: 24));
-            var restart = Btn("管理者として再起動", Glyph.Admin, click: (s, e) => ConfirmAndRestartElevated());
+            row.AddFill(Label(elevated ? L.T("管理者として実行しています") : L.T("標準ユーザーとして実行しています"), height: 24));
+            var restart = Btn(L.T("管理者として再起動"), Glyph.Admin, click: (s, e) => ConfirmAndRestartElevated());
             restart.Enabled = !elevated;
             row.AddRight(restart);
-            card.Add(row, Label("管理者権限が必要なフォルダのバックアップ、最高特権でのスケジュール登録、管理者運用モードの切り替えに使います",
+            card.Add(row, Label(L.T("管理者権限が必要なフォルダのバックアップ、最高特権でのスケジュール登録、管理者運用モードの切り替えに使います"),
                 ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
             return page;
@@ -2565,17 +2569,17 @@ namespace FilesBackup
         private Control BuildSettingsAbout()
         {
             var page = NewPage();
-            page.Controls.Add(new PageHeader("バージョン情報", "FilesBackup"));
+            page.Controls.Add(new PageHeader(L.T("バージョン情報"), "FilesBackup"));
 
             var version = typeof(Form1).Assembly.GetName().Version;
             var card = new Card("FilesBackup");
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            row.AddFill(Label($"バージョン {version?.ToString(3)}", height: 24));
-            row.AddRight(Btn("GitHub を開く", Glyph.Link, click: (s, e) => OpenUrl(GitHubUrl)));
-            row.AddRight(Btn("Ko-fi で支援する", Glyph.Link, click: (s, e) => OpenUrl(KofiUrl)));
+            row.AddFill(Label(L.F("バージョン {0}", version?.ToString(3)), height: 24));
+            row.AddRight(Btn(L.T("GitHub を開く"), Glyph.Link, click: (s, e) => OpenUrl(GitHubUrl)));
+            row.AddRight(Btn(L.T("Ko-fi で支援する"), Glyph.Link, click: (s, e) => OpenUrl(KofiUrl)));
             card.Add(row,
-                Label($"設定・ログ・履歴: {AppPaths.DataDir}", ThemedLabel.Style.Small, 20),
-                Label($"実行ファイル: {Application.ExecutablePath}", ThemedLabel.Style.Small, 20));
+                Label(L.F("設定・ログ・履歴: {0}", AppPaths.DataDir), ThemedLabel.Style.Small, 20),
+                Label(L.F("実行ファイル: {0}", Application.ExecutablePath), ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
             return page;
         }
@@ -2589,27 +2593,27 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
-                ShowError("フォルダを開けませんでした", ex);
+                ShowError(L.T("フォルダを開けませんでした"), ex);
             }
         }
 
         private static void OpenUrl(string url)
         {
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-            catch (Exception ex) { ShowError("開けませんでした", ex); }
+            catch (Exception ex) { ShowError(L.T("開けませんでした"), ex); }
         }
 
         private void ExportSettings()
         {
             if (_tasksDirty || _scheduleDirty || _ignoreDirty)
             {
-                MessageBox.Show("保存されていない変更があります。各ページで保存してからエクスポートしてください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("保存されていない変更があります。各ページで保存してからエクスポートしてください。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             using var dlg = new SaveFileDialog
             {
-                Filter = "JSON ファイル (*.json)|*.json",
+                Filter = L.T("JSON ファイル (*.json)|*.json"),
                 FileName = $"FilesBackup_settings_{DateTime.Now:yyyyMMdd}.json",
             };
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -2617,11 +2621,11 @@ namespace FilesBackup
             try
             {
                 ConfigStore.Export(dlg.FileName);
-                MessageBox.Show($"設定をエクスポートしました。\n{dlg.FileName}", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.F("設定をエクスポートしました。\n{0}", dlg.FileName), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                ShowError("エクスポートに失敗しました", ex);
+                ShowError(L.T("エクスポートに失敗しました"), ex);
             }
         }
 
@@ -2629,11 +2633,11 @@ namespace FilesBackup
         {
             if (_backupRunning || _startingBackup)
             {
-                MessageBox.Show("バックアップ実行中はインポートできません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("バックアップ実行中はインポートできません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            using var dlg = new OpenFileDialog { Filter = "JSON ファイル (*.json)|*.json|すべてのファイル (*.*)|*.*" };
+            using var dlg = new OpenFileDialog { Filter = L.T("JSON ファイル (*.json)|*.json|すべてのファイル (*.*)|*.*") };
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
             SettingsBundle bundle;
@@ -2643,20 +2647,20 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
-                MessageBox.Show("読み込めませんでした。\n\n" + ex.Message, "インポート", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("読み込めませんでした。\n\n") + ex.Message, L.T("インポート"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             int ignoreCount = bundle.Ignore.Paths.Count + bundle.Ignore.Extensions.Count + bundle.Ignore.Patterns.Count + bundle.Ignore.FolderNames.Count;
             string summary =
-                "次の設定で、現在の設定を上書きします。よろしいですか？\n\n" +
-                $"・バックアップ設定: {bundle.Tasks.Count} 件\n" +
-                $"・除外設定: {ignoreCount} 件\n" +
-                $"・スケジュール: {(bundle.Schedule == null ? "含まれていません（現在の設定のまま）" : ScheduleSummary(bundle.Schedule))}\n" +
-                $"・ミラーモード: {(bundle.Options.MirrorMode ? "有効" : "無効")}\n" +
-                $"（エクスポート日時: {bundle.ExportedAt:yyyy/MM/dd HH:mm}）";
+                L.T("次の設定で、現在の設定を上書きします。よろしいですか？\n\n") +
+                L.F("・バックアップ設定: {0} 件\n", bundle.Tasks.Count) +
+                L.F("・除外設定: {0} 件\n", ignoreCount) +
+                L.F("・スケジュール: {0}\n", bundle.Schedule == null ? L.T("含まれていません（現在の設定のまま）") : ScheduleSummary(bundle.Schedule)) +
+                L.F("・ミラーモード: {0}\n", bundle.Options.MirrorMode ? L.T("有効") : L.T("無効")) +
+                L.F("（エクスポート日時: {0:yyyy/MM/dd HH:mm}）", bundle.ExportedAt);
 
-            if (MessageBox.Show(summary, "インポート", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(summary, L.T("インポート"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
             try
@@ -2665,7 +2669,7 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
-                ShowSaveError("インポートに失敗しました", ex);
+                ShowSaveError(L.T("インポートに失敗しました"), ex);
                 return;
             }
 
@@ -2674,21 +2678,21 @@ namespace FilesBackup
             BuildUi();
 
             if (bundle.Schedule != null &&
-                MessageBox.Show("読み込んだスケジュールをタスク スケジューラに登録しますか？", "インポート",
+                MessageBox.Show(L.T("読み込んだスケジュールをタスク スケジューラに登録しますか？"), L.T("インポート"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 RegisterSchedule(_schedule, showMessage: true);
             }
             else
             {
-                MessageBox.Show("インポートしました。", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("インポートしました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
 
         private void ConfirmAndRestartElevated()
         {
             if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
-                MessageBox.Show("保存されていない変更があります。保存せずに再起動しますか？", "確認",
+                MessageBox.Show(L.T("保存されていない変更があります。保存せずに再起動しますか？"), L.T("確認"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             RestartApp(elevated: true);
@@ -2698,7 +2702,7 @@ namespace FilesBackup
         {
             if (_backupRunning || _startingBackup)
             {
-                MessageBox.Show("バックアップ実行中は再起動できません。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("バックアップ実行中は再起動できません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -2714,7 +2718,7 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
-                ShowError("再起動できませんでした", ex);
+                ShowError(L.T("再起動できませんでした"), ex);
                 return;
             }
 
@@ -2766,19 +2770,19 @@ namespace FilesBackup
         private ContextMenuStrip BuildTrayMenu()
         {
             var menu = new ContextMenuStrip { Font = Theme.Body };
-            menu.Items.Add("開く", null, (s, e) => ShowWindow());
-            menu.Items.Add("今すぐバックアップ", null, async (s, e) =>
+            menu.Items.Add(L.T("開く"), null, (s, e) => ShowWindow());
+            menu.Items.Add(L.T("今すぐバックアップ"), null, async (s, e) =>
             {
                 ShowWindow();
                 Navigate("backup", "overview");
                 await RunBackupAsync(dryRun: false);
             });
-            trayCancelItem = new ToolStripMenuItem("バックアップを中止", null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = _backupRunning };
+            trayCancelItem = new ToolStripMenuItem(L.T("バックアップを中止"), null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = _backupRunning };
             menu.Items.Add(trayCancelItem);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("更新を確認", null, async (s, e) => await CheckForUpdatesAsync(manual: true));
+            menu.Items.Add(L.T("更新を確認"), null, async (s, e) => await CheckForUpdatesAsync(manual: true));
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("終了", null, (s, e) => ExitApp());
+            menu.Items.Add(L.T("終了"), null, (s, e) => ExitApp());
             return menu;
         }
 
@@ -2842,7 +2846,7 @@ namespace FilesBackup
             if (!_trayHintShown)
             {
                 _trayHintShown = true;
-                ShowBalloon("FilesBackup", "タスクトレイで動いています。アイコンをクリックすると開きます。", ToolTipIcon.Info);
+                ShowBalloon("FilesBackup", L.T("タスクトレイで動いています。アイコンをクリックすると開きます。"), ToolTipIcon.Info);
             }
 
             // 閉じるボタンの処理が終わってから画面を捨てる
@@ -2854,11 +2858,11 @@ namespace FilesBackup
             if (_backupRunning || _startingBackup)
             {
                 ShowWindow();
-                MessageBox.Show("バックアップ実行中です。中止してから終了してください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("バックアップ実行中です。中止してから終了してください。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
-                MessageBox.Show("保存されていない変更があります。保存せずに終了しますか？", "確認",
+                MessageBox.Show(L.T("保存されていない変更があります。保存せずに終了しますか？"), L.T("確認"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
                 ShowWindow();
@@ -2891,14 +2895,14 @@ namespace FilesBackup
 
             if (_backupRunning || _startingBackup)
             {
-                MessageBox.Show("バックアップ実行中です。完了または中止してから閉じてください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(L.T("バックアップ実行中です。完了または中止してから閉じてください。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 e.Cancel = true;
                 return;
             }
 
             if (_tasksDirty || _scheduleDirty || _ignoreDirty)
             {
-                if (MessageBox.Show("保存されていない変更があります。保存せずに閉じますか？", "確認",
+                if (MessageBox.Show(L.T("保存されていない変更があります。保存せずに閉じますか？"), L.T("確認"),
                         MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 {
                     e.Cancel = true;
@@ -2937,9 +2941,9 @@ namespace FilesBackup
             if (updateResult != null)
             {
                 if (updateResult.StartsWith("OK"))
-                    ShowBalloon("アップデートしました", $"FilesBackup {UpdateService.CurrentVersion} に更新しました。", ToolTipIcon.Info);
+                    ShowBalloon(L.T("アップデートしました"), L.F("FilesBackup {0} に更新しました。", UpdateService.CurrentVersion), ToolTipIcon.Info);
                 else
-                    ShowBalloon("アップデートに失敗しました", updateResult.Replace("ERROR ", ""), ToolTipIcon.Warning);
+                    ShowBalloon(L.T("アップデートに失敗しました"), updateResult.Replace("ERROR ", ""), ToolTipIcon.Warning);
             }
 
             await CheckMissedRunAsync();
@@ -2976,14 +2980,14 @@ namespace FilesBackup
                 if (!Visible)
                 {
                     // トレイ常駐中は通知で知らせ、クリックされたら実行する
-                    ShowBalloon("予定のバックアップが実行されていません",
-                        $"{missed:MM/dd HH:mm} の予定が実行されていません。クリックすると今すぐ実行します。",
+                    ShowBalloon(L.T("予定のバックアップが実行されていません"),
+                        L.F("{0:MM/dd HH:mm} の予定が実行されていません。クリックすると今すぐ実行します。", missed),
                         ToolTipIcon.Warning, RunNow);
                     return;
                 }
 
-                if (MessageBox.Show($"{missed:yyyy/MM/dd HH:mm} に予定されていたバックアップが実行されていません。\n今すぐ実行しますか？",
-                        "予定のバックアップ", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                if (MessageBox.Show(L.F("{0:yyyy/MM/dd HH:mm} に予定されていたバックアップが実行されていません。\n今すぐ実行しますか？", missed),
+                        L.T("予定のバックアップ"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     Navigate("backup", "overview");
                     await RunBackupAsync(dryRun: false);
@@ -3009,7 +3013,7 @@ namespace FilesBackup
                 if (_appSettings.LastUpdateCheck is DateTime last && DateTime.Now - last < TimeSpan.FromHours(23)) return;
             }
 
-            SetUpdateStatus("更新を確認しています...");
+            SetUpdateStatus(L.T("更新を確認しています..."));
             try
             {
                 _update = await UpdateService.CheckAsync();
@@ -3019,9 +3023,9 @@ namespace FilesBackup
             catch (Exception ex)
             {
                 Logger.Warn($"更新の確認に失敗しました: {ex.Message}");
-                SetUpdateStatus($"更新を確認できませんでした（{ex.Message}）");
+                SetUpdateStatus(L.F("更新を確認できませんでした（{0}）", ex.Message));
                 if (manual)
-                    MessageBox.Show($"更新を確認できませんでした。\n{ex.Message}", "アップデート", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(L.F("更新を確認できませんでした。\n{0}", ex.Message), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -3030,7 +3034,7 @@ namespace FilesBackup
             if (_update == null)
             {
                 if (manual)
-                    MessageBox.Show($"最新のバージョン（{UpdateService.CurrentVersion}）を使っています。", "アップデート", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(L.F("最新のバージョン（{0}）を使っています。", UpdateService.CurrentVersion), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -3041,8 +3045,8 @@ namespace FilesBackup
             }
             else if (_update.Version.ToString() != _appSettings.SkippedVersion)
             {
-                ShowBalloon("新しいバージョンがあります",
-                    $"FilesBackup {_update.Version} が公開されています。クリックすると更新できます。",
+                ShowBalloon(L.T("新しいバージョンがあります"),
+                    L.F("FilesBackup {0} が公開されています。クリックすると更新できます。", _update.Version),
                     ToolTipIcon.Info,
                     () => { ShowWindow(); Navigate("settings", "update"); });
             }
@@ -3060,7 +3064,7 @@ namespace FilesBackup
 
             bool available = _update != null;
             bannerUpdate.Visible = available && _update!.Version.ToString() != _appSettings.SkippedVersion;
-            if (available) lblBannerUpdate.Text = $"新しいバージョン {_update!.Version} が公開されています（今のバージョン: {UpdateService.CurrentVersion}）";
+            if (available) lblBannerUpdate.Text = L.F("新しいバージョン {0} が公開されています（今のバージョン: {1}）", _update!.Version, UpdateService.CurrentVersion);
 
             if (btnBannerUpdate != null && !btnBannerUpdate.IsDisposed)
                 btnBannerUpdate.Enabled = !_updating;
@@ -3069,10 +3073,10 @@ namespace FilesBackup
             btnCheckUpdate.Enabled = !_updating;
             btnInstallUpdate.Parent?.PerformLayout();
 
-            string last = _appSettings.LastUpdateCheck is DateTime d ? $"（最終確認: {d:MM/dd HH:mm}）" : "";
+            string last = _appSettings.LastUpdateCheck is DateTime d ? L.F("（最終確認: {0:MM/dd HH:mm}）", d) : "";
             lblUpdateStatus.Text = available
-                ? $"新しいバージョン {_update!.Version} があります。「更新する」で、ダウンロードからインストールまで自動で行います。"
-                : $"最新のバージョンを使っています{last}";
+                ? L.F("新しいバージョン {0} があります。「更新する」で、ダウンロードからインストールまで自動で行います。", _update!.Version)
+                : L.F("最新のバージョンを使っています{0}", last);
 
             lblUpdateNotes.Text = available ? ReleaseNotesSummary(_update!.Notes) : "";
             lblUpdateNotes.Visible = available && lblUpdateNotes.Text.Length > 0;
@@ -3102,23 +3106,23 @@ namespace FilesBackup
 
             if (_backupRunning || _startingBackup || RunLock.IsBackupRunning())
             {
-                MessageBox.Show("バックアップの実行中は更新できません。終わってからもう一度お試しください。", "アップデート", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("バックアップの実行中は更新できません。終わってからもう一度お試しください。"), L.T("アップデート"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
-                MessageBox.Show("保存されていない変更があります。保存せずに更新しますか？", "確認",
+                MessageBox.Show(L.T("保存されていない変更があります。保存せずに更新しますか？"), L.T("確認"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
             string installDir = AppContext.BaseDirectory;
             string elevation = UpdateService.NeedsElevation(installDir)
-                ? "\n\nインストール先への書き込みに管理者権限が必要なため、確認の画面（UAC）が表示されます。"
+                ? L.T("\n\nインストール先への書き込みに管理者権限が必要なため、確認の画面（UAC）が表示されます。")
                 : "";
             if (MessageBox.Show(
-                    $"FilesBackup を {_update.Version} に更新します。\n\n" +
-                    "ダウンロードが終わるとアプリをいったん終了し、ファイルを入れ替えてから自動で起動し直します。" +
-                    "設定・履歴はそのまま引き継がれ、今のバージョンは控えとして保存します。" + elevation,
-                    "アップデート", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
+                    L.F("FilesBackup を {0} に更新します。\n\n", _update.Version) +
+                    L.T("ダウンロードが終わるとアプリをいったん終了し、ファイルを入れ替えてから自動で起動し直します。") +
+                    L.T("設定・履歴はそのまま引き継がれ、今のバージョンは控えとして保存します。") + elevation,
+                    L.T("アップデート"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK)
                 return;
 
             _updating = true;
@@ -3130,7 +3134,7 @@ namespace FilesBackup
                 updateProgress.Visible = true;
                 updateProgress.Value = 0;
             }
-            SetUpdateStatus("ダウンロードしています...");
+            SetUpdateStatus(L.T("ダウンロードしています..."));
 
             try
             {
@@ -3138,11 +3142,11 @@ namespace FilesBackup
                 {
                     if (updateProgress != null && !updateProgress.IsDisposed)
                         updateProgress.Value = (float)p;
-                    SetUpdateStatus($"ダウンロードしています... {p:P0}");
+                    SetUpdateStatus(L.F("ダウンロードしています... {0:P0}", p));
                 });
                 string package = await UpdateService.DownloadAsync(_update, installDir, progressReporter);
 
-                SetUpdateStatus("インストールを開始します...");
+                SetUpdateStatus(L.T("インストールを開始します..."));
                 UpdateService.LaunchInstaller(package, installDir);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -3150,7 +3154,7 @@ namespace FilesBackup
                 _updating = false;
                 if (updateProgress != null && !updateProgress.IsDisposed)
                     updateProgress.Visible = false;
-                SetUpdateStatus("管理者権限の確認がキャンセルされたため、更新しませんでした。");
+                SetUpdateStatus(L.T("管理者権限の確認がキャンセルされたため、更新しませんでした。"));
                 UpdateUpdateUi();
                 return;
             }
@@ -3161,7 +3165,7 @@ namespace FilesBackup
                     updateProgress.Visible = false;
                 Logger.Error("アップデートに失敗しました", ex);
                 UpdateUpdateUi();
-                ShowError("アップデートに失敗しました", ex);
+                ShowError(L.T("アップデートに失敗しました"), ex);
                 return;
             }
 
@@ -3232,7 +3236,7 @@ namespace FilesBackup
         {
             static string Short(string p)
             {
-                if (string.IsNullOrWhiteSpace(p)) return "（未設定）";
+                if (string.IsNullOrWhiteSpace(p)) return L.T("（未設定）");
                 string trimmed = p.TrimEnd('\\', '/');
                 if (trimmed.Length <= 2) return p;   // "E:\" など
                 string name = Path.GetFileName(trimmed);
@@ -3243,8 +3247,8 @@ namespace FilesBackup
 
         private static string TaskLabel(BackupTask t)
         {
-            string src = string.IsNullOrWhiteSpace(t.Source) ? "（未設定）" : t.Source;
-            string dst = string.IsNullOrWhiteSpace(t.Destination) ? "（未設定）" : t.Destination;
+            string src = string.IsNullOrWhiteSpace(t.Source) ? L.T("（未設定）") : t.Source;
+            string dst = string.IsNullOrWhiteSpace(t.Destination) ? L.T("（未設定）") : t.Destination;
             return $"{src} → {dst}";
         }
 
@@ -3278,8 +3282,8 @@ namespace FilesBackup
 
         private static string TriggerLabel(string? trigger) => trigger switch
         {
-            "auto" => "自動",
-            "manual" => "手動",
+            "auto" => L.T("自動"),
+            "manual" => L.T("手動"),
             _ => "—",   // 旧バージョンの履歴には種別が無い
         };
 
@@ -3287,9 +3291,9 @@ namespace FilesBackup
 
         private static string FormatDuration(TimeSpan d)
         {
-            if (d.TotalHours >= 1) return $"{(int)d.TotalHours}時間{d.Minutes}分";
-            if (d.TotalMinutes >= 1) return $"{d.Minutes}分{d.Seconds}秒";
-            return $"{d.TotalSeconds:F1}秒";
+            if (d.TotalHours >= 1) return L.F("{0}時間{1}分", (int)d.TotalHours, d.Minutes);
+            if (d.TotalMinutes >= 1) return L.F("{0}分{1}秒", d.Minutes, d.Seconds);
+            return L.F("{0:F1}秒", d.TotalSeconds);
         }
     }
 }
