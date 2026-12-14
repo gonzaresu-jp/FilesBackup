@@ -147,14 +147,14 @@ namespace FilesBackup.Services
         {
             var asset = IsInstalledByInstaller(installDir) && info.Setup != null ? info.Setup : info.Zip;
             if (!IsTrustedUrl(asset.Url))
-                throw new InvalidDataException("更新ファイルの取得先が GitHub ではありません。");
+                throw new InvalidDataException(L.T("更新ファイルの取得先が GitHub ではありません。"));
 
             string dir = Path.Combine(Path.GetTempPath(), "FilesBackupUpdate");
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
             Directory.CreateDirectory(dir);
             string safeName = Path.GetFileName(asset.Name);
             if (string.IsNullOrWhiteSpace(safeName))
-                throw new InvalidDataException("更新ファイル名が不正です。");
+                throw new InvalidDataException(L.T("更新ファイル名が不正です。"));
             string path = Path.Combine(dir, safeName);
 
             using (var response = await Http.Value.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, ct))
@@ -179,24 +179,24 @@ namespace FilesBackup.Services
             if (asset.ShaUrl != null)
             {
                 if (!IsTrustedUrl(asset.ShaUrl))
-                    throw new InvalidDataException("ハッシュファイルの取得先が GitHub ではありません。");
+                    throw new InvalidDataException(L.T("ハッシュファイルの取得先が GitHub ではありません。"));
                 expected = ParseSha256(await Http.Value.GetStringAsync(asset.ShaUrl, ct))
-                           ?? throw new InvalidDataException("ハッシュファイルを読み取れませんでした。");
+                           ?? throw new InvalidDataException(L.T("ハッシュファイルを読み取れませんでした。"));
             }
             if (expected == null)
-                throw new InvalidDataException("更新ファイルのハッシュが公開されていないため、安全を確認できません。");
+                throw new InvalidDataException(L.T("更新ファイルのハッシュが公開されていないため、安全を確認できません。"));
 
             string actual;
             await using (var fs = File.OpenRead(path))
                 actual = Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
             if (actual != expected)
-                throw new InvalidDataException("ダウンロードしたファイルが壊れています（ハッシュが一致しません）。");
+                throw new InvalidDataException(L.T("ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"));
 
             if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 using var archive = ZipFile.OpenRead(path);
                 if (!archive.Entries.Any(e => e.Name.Equals("FilesBackup.exe", StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidDataException("更新ファイルに FilesBackup.exe が含まれていません。");
+                    throw new InvalidDataException(L.T("更新ファイルに FilesBackup.exe が含まれていません。"));
             }
 
             return path;
@@ -293,7 +293,7 @@ namespace FilesBackup.Services
             if (elevate)
                 psi.Verb = "runas";
 
-            Logger.Info($"アップデートを開始します: {CurrentVersion} → {Path.GetFileName(package)}（{installDir}）");
+            Logger.Info(L.F("アップデートを開始します: {0} → {1}（{2}）", CurrentVersion, Path.GetFileName(package), installDir));
             Process.Start(psi);
         }
 

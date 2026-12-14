@@ -14,7 +14,7 @@ namespace FilesBackup.Services
 
             // 失敗時に既存の正常なタスクまで消してしまわないよう、先に新しい定義を完全に組み立ててから上書き登録する
             TaskDefinition td = ts.NewTask();
-            td.RegistrationInfo.Description = "FilesBackup 定期バックアップタスク";
+            td.RegistrationInfo.Description = L.T("FilesBackup 定期バックアップタスク");
 
             // 予定時刻に PC が起動していなかった場合、起動後すぐに実行する
             td.Settings.StartWhenAvailable = true;
@@ -55,7 +55,7 @@ namespace FilesBackup.Services
                     break;
 
                 default:
-                    throw new InvalidOperationException("スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。");
+                    throw new InvalidOperationException(L.T("スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"));
             }
 
             td.Actions.Add(new ExecAction(exePath, "auto", null));
@@ -100,7 +100,7 @@ namespace FilesBackup.Services
 
                 DateTime? next = task.NextRunTime > new DateTime(2000, 1, 1) ? task.NextRunTime : null;
                 DateTime? last = task.LastRunTime > new DateTime(2000, 1, 1) ? task.LastRunTime : null;
-                string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? "最高特権" : "標準権限";
+                string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? L.T("最高特権") : L.T("標準権限");
                 string exe = task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path ?? "";
                 return new TaskStatusInfo(true, next, last, level, exe);
             }
