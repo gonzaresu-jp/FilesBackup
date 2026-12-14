@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <PackageReference Include="TaskScheduler" Version="2.12.2" />
+    <!-- アクセス権付きのミューテックス（SharedMutex）に必要。アプリ本体は WinForms の参照で含まれている -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
   </ItemGroup>
 
   <ItemGroup>

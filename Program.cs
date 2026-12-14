@@ -1,4 +1,4 @@
-using System.IO.Pipes;
+﻿using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using FilesBackup.Services;
@@ -56,6 +56,7 @@ namespace FilesBackup
 
             bool createdNew;
             bool elevatedOtherRunning = false;
+            bool restarting = args.Contains(RestartArg, StringComparer.OrdinalIgnoreCase);
             Mutex? mutex = null;
             try
             {
@@ -67,10 +68,28 @@ namespace FilesBackup
                 createdNew = false;
                 elevatedOtherRunning = true;
             }
+
+            // 管理者として動いているアプリから標準権限で再起動した場合（管理者運用モードの切り替えなど）は、
+            // 元のプロセスが終わってミューテックスが消えるまで待ってから作り直す
+            if (elevatedOtherRunning && restarting)
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(15);
+                while (DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(300);
+                    try
+                    {
+                        mutex = new Mutex(true, MutexName, out createdNew);
+                        elevatedOtherRunning = false;
+                        break;
+                    }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
             using var mutexGuard = mutex;
 
             // アプリ自身が再起動した場合は、元のプロセスが終了するのを待ってから起動する
-            if (!createdNew && !elevatedOtherRunning && mutex != null && args.Contains(RestartArg, StringComparer.OrdinalIgnoreCase))
+            if (!createdNew && !elevatedOtherRunning && mutex != null && restarting)
             {
                 try { createdNew = mutex.WaitOne(TimeSpan.FromSeconds(15)); }
                 catch (AbandonedMutexException) { createdNew = true; }

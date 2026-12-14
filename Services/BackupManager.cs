@@ -593,300 +593,300 @@ namespace FilesBackup.Services
 
             try
             {
-            while (stack.Count > 0 && !stoppedForSpace && !aborted)
-            {
-                ct.ThrowIfCancellationRequested();
-                _running.Wait(ct);
-
-                var entry = stack.Pop();
-                string rel = entry.Src;
-                string dstRel = entry.Dst;
-                bool isRoot = rel.Length == 0;
-                string srcDir = isRoot ? src : Path.Combine(src, rel);
-                string dstDir = isRoot ? dst : Path.Combine(dst, dstRel);
-
-                FileInfo[] files;
-                DirectoryInfo[] dirs;
-                try
+                while (stack.Count > 0 && !stoppedForSpace && !aborted)
                 {
-                    var di = new DirectoryInfo(srcDir);
-                    files = di.GetFiles("*", ListOptions);
-                    dirs = di.GetDirectories("*", ListOptions);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-                {
-                    if (isRoot)
-                        throw new IOException($"コピー元を読み取れません: {ex.Message}", ex);
+                    ct.ThrowIfCancellationRequested();
+                    _running.Wait(ct);
 
-                    // 接続が切れていたら再接続を待って読み直す
-                    var state = CheckConnection(src, dst, ct, ReportStatus);
-                    if (state == ConnectionState.Recovered) { stack.Push(entry); continue; }
-                    if (state == ConnectionState.Lost) { aborted = true; break; }
+                    var entry = stack.Pop();
+                    string rel = entry.Src;
+                    string dstRel = entry.Dst;
+                    bool isRoot = rel.Length == 0;
+                    string srcDir = isRoot ? src : Path.Combine(src, rel);
+                    string dstDir = isRoot ? dst : Path.Combine(dst, dstRel);
 
-                    c.UnreadableDirs++;
-                    Logger.Warn($"フォルダを読み取れません（スキップ）: {srcDir} - {ex.Message}");
-                    continue;   // 読めなかったフォルダは、ミラーでも削除対象にしない
-                }
-
-                if (isRoot)
-                    rootEntries = files.Length + dirs.Length;
-
-                // コピー先の同じフォルダを一度だけ読む（ファイルごとに問い合わせない）
-                Dictionary<string, FileInfo>? dstFiles = null;
-                DirectoryInfo[]? dstDirs = null;
-                bool mirrorHere = mirror;
-                var dstDirInfo = new DirectoryInfo(dstDir);
-                if (dstDirInfo.Exists)
-                {
+                    FileInfo[] files;
+                    DirectoryInfo[] dirs;
                     try
                     {
-                        dstFiles = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var f in dstDirInfo.GetFiles("*", ListOptions))
-                            dstFiles.TryAdd(f.Name, f);
-                        if (mirror)
-                            dstDirs = dstDirInfo.GetDirectories("*", ListOptions);
+                        var di = new DirectoryInfo(srcDir);
+                        files = di.GetFiles("*", ListOptions);
+                        dirs = di.GetDirectories("*", ListOptions);
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
                     {
+                        if (isRoot)
+                            throw new IOException($"コピー元を読み取れません: {ex.Message}", ex);
+
+                        // 接続が切れていたら再接続を待って読み直す
                         var state = CheckConnection(src, dst, ct, ReportStatus);
                         if (state == ConnectionState.Recovered) { stack.Push(entry); continue; }
                         if (state == ConnectionState.Lost) { aborted = true; break; }
 
-                        Logger.Warn($"コピー先フォルダを読み取れません: {dstDir} - {ex.Message}");
-                        dstFiles = null;
-                        mirrorHere = false;
-                    }
-                }
-
-                // ミラーで「コピー元にある」とみなす名前（変換後の名前も含む）
-                HashSet<string>? srcFileNames = mirrorHere && dstFiles != null
-                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    : null;
-
-                // 名前変換時の衝突（例: "foo." と "foo_" が同じ名前になる等）を防ぐための対応表
-                Dictionary<string, string>? fileNameMap = convertNames
-                    ? BuildSafeNameMap(files.Select(f => f.Name))
-                    : null;
-                Dictionary<string, string>? dirNameMap = convertNames
-                    ? BuildSafeNameMap(dirs.Select(d => d.Name))
-                    : null;
-
-                foreach (var file in files)
-                {
-                    c.Scanned++;
-
-                    string safeFileName = fileNameMap != null && fileNameMap.TryGetValue(file.Name, out var mappedFile)
-                        ? mappedFile
-                        : file.Name;
-
-                    if (srcFileNames != null)
-                    {
-                        srcFileNames.Add(file.Name);
-                        if (convertNames) srcFileNames.Add(safeFileName);
+                        c.UnreadableDirs++;
+                        Logger.Warn($"フォルダを読み取れません（スキップ）: {srcDir} - {ex.Message}");
+                        continue;   // 読めなかったフォルダは、ミラーでも削除対象にしない
                     }
 
-                    if (IsFileExcluded(file, c))
-                    {
-                        c.Skipped++;
-                        continue;
-                    }
+                    if (isRoot)
+                        rootEntries = files.Length + dirs.Length;
 
-                    // オンラインのみのファイルは、読むとダウンロードが始まるので既定ではスキップする
-                    if (!Options.DownloadOnlineOnlyFiles && IsOnlineOnly(file.Attributes))
+                    // コピー先の同じフォルダを一度だけ読む（ファイルごとに問い合わせない）
+                    Dictionary<string, FileInfo>? dstFiles = null;
+                    DirectoryInfo[]? dstDirs = null;
+                    bool mirrorHere = mirror;
+                    var dstDirInfo = new DirectoryInfo(dstDir);
+                    if (dstDirInfo.Exists)
                     {
-                        c.OnlineOnly++;
-                        c.Skipped++;
-                        continue;
-                    }
-
-                    // コピー先の名前：既にその名前であればそのまま、無ければ（変換する場合）使える名前に変える
-                    string dstName = file.Name;
-                    FileInfo? existing = null;
-                    dstFiles?.TryGetValue(file.Name, out existing);
-                    if (existing == null && convertNames && !safeFileName.Equals(file.Name, StringComparison.Ordinal))
-                    {
-                        dstName = safeFileName;
-                        dstFiles?.TryGetValue(safeFileName, out existing);
-                    }
-
-                    bool needsCopy;
-                    try
-                    {
-                        needsCopy = NeedsCopy(file, existing);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        c.Errors++;
-                        RecordError($"{file.FullName} -> {ex.Message}");
-                        continue;
-                    }
-
-                    if (needsCopy)
-                    {
-                        if (dstName != file.Name)
+                        try
                         {
-                            c.Renamed++;
-                            if (c.Renamed <= MaxLoggedErrorsPerTask)
-                                Logger.Info($"名前を変換して保存: {file.FullName} → {dstName}");
+                            dstFiles = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var f in dstDirInfo.GetFiles("*", ListOptions))
+                                dstFiles.TryAdd(f.Name, f);
+                            if (mirror)
+                                dstDirs = dstDirInfo.GetDirectories("*", ListOptions);
                         }
-                        chunk.Add(new PlanItem(
-                            isRoot ? file.Name : Path.Combine(rel, file.Name),
-                            isRoot ? dstName : Path.Combine(dstRel, dstName),
-                            file.Length, existing?.Length ?? 0));
-                        Interlocked.Add(ref c.PlannedBytes, file.Length);
-                        if (chunk.Count >= ChunkSize && !Flush())
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
-                            stoppedForSpace = true;
-                            break;
+                            var state = CheckConnection(src, dst, ct, ReportStatus);
+                            if (state == ConnectionState.Recovered) { stack.Push(entry); continue; }
+                            if (state == ConnectionState.Lost) { aborted = true; break; }
+
+                            Logger.Warn($"コピー先フォルダを読み取れません: {dstDir} - {ex.Message}");
+                            dstFiles = null;
+                            mirrorHere = false;
                         }
                     }
-                    else
+
+                    // ミラーで「コピー元にある」とみなす名前（変換後の名前も含む）
+                    HashSet<string>? srcFileNames = mirrorHere && dstFiles != null
+                        ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                        : null;
+
+                    // 名前変換時の衝突（例: "foo." と "foo_" が同じ名前になる等）を防ぐための対応表
+                    Dictionary<string, string>? fileNameMap = convertNames
+                        ? BuildSafeNameMap(files.Select(f => f.Name))
+                        : null;
+                    Dictionary<string, string>? dirNameMap = convertNames
+                        ? BuildSafeNameMap(dirs.Select(d => d.Name))
+                        : null;
+
+                    foreach (var file in files)
                     {
-                        c.Skipped++;
-                    }
+                        c.Scanned++;
 
-                    Report(BackupPhase.Scanning, file.FullName);
-                }
+                        string safeFileName = fileNameMap != null && fileNameMap.TryGetValue(file.Name, out var mappedFile)
+                            ? mappedFile
+                            : file.Name;
 
-                if (stoppedForSpace)
-                    break;
-
-                if (_connectionLost)
-                {
-                    aborted = true;
-                    break;
-                }
-
-                // ミラー：コピー先にだけあるファイル・フォルダを集める（削除は全コピー完了後）
-                if (srcFileNames != null && dstFiles != null)
-                {
-                    foreach (var kv in dstFiles)
-                    {
-                        if (!srcFileNames.Contains(kv.Key) && !IsProtectedFromMirror(kv.Value, Path.Combine(srcDir, kv.Key), isDirectory: false))
-                            mirrorFiles.Add(kv.Value.FullName);
-                    }
-
-                    if (dstDirs != null)
-                    {
-                        var srcDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var d in dirs)
+                        if (srcFileNames != null)
                         {
-                            srcDirNames.Add(d.Name);
-                            if (dirNameMap != null && dirNameMap.TryGetValue(d.Name, out var mappedDir))
-                                srcDirNames.Add(mappedDir);
+                            srcFileNames.Add(file.Name);
+                            if (convertNames) srcFileNames.Add(safeFileName);
                         }
-                        foreach (var dd in dstDirs)
-                        {
-                            if (!srcDirNames.Contains(dd.Name) && !IsProtectedFromMirror(dd, Path.Combine(srcDir, dd.Name), isDirectory: true))
-                                CollectMirrorSubtree(dd, Path.Combine(srcDir, dd.Name), mirrorFiles, mirrorDirs, ct);
-                        }
-                    }
-                }
 
-                foreach (var dir in dirs)
-                {
-                    if (IsDirExcluded(dir, c))
-                        continue;
-
-                    // リンクを辿る設定でも、先祖フォルダに戻る循環リンクは無限コピーになるためスキップする
-                    string childReal;
-                    IReadOnlyList<string> childAncestors;
-                    if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
-                    {
-                        string targetReal = ResolveRealPath(dir.FullName);
-                        if (IsSameOrInsideNormalized(entry.RealDir, targetReal) ||
-                            entry.Ancestors.Any(a => IsSameOrInsideNormalized(a, targetReal)))
+                        if (IsFileExcluded(file, c))
                         {
-                            c.LinksSkipped++;
-                            Logger.Warn($"循環するジャンクション/シンボリックリンクをスキップ: {dir.FullName} -> {targetReal}");
+                            c.Skipped++;
                             continue;
                         }
-                        childReal = targetReal;
-                        childAncestors = new List<string>(entry.Ancestors) { entry.RealDir, targetReal };
+
+                        // オンラインのみのファイルは、読むとダウンロードが始まるので既定ではスキップする
+                        if (!Options.DownloadOnlineOnlyFiles && IsOnlineOnly(file.Attributes))
+                        {
+                            c.OnlineOnly++;
+                            c.Skipped++;
+                            continue;
+                        }
+
+                        // コピー先の名前：既にその名前であればそのまま、無ければ（変換する場合）使える名前に変える
+                        string dstName = file.Name;
+                        FileInfo? existing = null;
+                        dstFiles?.TryGetValue(file.Name, out existing);
+                        if (existing == null && convertNames && !safeFileName.Equals(file.Name, StringComparison.Ordinal))
+                        {
+                            dstName = safeFileName;
+                            dstFiles?.TryGetValue(safeFileName, out existing);
+                        }
+
+                        bool needsCopy;
+                        try
+                        {
+                            needsCopy = NeedsCopy(file, existing);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            c.Errors++;
+                            RecordError($"{file.FullName} -> {ex.Message}");
+                            continue;
+                        }
+
+                        if (needsCopy)
+                        {
+                            if (dstName != file.Name)
+                            {
+                                c.Renamed++;
+                                if (c.Renamed <= MaxLoggedErrorsPerTask)
+                                    Logger.Info($"名前を変換して保存: {file.FullName} → {dstName}");
+                            }
+                            chunk.Add(new PlanItem(
+                                isRoot ? file.Name : Path.Combine(rel, file.Name),
+                                isRoot ? dstName : Path.Combine(dstRel, dstName),
+                                file.Length, existing?.Length ?? 0));
+                            Interlocked.Add(ref c.PlannedBytes, file.Length);
+                            if (chunk.Count >= ChunkSize && !Flush())
+                            {
+                                stoppedForSpace = true;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            c.Skipped++;
+                        }
+
+                        Report(BackupPhase.Scanning, file.FullName);
+                    }
+
+                    if (stoppedForSpace)
+                        break;
+
+                    if (_connectionLost)
+                    {
+                        aborted = true;
+                        break;
+                    }
+
+                    // ミラー：コピー先にだけあるファイル・フォルダを集める（削除は全コピー完了後）
+                    if (srcFileNames != null && dstFiles != null)
+                    {
+                        foreach (var kv in dstFiles)
+                        {
+                            if (!srcFileNames.Contains(kv.Key) && !IsProtectedFromMirror(kv.Value, Path.Combine(srcDir, kv.Key), isDirectory: false))
+                                mirrorFiles.Add(kv.Value.FullName);
+                        }
+
+                        if (dstDirs != null)
+                        {
+                            var srcDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var d in dirs)
+                            {
+                                srcDirNames.Add(d.Name);
+                                if (dirNameMap != null && dirNameMap.TryGetValue(d.Name, out var mappedDir))
+                                    srcDirNames.Add(mappedDir);
+                            }
+                            foreach (var dd in dstDirs)
+                            {
+                                if (!srcDirNames.Contains(dd.Name) && !IsProtectedFromMirror(dd, Path.Combine(srcDir, dd.Name), isDirectory: true))
+                                    CollectMirrorSubtree(dd, Path.Combine(srcDir, dd.Name), mirrorFiles, mirrorDirs, ct);
+                            }
+                        }
+                    }
+
+                    foreach (var dir in dirs)
+                    {
+                        if (IsDirExcluded(dir, c))
+                            continue;
+
+                        // リンクを辿る設定でも、先祖フォルダに戻る循環リンクは無限コピーになるためスキップする
+                        string childReal;
+                        IReadOnlyList<string> childAncestors;
+                        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            string targetReal = ResolveRealPath(dir.FullName);
+                            if (IsSameOrInsideNormalized(entry.RealDir, targetReal) ||
+                                entry.Ancestors.Any(a => IsSameOrInsideNormalized(a, targetReal)))
+                            {
+                                c.LinksSkipped++;
+                                Logger.Warn($"循環するジャンクション/シンボリックリンクをスキップ: {dir.FullName} -> {targetReal}");
+                                continue;
+                            }
+                            childReal = targetReal;
+                            childAncestors = new List<string>(entry.Ancestors) { entry.RealDir, targetReal };
+                        }
+                        else
+                        {
+                            childReal = Path.Combine(entry.RealDir, dir.Name);
+                            childAncestors = entry.Ancestors;
+                        }
+
+                        // フォルダ名も、コピー先に元の名前のフォルダが無ければ使える名前に変える
+                        string dstName = dir.Name;
+                        if (dirNameMap != null && dirNameMap.TryGetValue(dir.Name, out var safeDir) &&
+                            !safeDir.Equals(dir.Name, StringComparison.Ordinal) && !Directory.Exists(Path.Combine(dstDir, dir.Name)))
+                        {
+                            dstName = safeDir;
+                            if (!Directory.Exists(Path.Combine(dstDir, safeDir)))
+                                c.Renamed++;
+                        }
+
+                        stack.Push((isRoot ? dir.Name : Path.Combine(rel, dir.Name),
+                                    isRoot ? dstName : Path.Combine(dstRel, dstName),
+                                    childReal, childAncestors));
+                    }
+                }
+
+                // ---- 残りをコピー ----
+                if (!stoppedForSpace && !aborted && !Flush())
+                    stoppedForSpace = true;
+                if (_connectionLost)
+                    aborted = true;
+
+                if (aborted)
+                {
+                    tr.Status = "延期";
+                    tr.Message = "途中で接続が切れたため中断しました（次回の実行で続きからコピーします）";
+                    c.Errors++;
+                    RecordError($"{taskLabel}: {tr.Message}");
+                    Logger.Warn($"中断（接続が切れました）: {src} -> {dst}");
+                }
+
+                // ---- ミラー削除（コピーが最後まで成功した場合のみ）----
+                if (mirror && !stoppedForSpace && !aborted)
+                {
+                    if (rootEntries == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
+                    {
+                        Logger.Warn($"コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {src}");
+                        RecordError($"コピー元が空のためミラー削除を中止: {src}");
+                        c.Errors++;
                     }
                     else
                     {
-                        childReal = Path.Combine(entry.RealDir, dir.Name);
-                        childAncestors = entry.Ancestors;
+                        DeleteMirrorExtras(dst, versionDir, mirrorFiles, mirrorDirs, dryRun, c, ct, Report);
                     }
-
-                    // フォルダ名も、コピー先に元の名前のフォルダが無ければ使える名前に変える
-                    string dstName = dir.Name;
-                    if (dirNameMap != null && dirNameMap.TryGetValue(dir.Name, out var safeDir) &&
-                        !safeDir.Equals(dir.Name, StringComparison.Ordinal) && !Directory.Exists(Path.Combine(dstDir, dir.Name)))
-                    {
-                        dstName = safeDir;
-                        if (!Directory.Exists(Path.Combine(dstDir, safeDir)))
-                            c.Renamed++;
-                    }
-
-                    stack.Push((isRoot ? dir.Name : Path.Combine(rel, dir.Name),
-                                isRoot ? dstName : Path.Combine(dstRel, dstName),
-                                childReal, childAncestors));
                 }
-            }
 
-            // ---- 残りをコピー ----
-            if (!stoppedForSpace && !aborted && !Flush())
-                stoppedForSpace = true;
-            if (_connectionLost)
-                aborted = true;
+                // ---- 古い版の整理 ----
+                if (Options.KeepVersions && !dryRun && !aborted)
+                    PruneVersions(dst, Options.VersionRetentionDays);
 
-            if (aborted)
-            {
-                tr.Status = "延期";
-                tr.Message = "途中で接続が切れたため中断しました（次回の実行で続きからコピーします）";
-                c.Errors++;
-                RecordError($"{taskLabel}: {tr.Message}");
-                Logger.Warn($"中断（接続が切れました）: {src} -> {dst}");
-            }
+                if (string.IsNullOrEmpty(tr.Status))
+                    tr.Status = c.Errors > 0 ? "完了（エラーあり）" : "完了";
+                var notes = new List<string>();
+                if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
+                if (c.UnsupportedNames > 0)
+                    notes.Add($"コピー先で使えない名前のファイル {c.UnsupportedNames:N0} 件（NAS などは名前の長さや使える文字に制限があります）");
+                if (c.Renamed > 0)
+                    notes.Add($"名前を変換して保存 {c.Renamed:N0} 件（NAS で使えない名前のため。変換内容はログに記録）");
+                if (c.OnlineOnly > 0)
+                    notes.Add($"オンラインのみのファイル {c.OnlineOnly:N0} 件をスキップ（クラウドから未ダウンロード）");
+                if (c.Versioned > 0)
+                    notes.Add($"前の版を {c.Versioned:N0} 件保存（{VersionsFolderName}）");
+                if (c.UnreadableDirs > 0)
+                    notes.Add($"読み取れないフォルダ {c.UnreadableDirs:N0} 件をスキップ");
+                if (c.Errors > MaxLoggedErrorsPerTask)
+                    notes.Add($"エラーが多いため、ログには先頭 {MaxLoggedErrorsPerTask} 件だけ詳細を記録");
+                tr.Message = string.Join(" / ", notes);
 
-            // ---- ミラー削除（コピーが最後まで成功した場合のみ）----
-            if (mirror && !stoppedForSpace && !aborted)
-            {
-                if (rootEntries == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
-                {
-                    Logger.Warn($"コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {src}");
-                    RecordError($"コピー元が空のためミラー削除を中止: {src}");
-                    c.Errors++;
-                }
-                else
-                {
-                    DeleteMirrorExtras(dst, versionDir, mirrorFiles, mirrorDirs, dryRun, c, ct, Report);
-                }
-            }
-
-            // ---- 古い版の整理 ----
-            if (Options.KeepVersions && !dryRun && !aborted)
-                PruneVersions(dst, Options.VersionRetentionDays);
-
-            if (string.IsNullOrEmpty(tr.Status))
-                tr.Status = c.Errors > 0 ? "完了（エラーあり）" : "完了";
-            var notes = new List<string>();
-            if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
-            if (c.UnsupportedNames > 0)
-                notes.Add($"コピー先で使えない名前のファイル {c.UnsupportedNames:N0} 件（NAS などは名前の長さや使える文字に制限があります）");
-            if (c.Renamed > 0)
-                notes.Add($"名前を変換して保存 {c.Renamed:N0} 件（NAS で使えない名前のため。変換内容はログに記録）");
-            if (c.OnlineOnly > 0)
-                notes.Add($"オンラインのみのファイル {c.OnlineOnly:N0} 件をスキップ（クラウドから未ダウンロード）");
-            if (c.Versioned > 0)
-                notes.Add($"前の版を {c.Versioned:N0} 件保存（{VersionsFolderName}）");
-            if (c.UnreadableDirs > 0)
-                notes.Add($"読み取れないフォルダ {c.UnreadableDirs:N0} 件をスキップ");
-            if (c.Errors > MaxLoggedErrorsPerTask)
-                notes.Add($"エラーが多いため、ログには先頭 {MaxLoggedErrorsPerTask} 件だけ詳細を記録");
-            tr.Message = string.Join(" / ", notes);
-
-            Report(BackupPhase.Copying, "", force: true);
-            Logger.Info($"完了: コピー{c.Copied}件, スキップ{c.Skipped}件" +
-                        (mirror ? $", 削除{c.Deleted}件" : "") +
-                        (c.LinksSkipped > 0 ? $", リンク除外{c.LinksSkipped}件" : "") +
-                        (c.UnreadableDirs > 0 ? $", 読取不可フォルダ{c.UnreadableDirs}件" : "") +
-                        (c.Versioned > 0 ? $", 前の版を保存{c.Versioned}件" : "") +
-                        (c.OnlineOnly > 0 ? $", オンラインのみ{c.OnlineOnly}件" : "") +
-                        (c.Renamed > 0 ? $", 名前変換{c.Renamed}件" : "") +
-                        (dryRun ? "（プレビュー）" : ""));
+                Report(BackupPhase.Copying, "", force: true);
+                Logger.Info($"完了: コピー{c.Copied}件, スキップ{c.Skipped}件" +
+                            (mirror ? $", 削除{c.Deleted}件" : "") +
+                            (c.LinksSkipped > 0 ? $", リンク除外{c.LinksSkipped}件" : "") +
+                            (c.UnreadableDirs > 0 ? $", 読取不可フォルダ{c.UnreadableDirs}件" : "") +
+                            (c.Versioned > 0 ? $", 前の版を保存{c.Versioned}件" : "") +
+                            (c.OnlineOnly > 0 ? $", オンラインのみ{c.OnlineOnly}件" : "") +
+                            (c.Renamed > 0 ? $", 名前変換{c.Renamed}件" : "") +
+                            (dryRun ? "（プレビュー）" : ""));
             }
             finally
             {

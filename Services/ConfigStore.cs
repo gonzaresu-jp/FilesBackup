@@ -1,4 +1,4 @@
-using System.Text.Encodings.Web;
+﻿using System.Text.Encodings.Web;
 using System.Text.Json;
 using FilesBackup.Models;
 
@@ -117,8 +117,16 @@ namespace FilesBackup.Services
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             string temp = $"{path}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(value, WriteOptions));
-            File.Move(temp, path, overwrite: true);
+            try
+            {
+                File.WriteAllText(temp, JsonSerializer.Serialize(value, WriteOptions));
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                // 失敗した場合に、一時ファイルが毎回別名で溜まらないようにする
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            }
         }
     }
 }

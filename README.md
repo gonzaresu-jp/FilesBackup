@@ -1,10 +1,11 @@
-# FilesBackup
+﻿# FilesBackup
 
 [![CI](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml/badge.svg)](https://github.com/gonzaresu-jp/FilesBackup/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/gonzaresu-jp/FilesBackup)](https://github.com/gonzaresu-jp/FilesBackup/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **Windows PC でフォルダを定期的にバックアップ**するためのソフトウェアです。
 
 コピー元からコピー先へ、新しいファイル・更新されたファイルだけをコピーします（差分コピー）。
+コピー元の方が新しい（更新日時の差が 2 秒を超える）ファイルと、大きさが違うファイルをコピーします。大きさが違えば、コピー先の方が新しくても上書きします（世代管理がオンなら、上書き前のファイルは前の版として残ります）。
 Windows のタスク スケジューラに登録して、毎日・毎週・起動時に自動で実行できます。
 
 > ⚠️ 個人用に作っているソフトウェアです。大切なデータの唯一のバックアップ手段にはせず、
@@ -264,7 +265,7 @@ README の画面写真は、サンプルの設定を入れたフォルダを `FI
 アプリのアイコン（`Assets\app.ico`）は、画面のロゴと同じ図形から作っています。作り直すときは次のように実行します。
 
 ```powershell
-.\bin\Release\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
+.\bin\Release\net8.0-windows\FilesBackup.exe --make-icon Assets\app.ico
 ```
 
 ## 🚀 リリースの公開（自動アップデートの配信）
