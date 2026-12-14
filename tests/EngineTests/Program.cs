@@ -642,6 +642,23 @@ internal static class Program
         var reloaded = Logger.LoadHistory().Last();
         Check(reloaded.Errors == 5000 && reloaded.ErrorMessages.Count == 100, $"エラー内容は先頭100件だけ保存（{reloaded.ErrorMessages.Count}）");
 
+        // ログのフォルダが作れなくても、ログの書き込みは例外を出さない（バックアップを止めない）
+        string logDir = AppPaths.LogDir, moved = logDir + "_moved";
+        Directory.Move(logDir, moved);
+        File.WriteAllText(logDir, "ログのフォルダと同じ名前のファイル");
+        try
+        {
+            bool threw = false;
+            try { Logger.Info("書けないログ"); Logger.Error("書けないログ", new Exception("x")); }
+            catch { threw = true; }
+            Check(!threw, "ログが書けなくても例外を出さない");
+        }
+        finally
+        {
+            File.Delete(logDir);
+            Directory.Move(moved, logDir);
+        }
+
         // 旧バージョンが書いた肥大化した履歴（エラー内容を全件保存）を整理する
         int count = Logger.LoadHistory().Count;
         var bloated = Logger.LoadHistory();

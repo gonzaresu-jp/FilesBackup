@@ -34,9 +34,18 @@ namespace FilesBackup.Services
         {
             lock (_lock)
             {
-                Directory.CreateDirectory(AppPaths.LogDir);
+                // ログが書けなくても呼び出し元（バックアップの処理）を止めないよう、例外は外に出さない
+                string path;
+                try
+                {
+                    Directory.CreateDirectory(AppPaths.LogDir);
+                    path = GetLogPath();
+                }
+                catch
+                {
+                    return;
+                }
                 var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}" + Environment.NewLine;
-                string path = GetLogPath();
 
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
