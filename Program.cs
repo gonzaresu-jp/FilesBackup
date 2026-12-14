@@ -166,6 +166,9 @@ namespace FilesBackup
 
                     // スリープ復帰直後や NAS の起動待ちで、ネットワークの共有にすぐつながらないことがあるので少し待つ
                     NetworkWait = TimeSpan.FromMinutes(10),
+
+                    // 暗号化アーカイブ（間隔が来たときだけ作る）
+                    Archive = ConfigStore.LoadArchive(),
                 };
                 manager.ApplyIgnore(ConfigStore.LoadIgnore());
 
@@ -196,6 +199,22 @@ namespace FilesBackup
                 text = ex.Message;
                 icon = ToolTipIcon.Error;
                 exitCode = 1;
+            }
+
+            // 失敗・しばらく成功していないときは、通知の内容をそちらにする（メールの設定があれば送る）
+            try
+            {
+                var notice = AlertService.CheckAndRecord(sendEmail: true);
+                if (notice != null)
+                {
+                    title = notice.Title;
+                    text = notice.Body;
+                    icon = ToolTipIcon.Warning;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("失敗の通知を確認できませんでした", ex);
             }
 
             try

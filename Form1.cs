@@ -9,7 +9,7 @@ using FilesBackup.UI;
 
 namespace FilesBackup
 {
-    public class Form1 : Form
+    public partial class Form1 : Form
     {
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -117,7 +117,7 @@ namespace FilesBackup
         private ThemedLabel lblIgnoreHint = null!;
         private Card cardIgnoreList = null!;
         private ListBox lstIgnore = null!;
-        private ToggleSwitch tglHidden = null!, tglLinks = null!;
+        private ToggleSwitch tglHidden = null!, tglLinks = null!, tglTaskArchive = null!;
         private ModernButton btnSaveIgnore = null!;
 
         // ---- 設定 ----
@@ -160,6 +160,7 @@ namespace FilesBackup
                     if (!Visible && !_backupRunning) MemoryTrimmer.Trim();
                 };
                 _updateTimer.Start();
+                StartHealthMonitor();
             }
         }
 
@@ -247,6 +248,7 @@ namespace FilesBackup
             rail = new NavRail { Dock = DockStyle.Left, Width = S(76) };
             rail.Add("backup", Glyph.Home, "バックアップ");
             rail.Add("history", Glyph.History, "履歴");
+            rail.Add("restore", Glyph.Sync, "復元");
             rail.Add("schedule", Glyph.Calendar, "スケジュール");
             rail.Add("ignore", Glyph.Filter, "除外設定");
             rail.Add("theme", Theme.IsDark ? Glyph.Sun : Glyph.Moon, Theme.IsDark ? "ライトモードにする" : "ダークモードにする", bottom: true);
@@ -268,10 +270,13 @@ namespace FilesBackup
             AddView("overview", BuildOverview());
             AddView("task", BuildTaskEditor());
             AddView("history", BuildHistory());
+            AddView("restore", BuildRestore());
             AddView("schedule", BuildSchedule());
             AddView("ignore", BuildIgnore());
             AddView("settings:general", BuildSettingsGeneral());
             AddView("settings:protection", BuildSettingsProtection());
+            AddView("settings:notify", BuildSettingsNotify());
+            AddView("settings:archive", BuildSettingsArchive());
             AddView("settings:storage", BuildSettingsStorage());
             AddView("settings:transfer", BuildSettingsTransfer());
             AddView("settings:privilege", BuildSettingsPrivilege());
@@ -294,7 +299,7 @@ namespace FilesBackup
         /// </summary>
         private void ReleaseUiIfIdle()
         {
-            if (!_uiBuilt || _backupRunning || _startingBackup || _updating || Visible || _screenshotDir != null) return;
+            if (!_uiBuilt || _backupRunning || _startingBackup || _updating || _restoring || _archiving || Visible || _screenshotDir != null) return;
 
             CaptureScheduleUi();
             SuspendLayout();
@@ -466,6 +471,7 @@ namespace FilesBackup
             {
                 "backup" => "overview",
                 "history" => "all",
+                "restore" => _restoreTask >= 0 ? $"task:{_restoreTask}" : FirstRestoreKey(),
                 "schedule" => _schedule.Frequency,
                 "ignore" => "all",
                 "settings" => "general",
@@ -501,6 +507,22 @@ namespace FilesBackup
                     FillHistory();
                     ShowView("history");
                     break;
+
+                case "restore":
+                {
+                    _sideKey = sideKey ?? FirstRestoreKey();
+                    ShowView("restore");
+                    if (_sideKey.StartsWith("task:") && int.TryParse(_sideKey[5..], out int restoreIndex) && restoreIndex < _tasks.Count)
+                    {
+                        if (restoreIndex != _restoreTask || lvRestore.Items.Count == 0)
+                            _ = LoadRestoreTaskAsync(restoreIndex);
+                    }
+                    else
+                    {
+                        lblRestoreStatus.Text = "左の一覧から、戻すバックアップを選んでください";
+                    }
+                    break;
+                }
 
                 case "schedule":
                     _sideKey = _schedule.Frequency;
@@ -576,6 +598,10 @@ namespace FilesBackup
                     break;
                 }
 
+                case "restore":
+                    side.SetEntries("復元", RestoreSideEntries(), _sideKey);
+                    break;
+
                 case "schedule":
                 {
                     var st = _taskStatus;
@@ -618,6 +644,10 @@ namespace FilesBackup
                         SideEntry.Item("update", Glyph.Download, "アップデート", _update != null ? "新しい版" : "",
                             countColor: _update != null ? Theme.Accent : null),
                         SideEntry.Item("protection", Glyph.History, "保護とネットワーク", _options.KeepVersions ? "" : "オフ"),
+                        SideEntry.Item("notify", Glyph.Warning, "通知",
+                            _health?.Level == AlertService.Level.Problem ? "要確認" : "",
+                            countColor: _health?.Level == AlertService.Level.Problem ? Theme.Warning : null),
+                        SideEntry.Item("archive", Glyph.Shield, "暗号化アーカイブ", ConfigStore.LoadArchive().Enabled ? "" : "オフ"),
                         SideEntry.Item("storage", Glyph.Storage, "保存先", AppPaths.IsMachineMode ? "共通" : ""),
                         SideEntry.Item("transfer", Glyph.Export, "インポート/エクスポート"),
                         SideEntry.Item("privilege", Glyph.Shield, "実行権限", IsElevated ? "管理者" : ""),
@@ -647,6 +677,10 @@ namespace FilesBackup
 
                 case "history":
                     Navigate("history", key);
+                    break;
+
+                case "restore":
+                    if (key.StartsWith("task:")) Navigate("restore", key);
                     break;
 
                 case "schedule":
@@ -889,7 +923,16 @@ namespace FilesBackup
             rowDst.AddFill(inDst).AddRight(Btn("フォルダを選択", Glyph.Folder, click: (s, e) => PickFolder(inDst)));
             lblTaskWarn = Label("", height: 22);
             lblTaskInfo = Label("", ThemedLabel.Style.Small, 20);
-            folders.Add(Label("コピー元", ThemedLabel.Style.Small, 20), rowSrc, Label("コピー先", ThemedLabel.Style.Small, 20), rowDst, lblTaskWarn, lblTaskInfo);
+            tglTaskArchive = Toggle("暗号化 ZIP でも保存する",
+                "「設定」→「暗号化アーカイブ」の保存先に、このコピー元をパスワード付きの ZIP として定期的に保存します");
+            tglTaskArchive.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
+                _tasks[_taskIndex].Archive = tglTaskArchive.Checked;
+                MarkTasksDirty();
+                UpdateArchiveTargets();
+            };
+            folders.Add(Label("コピー元", ThemedLabel.Style.Small, 20), rowSrc, Label("コピー先", ThemedLabel.Style.Small, 20), rowDst, lblTaskWarn, lblTaskInfo, tglTaskArchive);
             page.Controls.Add(folders);
 
             var last = new Card("前回の結果");
@@ -920,6 +963,7 @@ namespace FilesBackup
             _loading = true;
             inSrc.Value = task.Source;
             inDst.Value = task.Destination;
+            tglTaskArchive.Checked = task.Archive;
             _loading = false;
 
             UpdateTaskHeader();
@@ -1337,6 +1381,7 @@ namespace FilesBackup
                     _history = Logger.LoadHistory();
                     UpdateTiles();
                     RefreshSide();
+                    _ = CheckHealthAsync();
                 }
                 await ShowResultAsync(result, dryRun);
             }
@@ -2258,6 +2303,9 @@ namespace FilesBackup
 
         private static readonly int[] RetentionChoices = { 7, 14, 30, 60, 90, 180, 365 };
 
+        private static readonly int[] ScrubChoices = { 0, 7, 14, 30, 90 };
+        private static readonly long[] SpeedChoices = { 0, 1L << 20, 5L << 20, 10L << 20, 25L << 20, 50L << 20, 100L << 20 };
+
         private Control BuildSettingsProtection()
         {
             var page = NewPage();
@@ -2309,12 +2357,34 @@ namespace FilesBackup
             cloud.Add(tglOnline);
             page.Controls.Add(cloud);
 
+            // 使用中のファイル
+            var locked = new Card("使用中のファイル", "Outlook のデータファイルや開いたままの Excel など、ほかのアプリがロックしているファイルです");
+            var tglShadow = Toggle("使用中のファイルを、スナップショット（ボリューム シャドウ コピー）から読む",
+                "管理者権限で動くとき（スケジュールの自動実行は最高特権）だけ使えます。ロックされたファイルに出会ったときに作り、終わったら削除します");
+            locked.Add(tglShadow);
+            page.Controls.Add(locked);
+
             // 検証
             var verify = new Card("コピーの確認");
             var tglVerify = Toggle("コピーした後に、内容が一致するか確かめる",
                 "コピー元とコピー先を読み直して SHA-256 で比べます。確実になりますが、コピーにかかる時間が増えます");
-            verify.Add(tglVerify);
+            var cmbScrub = Combo(ScrubChoices.Select(n => n == 0 ? "しない" : $"{n} 回で一巡"), 130);
+            var scrubRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
+            scrubRow.AddLeft(Label("保存先の定期検証", width: 140));
+            scrubRow.AddLeft(cmbScrub);
+            scrubRow.AddFill(Label("実行のたびに一部のファイルを読み直し、保存後に壊れていないか確かめます（違えばコピーし直す）", ThemedLabel.Style.Small, 20));
+            verify.Add(tglVerify, scrubRow);
             page.Controls.Add(verify);
+
+            // 速さ
+            var speed = new Card("コピーの速さ", "Wi-Fi 経由の NAS などで、回線を使い切らないように上限を決められます");
+            var cmbSpeed = Combo(SpeedChoices.Select(b => b == 0 ? "上限なし" : $"{b / (1024 * 1024)} MB/秒"), 130);
+            var speedRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
+            speedRow.AddLeft(Label("速さの上限", width: 140));
+            speedRow.AddLeft(cmbSpeed);
+            speedRow.AddFill(Label("すべてのコピーの合計の速さです", ThemedLabel.Style.Small, 20));
+            speed.Add(speedRow);
+            page.Controls.Add(speed);
 
             _loading = true;
             tglVersions.Checked = _options.KeepVersions;
@@ -2324,8 +2394,27 @@ namespace FilesBackup
             tglNames.Checked = _options.FixUnsupportedNames;
             tglOnline.Checked = _options.DownloadOnlineOnlyFiles;
             tglVerify.Checked = _options.VerifyAfterCopy;
+            tglShadow.Checked = _options.UseShadowCopy;
+            int scrubIdx = Array.IndexOf(ScrubChoices, _options.ScrubCycle);
+            cmbScrub.SelectedIndex = scrubIdx >= 0 ? scrubIdx : 0;
+            int speedIdx = Array.IndexOf(SpeedChoices, _options.MaxBytesPerSecond);
+            cmbSpeed.SelectedIndex = speedIdx >= 0 ? speedIdx : 0;
             ShowDrives();
             _loading = false;
+
+            tglShadow.CheckedChanged += (s, e) => { if (!_loading) { _options.UseShadowCopy = tglShadow.Checked; SaveOptions(); } };
+            cmbScrub.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading || cmbScrub.SelectedIndex < 0) return;
+                _options.ScrubCycle = ScrubChoices[cmbScrub.SelectedIndex];
+                SaveOptions();
+            };
+            cmbSpeed.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading || cmbSpeed.SelectedIndex < 0) return;
+                _options.MaxBytesPerSecond = SpeedChoices[cmbSpeed.SelectedIndex];
+                SaveOptions();
+            };
 
             tglVersions.CheckedChanged += (s, e) =>
             {
@@ -2454,6 +2543,8 @@ namespace FilesBackup
             return page;
         }
 
+        private const string KofiUrl = "https://ko-fi.com/T2F6280SIU";
+
         private Control BuildSettingsAbout()
         {
             var page = NewPage();
@@ -2464,6 +2555,7 @@ namespace FilesBackup
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
             row.AddFill(Label($"バージョン {version?.ToString(3)}", height: 24));
             row.AddRight(Btn("GitHub を開く", Glyph.Link, click: (s, e) => OpenUrl(GitHubUrl)));
+            row.AddRight(Btn("Ko-fi で支援する", Glyph.Link, click: (s, e) => OpenUrl(KofiUrl)));
             card.Add(row,
                 Label($"設定・ログ・履歴: {AppPaths.DataDir}", ThemedLabel.Style.Small, 20),
                 Label($"実行ファイル: {Application.ExecutablePath}", ThemedLabel.Style.Small, 20));
@@ -2817,6 +2909,9 @@ namespace FilesBackup
             if (_appSettings.AutoCheckUpdates)
                 await CheckForUpdatesAsync(manual: false);
 
+            // 失敗・しばらく成功していない状態なら、トレイのアイコンを警告表示にして知らせる
+            await CheckHealthAsync();
+
             // 起動時の処理で使ったメモリを返す（トレイ常駐で待機するだけなので）
             if (!Visible) MemoryTrimmer.Trim();
         }
@@ -3052,6 +3147,9 @@ namespace FilesBackup
                 ("history", "all", "history.png"),
                 ("settings", "storage", "settings.png"),
                 ("settings", "protection", "protection.png"),
+                ("restore", "task:0", "restore.png"),
+                ("settings", "notify", "notify.png"),
+                ("settings", "archive", "archive.png"),
             };
 
             Theme.Set(false);
@@ -3059,6 +3157,7 @@ namespace FilesBackup
             foreach (var shot in shots)
             {
                 Navigate(shot.Page, shot.Key);
+                if (shot.Page == "restore") await Task.Delay(1500);   // 一覧は別のスレッドで読み込む
                 await SaveWindowImageAsync(Path.Combine(dir, shot.File));
             }
 

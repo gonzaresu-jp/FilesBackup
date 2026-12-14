@@ -1,4 +1,4 @@
-using System.Security.AccessControl;
+﻿using System.Security.AccessControl;
 using System.Security.Principal;
 
 namespace FilesBackup.Services
@@ -43,6 +43,11 @@ namespace FilesBackup.Services
         public static string IgnoreConfigPath => Path.Combine(ConfigDir, "ignore_config.json");
         public static string ScheduleConfigPath => Path.Combine(ConfigDir, "schedule_config.json");
         public static string OptionsConfigPath => Path.Combine(ConfigDir, "options_config.json");
+        public static string AlertConfigPath => Path.Combine(ConfigDir, "alert_config.json");
+        public static string ArchiveConfigPath => Path.Combine(ConfigDir, "archive_config.json");
+
+        /// <summary>通知済みの状態（自動実行と画面の両方が書くので、管理者運用モードでも書き込める Logs に置く）</summary>
+        public static string AlertStatePath => Path.Combine(LogDir, "alert_state.json");
 
         /// <summary>アプリ自体の設定（常駐・更新）は、管理者運用モードでもユーザーごとに保存する</summary>
         public static string AppSettingsPath => Path.Combine(OverrideDir ?? UserDataDir, "app_settings.json");
@@ -70,7 +75,7 @@ namespace FilesBackup.Services
             "schedule_config.json",
         };
 
-        private static readonly string[] ConfigFiles = LegacyFiles.Append("options_config.json").ToArray();
+        private static readonly string[] ConfigFiles = LegacyFiles.Concat(new[] { "options_config.json", "alert_config.json", "archive_config.json" }).ToArray();
 
         /// <summary>
         /// 旧保存先の設定を新しい保存先へコピーする（新しい側に既にあるファイルは上書きしない）。

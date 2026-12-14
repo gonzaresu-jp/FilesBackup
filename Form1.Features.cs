@@ -1,0 +1,781 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using FilesBackup.Models;
+using FilesBackup.Services;
+using FilesBackup.UI;
+
+namespace FilesBackup
+{
+    /// <summary>
+    /// 2.5.0 で追加した画面と常駐中の処理：失敗の通知（トレイの警告表示・メール）、復元、暗号化アーカイブ
+    /// </summary>
+    public partial class Form1
+    {
+        // ================================================================
+        // 失敗の通知（トレイの警告表示）
+        // ================================================================
+
+        private readonly System.Windows.Forms.Timer _healthTimer = new() { Interval = 10 * 60 * 1000 };
+        private Icon? _warnIcon;
+        private bool _healthChecking;
+        private AlertService.Health? _health;
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        private void StartHealthMonitor()
+        {
+            _healthTimer.Tick += async (s, e) => await CheckHealthAsync();
+            _healthTimer.Start();
+        }
+
+        /// <summary>履歴から状態を確かめ、トレイのアイコンを切り替える。まだ知らせていない問題があれば通知する</summary>
+        private async Task CheckHealthAsync()
+        {
+            if (_healthChecking || _screenshotDir != null) return;
+            _healthChecking = true;
+            try
+            {
+                var (health, notice, config) = await Task.Run(() =>
+                {
+                    var n = AlertService.CheckAndRecord(sendEmail: true);
+                    var cfg = ConfigStore.LoadAlert();
+                    var h = AlertService.Evaluate(Logger.LoadHistory(), cfg, DateTime.Now);
+                    return (h, n, cfg);
+                });
+                if (IsDisposed) return;
+
+                ApplyHealth(health, config.NotifyOnFailure);
+                if (notice != null)
+                {
+                    string body = notice.Body.Length > 200 ? notice.Body[..200] + "…" : notice.Body;
+                    ShowBalloon(notice.Title, body, ToolTipIcon.Warning, () =>
+                    {
+                        ShowWindow();
+                        Navigate("history", "warn");
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("バックアップの状態を確認できませんでした", ex);
+            }
+            finally
+            {
+                _healthChecking = false;
+                if (!Visible && !_backupRunning) MemoryTrimmer.Trim();   // 常駐中に履歴を読んだ分のメモリを返す
+            }
+        }
+
+        private void ApplyHealth(AlertService.Health health, bool showWarning)
+        {
+            _health = health;
+            if (trayIcon == null) return;
+
+            bool problem = showWarning && health.Level == AlertService.Level.Problem;
+            trayIcon.Icon = problem ? (_warnIcon ??= CreateWarningIcon()) : _appIcon;
+            string text = problem ? $"FilesBackup - 要確認: {health.Title}" : "FilesBackup";
+            trayIcon.Text = text.Length > 63 ? text[..62] + "…" : text;
+            if (_uiBuilt && _page == "settings") RefreshSide();
+        }
+
+        /// <summary>アプリのアイコンの右下に、警告の印を付けたアイコン</summary>
+        private Icon CreateWarningIcon()
+        {
+            const int size = 32;
+            using var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var baseIcon = new Icon(_appIcon, size, size))
+                    g.DrawIcon(baseIcon, new Rectangle(0, 0, size, size));
+                var badge = new Rectangle(15, 15, 17, 17);
+                using (var fill = new SolidBrush(Color.FromArgb(232, 128, 0)))
+                    g.FillEllipse(fill, badge);
+                using (var pen = new Pen(Color.White, 1.5f))
+                    g.DrawEllipse(pen, badge);
+                using var font = new Font("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
+                using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString("!", font, Brushes.White, new RectangleF(badge.X, badge.Y + 0.5f, badge.Width, badge.Height), sf);
+            }
+
+            IntPtr h = bmp.GetHicon();
+            try
+            {
+                using var temp = Icon.FromHandle(h);
+                return (Icon)temp.Clone();
+            }
+            finally
+            {
+                DestroyIcon(h);
+            }
+        }
+
+        // ================================================================
+        // 設定：通知
+        // ================================================================
+
+        private static readonly int[] StaleChoices = { 0, 1, 2, 3, 7, 14 };
+
+        private Control BuildSettingsNotify()
+        {
+            var page = NewPage();
+            page.Controls.Add(new PageHeader("通知", "バックアップが失敗したときや、しばらく成功していないときに知らせます"));
+            var cfg = ConfigStore.LoadAlert();
+
+            var basic = new Card("失敗の通知", "常駐中のアプリと、スケジュールの自動実行の両方が確かめます");
+            var tglNotify = Toggle("失敗・延期したときに Windows の通知を出す",
+                "トレイのアイコンにも警告の印を付けます。問題が解決する（次の回が成功する）まで印は消えません");
+            var cmbStale = Combo(StaleChoices.Select(d => d == 0 ? "知らせない" : $"{d} 日"), 130);
+            var staleRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
+            staleRow.AddLeft(Label("成功していない期間", width: 150));
+            staleRow.AddLeft(cmbStale);
+            staleRow.AddFill(Label("この期間、1回も成功しなければ知らせます（PC の電源が切れていた場合など）", ThemedLabel.Style.Small, 20));
+            var tglFileErrors = Toggle("ファイル単位のエラーがある回も、失敗として知らせる",
+                "使用中のファイル・NAS で使えない名前など。オフ（おすすめ）では、延期・容量不足・設定ごとのエラーだけ知らせます");
+            var lblHealth = Label("", ThemedLabel.Style.Small, 40);
+            basic.Add(tglNotify, staleRow, tglFileErrors, lblHealth);
+            page.Controls.Add(basic);
+
+            var mail = new Card("メールでも知らせる", "PC から離れていても気づけるように、SMTP でメールを送ります");
+            var tglMail = Toggle("失敗したときにメールを送る");
+            ModernInput Input(string placeholder, string value) => new() { Height = S(36), Placeholder = placeholder, Value = value };
+            var inHost = Input("例: smtp.gmail.com", cfg.SmtpHost);
+            var inPort = Input("587", cfg.SmtpPort.ToString());
+            var tglSsl = Toggle("暗号化して送る（STARTTLS / SSL）");
+            var inUser = Input("ユーザー名（多くはメールアドレス）", cfg.SmtpUser);
+            var inPass = Input(string.IsNullOrEmpty(cfg.SmtpPasswordProtected) ? "パスワード" : "（保存済み。変える場合だけ入力）", "");
+            inPass.Box.UseSystemPasswordChar = true;
+            var inFrom = Input("送信元（空ならユーザー名）", cfg.MailFrom);
+            var inTo = Input("宛先（複数はカンマ区切り）", cfg.MailTo);
+
+            RowPanel Row(string label, Control input, int labelWidth = 120)
+            {
+                var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
+                row.AddLeft(Label(label, width: labelWidth));
+                row.AddFill(input);
+                return row;
+            }
+            var hostRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            hostRow.AddLeft(Label("SMTP サーバー", width: 120));
+            inPort.Width = S(80);
+            hostRow.AddRight(inPort);
+            hostRow.AddRight(Label("ポート", width: 50));
+            hostRow.AddFill(inHost);
+
+            var lblMail = Label("", ThemedLabel.Style.Small, 20);
+            var mailButtons = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            AlertConfig Collect()
+            {
+                var c = ConfigStore.LoadAlert();
+                c.NotifyOnFailure = tglNotify.Checked;
+                c.StaleAfterDays = StaleChoices[Math.Max(0, cmbStale.SelectedIndex)];
+                c.AlertOnFileErrors = tglFileErrors.Checked;
+                c.EmailEnabled = tglMail.Checked;
+                c.SmtpHost = inHost.Value.Trim();
+                c.SmtpPort = int.TryParse(inPort.Value.Trim(), out int port) && port is > 0 and < 65536 ? port : 587;
+                c.SmtpUseSsl = tglSsl.Checked;
+                c.SmtpUser = inUser.Value.Trim();
+                if (inPass.Value.Length > 0) c.SmtpPasswordProtected = Secrets.Protect(inPass.Value);
+                c.MailFrom = inFrom.Value.Trim();
+                c.MailTo = inTo.Value.Trim();
+                return c;
+            }
+            void Save(bool showMessage)
+            {
+                try
+                {
+                    var c = Collect();
+                    ConfigStore.SaveAlert(c);
+                    inPass.Value = "";
+                    inPass.Placeholder = string.IsNullOrEmpty(c.SmtpPasswordProtected) ? "パスワード" : "（保存済み。変える場合だけ入力）";
+                    if (showMessage) lblMail.Text = "保存しました";
+                    _ = CheckHealthAsync();
+                }
+                catch (Exception ex)
+                {
+                    ShowSaveError("通知の設定の保存に失敗しました", ex);
+                }
+            }
+            mailButtons.AddLeft(Btn("メールの設定を保存", Glyph.Save, ButtonKind.Primary, (s, e) => Save(showMessage: true)));
+            mailButtons.AddLeft(Btn("テストメールを送る", Glyph.Play, click: async (s, e) =>
+            {
+                Save(showMessage: false);
+                var c = ConfigStore.LoadAlert();
+                lblMail.Text = "送信しています…";
+                try
+                {
+                    await Task.Run(() => AlertService.SendEmail(c, "[FilesBackup] テストメール",
+                        $"FilesBackup からのテストメールです。\nPC: {Environment.MachineName}\n送信日時: {DateTime.Now:yyyy/MM/dd HH:mm}"));
+                    lblMail.Text = $"送信しました: {c.MailTo}";
+                }
+                catch (Exception ex)
+                {
+                    lblMail.Text = $"送信できませんでした: {ex.GetBaseException().Message}";
+                }
+            }));
+            mail.Add(tglMail, hostRow, tglSsl, Row("ユーザー名", inUser), Row("パスワード", inPass), Row("送信元", inFrom), Row("宛先", inTo),
+                mailButtons, lblMail,
+                Label("Gmail は「アプリ パスワード」を作って入力してください（2段階認証が必要）。パスワードは Windows の機能（DPAPI）で暗号化して保存します",
+                      ThemedLabel.Style.Small, 40));
+            page.Controls.Add(mail);
+
+            _loading = true;
+            tglNotify.Checked = cfg.NotifyOnFailure;
+            int idx = Array.IndexOf(StaleChoices, cfg.StaleAfterDays);
+            cmbStale.SelectedIndex = idx >= 0 ? idx : Array.IndexOf(StaleChoices, 3);
+            tglFileErrors.Checked = cfg.AlertOnFileErrors;
+            tglMail.Checked = cfg.EmailEnabled;
+            tglSsl.Checked = cfg.SmtpUseSsl;
+            _loading = false;
+
+            void ShowHealth()
+            {
+                var h = _health ?? AlertService.Evaluate(_history, cfg, DateTime.Now);
+                lblHealth.Text = h.Level == AlertService.Level.Ok
+                    ? $"現在の状態: 正常（最後に成功: {(h.LastSuccess.HasValue ? h.LastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : "なし")}）"
+                    : $"現在の状態: 要確認 - {h.Title}";
+            }
+            ShowHealth();
+            page.VisibleChanged += (s, e) => { if (page.Visible) ShowHealth(); };
+
+            tglNotify.CheckedChanged += (s, e) => { if (!_loading) Save(false); };
+            cmbStale.SelectedIndexChanged += (s, e) => { if (!_loading) Save(false); };
+            tglFileErrors.CheckedChanged += (s, e) => { if (!_loading) Save(false); };
+            tglMail.CheckedChanged += (s, e) => { if (!_loading) Save(false); };
+
+            return page;
+        }
+
+        // ================================================================
+        // 設定：暗号化アーカイブ
+        // ================================================================
+
+        private static readonly int[] ArchiveIntervalChoices = { 1, 3, 7, 14, 30 };
+        private static readonly int[] ArchiveKeepChoices = { 1, 2, 3, 4, 8, 12 };
+        private ThemedLabel? lblArchiveTargets;
+        private bool _archiving;
+
+        private Control BuildSettingsArchive()
+        {
+            var page = NewPage();
+            page.Controls.Add(new PageHeader("暗号化アーカイブ",
+                "選んだコピー元を、パスワード付きの ZIP（AES-256）に定期的にまとめます。クラウドや持ち出し用のディスクに置く場合に"));
+            var cfg = ConfigStore.LoadArchive();
+
+            var card = new Card("暗号化 ZIP を作る", "通常のバックアップ（コピー）に加えて作ります。自動実行のときに、間隔が来ていれば作ります");
+            var tglEnabled = Toggle("暗号化アーカイブを作る");
+            var inFolder = new ModernInput { Height = S(38), Placeholder = @"例: C:\Users\you\OneDrive\Backup", Value = cfg.Folder };
+            var folderRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            folderRow.AddFill(inFolder).AddRight(Btn("フォルダを選択", Glyph.Folder, click: (s, e) =>
+            {
+                using var dialog = new FolderBrowserDialog();
+                if (dialog.ShowDialog(this) == DialogResult.OK) inFolder.Value = dialog.SelectedPath;
+            }));
+            var cmbInterval = Combo(ArchiveIntervalChoices.Select(d => $"{d} 日ごと"), 120);
+            var cmbKeep = Combo(ArchiveKeepChoices.Select(n => $"{n} 世代"), 110);
+            var optRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
+            optRow.AddLeft(Label("作る間隔", width: 80)).AddLeft(cmbInterval).AddLeft(Label("", width: 24))
+                  .AddLeft(Label("残す数", width: 64)).AddLeft(cmbKeep);
+            var inPass = new ModernInput { Height = S(36), Placeholder = string.IsNullOrEmpty(cfg.PasswordProtected) ? "パスワード（8 文字以上）" : "（保存済み。変える場合だけ入力）" };
+            var inPass2 = new ModernInput { Height = S(36), Placeholder = "確認のため、もう一度" };
+            inPass.Box.UseSystemPasswordChar = true;
+            inPass2.Box.UseSystemPasswordChar = true;
+            var passRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            inPass2.Width = S(260);
+            passRow.AddLeft(Label("パスワード", width: 90)).AddRight(inPass2).AddFill(inPass);
+            lblArchiveTargets = Label("", ThemedLabel.Style.Small, 40);
+            var lblStatus = Label("", ThemedLabel.Style.Small, 40);
+
+            var buttons = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            buttons.AddLeft(Btn("保存", Glyph.Save, ButtonKind.Primary, (s, e) => Save(showMessage: true)));
+            buttons.AddLeft(Btn("今すぐ作成", Glyph.Play, click: async (s, e) => await CreateArchivesNowAsync(lblStatus)));
+            buttons.AddLeft(Btn("保存先を開く", Glyph.Folder, click: (s, e) =>
+            {
+                var c = ConfigStore.LoadArchive();
+                if (!string.IsNullOrWhiteSpace(c.Folder)) OpenFolder(NetworkPaths.Resolve(c.Folder));
+            }));
+
+            card.Add(tglEnabled, Label("ZIP を作るフォルダ", ThemedLabel.Style.Small, 20), folderRow, optRow, passRow, buttons, lblStatus, lblArchiveTargets,
+                Label("パスワードを忘れると、誰にも開けません。別の場所に控えてください。ZIP は 7-Zip など AES に対応したソフトで開けます（Windows 標準の機能では開けません）",
+                      ThemedLabel.Style.Small, 40));
+            page.Controls.Add(card);
+
+            void Save(bool showMessage)
+            {
+                if (inPass.Value.Length > 0 || inPass2.Value.Length > 0)
+                {
+                    if (inPass.Value != inPass2.Value)
+                    {
+                        lblStatus.Text = "2つのパスワードが一致しません";
+                        return;
+                    }
+                    if (inPass.Value.Length < 8)
+                    {
+                        lblStatus.Text = "パスワードは 8 文字以上にしてください";
+                        return;
+                    }
+                }
+                try
+                {
+                    var c = ConfigStore.LoadArchive();
+                    c.Enabled = tglEnabled.Checked;
+                    c.Folder = inFolder.Value.Trim();
+                    c.IntervalDays = ArchiveIntervalChoices[Math.Max(0, cmbInterval.SelectedIndex)];
+                    c.Keep = ArchiveKeepChoices[Math.Max(0, cmbKeep.SelectedIndex)];
+                    if (inPass.Value.Length > 0) c.PasswordProtected = Secrets.Protect(inPass.Value);
+                    if (c.Enabled && string.IsNullOrEmpty(c.PasswordProtected))
+                    {
+                        lblStatus.Text = "パスワードを設定してください";
+                        return;
+                    }
+                    ConfigStore.SaveArchive(c);
+                    inPass.Value = inPass2.Value = "";
+                    inPass.Placeholder = "（保存済み。変える場合だけ入力）";
+                    if (showMessage) lblStatus.Text = "保存しました";
+                    RefreshSide();
+                }
+                catch (Exception ex)
+                {
+                    ShowSaveError("暗号化アーカイブの設定の保存に失敗しました", ex);
+                }
+            }
+
+            _loading = true;
+            tglEnabled.Checked = cfg.Enabled;
+            int i1 = Array.IndexOf(ArchiveIntervalChoices, cfg.IntervalDays);
+            cmbInterval.SelectedIndex = i1 >= 0 ? i1 : Array.IndexOf(ArchiveIntervalChoices, 7);
+            int i2 = Array.IndexOf(ArchiveKeepChoices, cfg.Keep);
+            cmbKeep.SelectedIndex = i2 >= 0 ? i2 : Array.IndexOf(ArchiveKeepChoices, 4);
+            _loading = false;
+            UpdateArchiveTargets();
+            page.VisibleChanged += (s, e) => { if (page.Visible) UpdateArchiveTargets(); };
+
+            return page;
+        }
+
+        private void UpdateArchiveTargets()
+        {
+            if (lblArchiveTargets == null || lblArchiveTargets.IsDisposed) return;
+            var targets = _tasks.Where(t => t.Archive).ToList();
+            lblArchiveTargets.Text = targets.Count == 0
+                ? "対象のコピー元がありません。「バックアップ」で設定を開き、「暗号化 ZIP でも保存する」をオンにしてください"
+                : "対象: " + string.Join("、", targets.Select(t => t.Source));
+        }
+
+        private async Task CreateArchivesNowAsync(ThemedLabel status)
+        {
+            if (_archiving || _backupRunning)
+            {
+                status.Text = "バックアップの実行中は作成できません";
+                return;
+            }
+            if (_tasksDirty)
+            {
+                status.Text = "保存されていない設定の変更があります。先に「バックアップ」で保存してください";
+                return;
+            }
+
+            var cfg = ConfigStore.LoadArchive();
+            if (string.IsNullOrWhiteSpace(cfg.Folder) || string.IsNullOrEmpty(cfg.PasswordProtected))
+            {
+                status.Text = "保存先とパスワードを設定して保存してください";
+                return;
+            }
+            if (!_tasks.Any(t => t.Archive))
+            {
+                status.Text = "対象のコピー元がありません";
+                return;
+            }
+
+            _archiving = true;
+            status.Text = "作成しています…";
+            var progress = new Progress<string>(s => { if (!status.IsDisposed) status.Text = s; });
+            try
+            {
+                var outcomes = await Task.Run(() =>
+                {
+                    using var runLock = RunLock.TryAcquire();
+                    if (!runLock.Acquired) throw new InvalidOperationException("別のバックアップが実行中です");
+                    var manager = CreateManager();
+                    return manager.CreateArchivesNow(cfg, CancellationToken.None, progress);
+                });
+                status.Text = outcomes.Count == 0 ? "作成するものがありませんでした" : string.Join("\n", outcomes.Select(o => o.Message));
+                status.Height = S(20 * Math.Max(2, outcomes.Count + 1));
+            }
+            catch (Exception ex)
+            {
+                status.Text = $"作成できませんでした: {ex.Message}";
+            }
+            finally
+            {
+                _archiving = false;
+            }
+        }
+
+        // ================================================================
+        // 復元
+        // ================================================================
+
+        private ComboBox cmbRestoreSnapshot = null!;
+        private ListView lvRestore = null!;
+        private ThemedLabel lblRestorePath = null!, lblRestoreStatus = null!;
+        private ModernButton btnRestoreOriginal = null!, btnRestoreElsewhere = null!, btnRestoreVersions = null!, btnRestoreCancel = null!;
+        private List<RestoreService.Snapshot> _snapshots = new();
+        private int _restoreTask = -1;
+        private string _restoreDir = "";
+        private CancellationTokenSource? _restoreCts;
+        private bool _restoring;
+        private const int MaxRestoreListItems = 20_000;
+
+        private Control BuildRestore()
+        {
+            var view = new Panel { BackColor = Theme.Surface, Padding = new Padding(S(40), S(34), S(40), S(34)) };
+            var header = new PageHeader("復元", "バックアップ（今の状態、または世代管理で残した前の版）から、ファイルやフォルダを戻します") { Dock = DockStyle.Top, Height = S(72) };
+
+            cmbRestoreSnapshot = Combo(Array.Empty<string>(), 300);
+            cmbRestoreSnapshot.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading || cmbRestoreSnapshot.SelectedIndex < 0 || cmbRestoreSnapshot.SelectedIndex >= _snapshots.Count) return;
+                _ = OpenRestoreDirAsync(_snapshots[cmbRestoreSnapshot.SelectedIndex].Root);
+            };
+            var top = new RowPanel { Dock = DockStyle.Top, Height = S(44), BackColor = Theme.Surface };
+            top.AddLeft(Label("時点", width: 44)).AddLeft(cmbRestoreSnapshot)
+               .AddLeft(Btn("上のフォルダへ", Glyph.Up, click: (s, e) => GoRestoreUp()))
+               .AddLeft(Btn("読み込み直す", Glyph.Refresh, click: async (s, e) => await LoadRestoreTaskAsync(_restoreTask)));
+
+            lblRestorePath = new ThemedLabel(ThemedLabel.Style.Small) { Dock = DockStyle.Top, Height = S(26) };
+
+            var listHost = new RoundedPanel { Dock = DockStyle.Fill, FillColor = Theme.Card, BorderColor = Theme.CardBorder, Radius = 14, Padding = new Padding(S(10)) };
+            var rowImages = new ImageList { ImageSize = new Size(1, S(28)) };
+            lvRestore = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = true,
+                BorderStyle = BorderStyle.None,
+                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text,
+                Font = Theme.Body,
+                OwnerDraw = true,
+                SmallImageList = rowImages,
+            };
+            lvRestore.Disposed += (s, e) => rowImages.Dispose();
+            lvRestore.Columns.Add("名前", S(360));
+            lvRestore.Columns.Add("更新日時", S(140));
+            lvRestore.Columns.Add("サイズ", S(90), HorizontalAlignment.Right);
+            lvRestore.Columns.Add("種類", S(80));
+            lvRestore.DrawColumnHeader += ListView_DrawColumnHeader;
+            lvRestore.DrawItem += (s, e) => e.DrawDefault = true;
+            lvRestore.DrawSubItem += (s, e) => e.DrawDefault = true;
+            lvRestore.Resize += (s, e) => { if (lvRestore.Columns.Count > 0) lvRestore.Columns[^1].Width = -2; };
+            lvRestore.DoubleClick += (s, e) =>
+            {
+                if (lvRestore.SelectedItems.Count == 1 && lvRestore.SelectedItems[0].Tag is DirectoryInfo d)
+                    _ = OpenRestoreDirAsync(d.FullName);
+            };
+            lvRestore.SelectedIndexChanged += (s, e) => UpdateRestoreButtons();
+            DarkScrollbars(lvRestore);
+            listHost.Controls.Add(lvRestore);
+
+            btnRestoreOriginal = Btn("元の場所に戻す", Glyph.Sync, ButtonKind.Primary, async (s, e) => await RestoreSelectedAsync(toOriginal: true));
+            btnRestoreElsewhere = Btn("別のフォルダに戻す", Glyph.Folder, click: async (s, e) => await RestoreSelectedAsync(toOriginal: false));
+            btnRestoreVersions = Btn("このファイルの版", Glyph.History, click: (s, e) => ShowFileVersions());
+            btnRestoreCancel = Btn("中止", Glyph.Stop, ButtonKind.Danger, (s, e) => _restoreCts?.Cancel());
+            btnRestoreCancel.Visible = false;
+            var bottom = new RowPanel { Dock = DockStyle.Bottom, Height = S(52), BackColor = Theme.Surface, Padding = new Padding(0, S(12), 0, 0) };
+            bottom.AddLeft(btnRestoreOriginal).AddLeft(btnRestoreElsewhere).AddLeft(btnRestoreVersions).AddRight(btnRestoreCancel);
+            lblRestoreStatus = new ThemedLabel(ThemedLabel.Style.Small) { Dock = DockStyle.Bottom, Height = S(26) };
+
+            var spacer = new Panel { Dock = DockStyle.Top, Height = S(8), BackColor = Theme.Surface };
+
+            // ドッキングは後から追加したものが先に配置される
+            view.Controls.Add(listHost);
+            view.Controls.Add(spacer);
+            view.Controls.Add(lblRestorePath);
+            view.Controls.Add(top);
+            view.Controls.Add(header);
+            view.Controls.Add(lblRestoreStatus);
+            view.Controls.Add(bottom);
+            UpdateRestoreButtons();
+            return view;
+        }
+
+        private string FirstRestoreKey()
+        {
+            int i = _tasks.FindIndex(t => !string.IsNullOrWhiteSpace(t.Destination));
+            return i >= 0 ? $"task:{i}" : "";
+        }
+
+        private List<SideEntry> RestoreSideEntries()
+        {
+            var entries = new List<SideEntry> { SideEntry.Header("戻すバックアップを選ぶ") };
+            for (int i = 0; i < _tasks.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(_tasks[i].Destination)) continue;
+                entries.Add(new SideEntry
+                {
+                    Key = $"task:{i}",
+                    Glyph = Glyph.Drive,
+                    Text = ShortTaskLabel(_tasks[i]),
+                    Tooltip = TaskLabel(_tasks[i]),
+                });
+            }
+            if (entries.Count == 1)
+                entries.Add(SideEntry.Info(Glyph.Info, "設定がありません", ""));
+            return entries;
+        }
+
+        private async Task LoadRestoreTaskAsync(int index)
+        {
+            if (index < 0 || index >= _tasks.Count) return;
+            _restoreTask = index;
+            var task = _tasks[index];
+            lblRestoreStatus.Text = "読み込んでいます…";
+            lvRestore.Items.Clear();
+            try
+            {
+                _snapshots = await Task.Run(() => RestoreService.ListSnapshots(task.Destination));
+            }
+            catch (Exception ex)
+            {
+                _snapshots = new();
+                lblRestoreStatus.Text = $"コピー先を読めません: {ex.Message}";
+            }
+            if (IsDisposed || _restoreTask != index) return;
+
+            _loading = true;
+            cmbRestoreSnapshot.Items.Clear();
+            foreach (var snap in _snapshots) cmbRestoreSnapshot.Items.Add(snap.Label);
+            if (_snapshots.Count > 0) cmbRestoreSnapshot.SelectedIndex = 0;
+            _loading = false;
+
+            if (_snapshots.Count > 0)
+                await OpenRestoreDirAsync(_snapshots[0].Root);
+        }
+
+        private string CurrentSnapshotRoot =>
+            cmbRestoreSnapshot.SelectedIndex >= 0 && cmbRestoreSnapshot.SelectedIndex < _snapshots.Count
+                ? _snapshots[cmbRestoreSnapshot.SelectedIndex].Root
+                : "";
+
+        private async Task OpenRestoreDirAsync(string dir)
+        {
+            _restoreDir = dir;
+            string root = CurrentSnapshotRoot;
+            string rel = root.Length > 0 && BackupManager.IsSameOrInside(dir, root) ? Path.GetRelativePath(root, dir) : dir;
+            lblRestorePath.Text = rel == "." ? $"{root}" : $"{root}  ›  {rel.Replace("\\", "  ›  ")}";
+            lblRestoreStatus.Text = "読み込んでいます…";
+
+            List<FileSystemInfo> entries;
+            try
+            {
+                bool atRoot = string.Equals(Path.GetFullPath(dir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+                entries = await Task.Run(() =>
+                {
+                    var di = new DirectoryInfo(dir);
+                    var list = new List<FileSystemInfo>();
+                    list.AddRange(di.EnumerateDirectories()
+                        .Where(d => !(atRoot && d.Name.Equals(BackupManager.VersionsFolderName, StringComparison.OrdinalIgnoreCase)))
+                        .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase));
+                    list.AddRange(di.EnumerateFiles().OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).Take(MaxRestoreListItems));
+                    return list;
+                });
+            }
+            catch (Exception ex)
+            {
+                lvRestore.Items.Clear();
+                lblRestoreStatus.Text = $"フォルダを読めません: {ex.Message}";
+                return;
+            }
+            if (IsDisposed || _restoreDir != dir) return;
+
+            lvRestore.BeginUpdate();
+            lvRestore.Items.Clear();
+            foreach (var e in entries)
+            {
+                bool isDir = e is DirectoryInfo;
+                var item = new ListViewItem((isDir ? "📁 " : "") + e.Name) { Tag = e };
+                item.SubItems.Add(e.LastWriteTime.ToString("yyyy/MM/dd HH:mm"));
+                item.SubItems.Add(isDir ? "" : FormatBytes(((FileInfo)e).Length));
+                item.SubItems.Add(isDir ? "フォルダ" : (Path.GetExtension(e.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext : "ファイル"));
+                lvRestore.Items.Add(item);
+            }
+            lvRestore.EndUpdate();
+            int files = entries.Count(e => e is FileInfo), dirs = entries.Count - files;
+            lblRestoreStatus.Text = $"フォルダ {dirs:N0} 個、ファイル {files:N0} 個" +
+                                    (files >= MaxRestoreListItems ? $"（先頭の {MaxRestoreListItems:N0} 個だけ表示。フォルダごと戻すとすべて戻します）" : "") +
+                                    "。フォルダはダブルクリックで開きます。Ctrl / Shift で複数選べます";
+            UpdateRestoreButtons();
+        }
+
+        private void GoRestoreUp()
+        {
+            string root = CurrentSnapshotRoot;
+            if (_restoreDir.Length == 0 || root.Length == 0) return;
+            if (string.Equals(Path.GetFullPath(_restoreDir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+            string? parent = Path.GetDirectoryName(Path.GetFullPath(_restoreDir).TrimEnd('\\'));
+            if (parent != null) _ = OpenRestoreDirAsync(parent);
+        }
+
+        private void UpdateRestoreButtons()
+        {
+            if (lvRestore == null || lvRestore.IsDisposed) return;
+            int n = lvRestore.SelectedItems.Count;
+            bool canRestore = !_restoring && n > 0 && _restoreTask >= 0;
+            btnRestoreOriginal.Enabled = canRestore;
+            btnRestoreElsewhere.Enabled = canRestore;
+            btnRestoreVersions.Enabled = !_restoring && n == 1 && lvRestore.SelectedItems[0].Tag is FileInfo;
+            btnRestoreCancel.Visible = _restoring;
+        }
+
+        private async Task RestoreSelectedAsync(bool toOriginal)
+        {
+            if (_restoreTask < 0 || _restoreTask >= _tasks.Count || lvRestore.SelectedItems.Count == 0) return;
+            var task = _tasks[_restoreTask];
+            var items = lvRestore.SelectedItems.Cast<ListViewItem>().Select(i => ((FileSystemInfo)i.Tag!).FullName).ToList();
+            await RunRestoreAsync(items, CurrentSnapshotRoot, task, toOriginal);
+        }
+
+        private async Task RunRestoreAsync(List<string> items, string snapshotRoot, BackupTask task, bool toOriginal)
+        {
+            if (_restoring || snapshotRoot.Length == 0) return;
+            if (_backupRunning)
+            {
+                MessageBox.Show("バックアップの実行中は戻せません。終わってからもう一度お試しください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string target;
+            if (toOriginal)
+            {
+                target = task.Source;
+                string what = items.Count == 1 ? Path.GetFileName(items[0]) : $"{items.Count} 個の項目";
+                var answer = MessageBox.Show(
+                    $"{what} を元の場所に戻します。\n\n戻す先: {target}\n\n" +
+                    "戻す先に同じ名前のファイルがある場合は、上書きせずに「名前 (復元前 日時)」に名前を変えて残します。\n" +
+                    "NAS 向けに名前を変換して保存したファイル（~識別子 付き）は、変換後の名前で戻ります。\n\n続けますか？",
+                    "元の場所に戻す", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (answer != DialogResult.OK) return;
+            }
+            else
+            {
+                using var dialog = new FolderBrowserDialog { Description = "戻す先のフォルダを選んでください" };
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                target = dialog.SelectedPath;
+            }
+
+            _restoring = true;
+            _restoreCts = new CancellationTokenSource();
+            UpdateRestoreButtons();
+            var progress = new Progress<string>(rel => { if (!lblRestoreStatus.IsDisposed) lblRestoreStatus.Text = $"戻しています: {rel}"; });
+            try
+            {
+                var token = _restoreCts.Token;
+                var outcome = await Task.Run(() => RestoreService.Restore(items, snapshotRoot, target, keepExisting: true, token, progress));
+                lblRestoreStatus.Text = $"{outcome.Files:N0} 個のファイルを戻しました（{FormatBytes(outcome.Bytes)}）" +
+                                        (outcome.Renamed > 0 ? $"。既にあった {outcome.Renamed:N0} 個は名前を変えて残しました" : "") +
+                                        (outcome.Errors > 0 ? $"。エラー {outcome.Errors:N0} 件" : "");
+                if (outcome.Errors > 0)
+                    MessageBox.Show("一部を戻せませんでした:\n\n" + string.Join("\n", outcome.ErrorMessages.Take(15)) +
+                                    (outcome.ErrorMessages.Count > 15 ? "\n…（詳しくはログを確認してください）" : ""),
+                        "復元", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else if (MessageBox.Show($"{lblRestoreStatus.Text}。\n\n戻した先のフォルダを開きますか？", "復元",
+                             MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    OpenFolder(NetworkPaths.Resolve(target));
+            }
+            catch (OperationCanceledException)
+            {
+                lblRestoreStatus.Text = "中止しました（それまでに戻したファイルはそのまま残っています）";
+            }
+            catch (Exception ex)
+            {
+                lblRestoreStatus.Text = $"戻せませんでした: {ex.Message}";
+                ShowError("復元に失敗しました", ex);
+            }
+            finally
+            {
+                _restoring = false;
+                _restoreCts?.Dispose();
+                _restoreCts = null;
+                UpdateRestoreButtons();
+            }
+        }
+
+        /// <summary>選んだファイルの、今のバックアップと前の版の一覧を出し、選んだ版を戻す</summary>
+        private void ShowFileVersions()
+        {
+            if (_restoreTask < 0 || lvRestore.SelectedItems.Count != 1 || lvRestore.SelectedItems[0].Tag is not FileInfo file) return;
+            var task = _tasks[_restoreTask];
+            string rel = Path.GetRelativePath(CurrentSnapshotRoot, file.FullName);
+            var versions = RestoreService.FindVersionsOf(task.Destination, rel);
+
+            using var dialog = new Form
+            {
+                Text = $"{file.Name} の版",
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(S(640), S(380)),
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Text,
+                Font = Theme.Body,
+                Icon = _appIcon,
+                Padding = new Padding(S(14)),
+            };
+            var list = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                BackColor = Theme.Card,
+                ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle,
+                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            };
+            list.Columns.Add("時点", S(220));
+            list.Columns.Add("ファイルの更新日時", S(160));
+            list.Columns.Add("サイズ", S(100), HorizontalAlignment.Right);
+            foreach (var (snap, f) in versions)
+            {
+                var item = new ListViewItem(snap.Label) { Tag = (snap, f) };
+                item.SubItems.Add(f.LastWriteTime.ToString("yyyy/MM/dd HH:mm:ss"));
+                item.SubItems.Add(FormatBytes(f.Length));
+                list.Items.Add(item);
+            }
+            if (list.Items.Count > 0) list.Items[0].Selected = true;
+
+            var buttons = new RowPanel { Dock = DockStyle.Bottom, Height = S(50), BackColor = Theme.Surface, Padding = new Padding(0, S(10), 0, 0) };
+            (RestoreService.Snapshot Snap, FileInfo File)? chosen = null;
+            bool toOriginal = true;
+            buttons.AddLeft(Btn("この版を元の場所に戻す", Glyph.Sync, ButtonKind.Primary, (s, e) =>
+            {
+                if (list.SelectedItems.Count == 1) { chosen = ((RestoreService.Snapshot, FileInfo))list.SelectedItems[0].Tag!; toOriginal = true; dialog.Close(); }
+            }));
+            buttons.AddLeft(Btn("別のフォルダに戻す", Glyph.Folder, click: (s, e) =>
+            {
+                if (list.SelectedItems.Count == 1) { chosen = ((RestoreService.Snapshot, FileInfo))list.SelectedItems[0].Tag!; toOriginal = false; dialog.Close(); }
+            }));
+            buttons.AddRight(Btn("閉じる", Glyph.Cancel, click: (s, e) => dialog.Close()));
+            var note = new ThemedLabel(ThemedLabel.Style.Small)
+            {
+                Dock = DockStyle.Top,
+                Height = S(44),
+                Text = $"{rel}\n「○○ より前の版」は、その日時のバックアップで上書き・削除される前の内容です",
+            };
+            dialog.Controls.Add(list);
+            dialog.Controls.Add(note);
+            dialog.Controls.Add(buttons);
+            dialog.ShowDialog(this);
+
+            if (chosen is { } c)
+                _ = RunRestoreAsync(new List<string> { c.File.FullName }, c.Snap.Root, task, toOriginal);
+        }
+
+    }
+}

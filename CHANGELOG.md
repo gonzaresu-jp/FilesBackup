@@ -15,6 +15,19 @@ FilesBackup の主な変更を記録します。形式は
   Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
 - Ko-fi への寄付導線（Sponsor ボタン）
 
+## [2.5.0] - 2026-12-14
+
+### 追加
+
+- 失敗の通知：失敗・延期したときと、一定の期間成功していないときに、Windows の通知とトレイのアイコンの警告表示で知らせる。メール（SMTP）でも知らせられる
+- 復元の画面：今のバックアップ・世代管理で残した前の版から、ファイル・フォルダを選んで元の場所または別のフォルダに戻す。ファイルごとの版の一覧
+- 使用中のファイルを、ボリューム シャドウ コピー（スナップショット）から読んでコピーする（管理者権限の自動実行）
+- 保存先の定期検証：実行ごとに一部のファイルを読み直し、壊れていればコピーし直す
+- コピーの速さの上限
+- 暗号化アーカイブ：選んだコピー元を、パスワード付きの ZIP（AES-256）に定期的にまとめる
+- コピー先で使えない名前・長すぎるパスのファイルの一覧を、ログのフォルダに書き出す
+- Ko-fi で支援するボタン（README と「バージョン情報」）
+
 ## [2.4.1] - 2026-12-14
 
 ### 変更
@@ -105,7 +118,8 @@ FilesBackup の主な変更を記録します。形式は
 
 - 初回公開。フォルダの差分コピー、タスク スケジューラへの登録、除外設定
 
-[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.2.0...v2.3.0

@@ -1,4 +1,4 @@
-namespace FilesBackup.Models
+﻿namespace FilesBackup.Models
 {
     /// <summary>バックアップ動作のオプション（options_config.json）。手動実行・自動実行の両方に適用される。</summary>
     public class BackupOptions
@@ -38,5 +38,20 @@ namespace FilesBackup.Models
 
         /// <summary>コピーした後に、コピー元とコピー先の内容（SHA-256）が一致するか確かめる</summary>
         public bool VerifyAfterCopy { get; set; } = false;
+
+        /// <summary>
+        /// 使用中（ロック中）のファイルを、ボリューム シャドウ コピー（スナップショット）から読む。
+        /// 管理者権限で動いているとき（スケジュールの自動実行など）だけ使える
+        /// </summary>
+        public bool UseShadowCopy { get; set; } = true;
+
+        /// <summary>コピーの速さの上限（バイト/秒）。0 は上限なし。Wi-Fi 経由の NAS などで回線を使い切らないため</summary>
+        public long MaxBytesPerSecond { get; set; } = 0;
+
+        /// <summary>
+        /// 保存先の定期検証：実行ごとにおよそ 1/N のファイルを読み直し、コピー元と内容が一致するか確かめる
+        /// （N 回の実行で一巡する）。一致しなければコピーし直す。0 は検証しない
+        /// </summary>
+        public int ScrubCycle { get; set; } = 0;
     }
 }

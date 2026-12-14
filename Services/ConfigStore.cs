@@ -46,6 +46,36 @@ namespace FilesBackup.Services
         public static void SaveOptions(BackupOptions options) =>
             Write(AppPaths.OptionsConfigPath, options);
 
+        public static AlertConfig LoadAlert()
+        {
+            try { return Read<AlertConfig>(AppPaths.AlertConfigPath) ?? new(); }
+            catch { return new(); }
+        }
+
+        public static void SaveAlert(AlertConfig config) =>
+            Write(AppPaths.AlertConfigPath, config);
+
+        public static ArchiveConfig LoadArchive()
+        {
+            try { return Read<ArchiveConfig>(AppPaths.ArchiveConfigPath) ?? new(); }
+            catch { return new(); }
+        }
+
+        public static void SaveArchive(ArchiveConfig config) =>
+            Write(AppPaths.ArchiveConfigPath, config);
+
+        public static AlertState LoadAlertState()
+        {
+            try { return Read<AlertState>(AppPaths.AlertStatePath) ?? new(); }
+            catch { return new(); }
+        }
+
+        public static void SaveAlertState(AlertState state)
+        {
+            try { Write(AppPaths.AlertStatePath, state); }
+            catch { }
+        }
+
         public static AppSettings LoadAppSettings()
         {
             try { return Read<AppSettings>(AppPaths.AppSettingsPath) ?? new(); }
