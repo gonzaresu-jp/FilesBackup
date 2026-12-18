@@ -179,6 +179,7 @@ namespace FilesBackup
 
                 var result = manager.ExecuteAllWithResult(trigger: "auto");
                 int postponed = result.TaskResults.Count(t => t.Status == "延期");
+                int failed = result.TaskResults.Count(t => AlertService.IsFailedStatus(t.Status) && t.Status != "延期");
 
                 title = L.T("バックアップ完了");
                 text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
@@ -192,8 +193,16 @@ namespace FilesBackup
                     title = L.T("一部のバックアップを延期しました");
                     text = L.F("接続できない保存先があります（{0}件）。", postponed) + text;
                     icon = ToolTipIcon.Warning;
-                    exitCode = 1;
                 }
+                else if (failed > 0)
+                {
+                    title = L.T("バックアップに失敗した設定があります");
+                    text = L.F("エラー・容量不足の設定があります（{0}件）。", failed) + text;
+                    icon = ToolTipIcon.Warning;
+                }
+
+                // 延期・エラー・容量不足があれば終了コード 1。タスク スケジューラに失敗として残し、再試行させる
+                exitCode = AutoRunPolicy.ExitCodeFor(result);
 
                 Logger.Info("=== 自動バックアップ終了 ===");
             }
@@ -204,6 +213,9 @@ namespace FilesBackup
                 text = ex.Message;
                 icon = ToolTipIcon.Error;
                 exitCode = 1;
+
+                // 履歴に残さないと、下の失敗の確認が前回の成功を見て「正常」と判断し、メールも出ない
+                AutoRunPolicy.TryRecordFailure(ex, DateTime.Now);
             }
 
             // 失敗・しばらく成功していないときは、通知の内容をそちらにする（メールの設定があれば送る）

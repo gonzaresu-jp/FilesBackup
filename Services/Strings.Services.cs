@@ -20,6 +20,19 @@
             d["詳しくは FilesBackup の「履歴」またはログを確認してください。"] = "For details, check History or the logs in FilesBackup.";
             d["ログ: {0}"] = "Logs: {0}";
             d["SMTP サーバーと宛先を設定してください"] = "Set the SMTP server and the recipient";
+            d["最後の実行（{0:M/d HH:mm}）は失敗しました。"] = "The last run ({0:M/d HH:mm}) failed.";
+            d["通知の状態を保存できないため、通知メールを送信しませんでした"] = "The notification email was not sent because the notification state cannot be saved";
+            d["通知の状態を保存できませんでした: {0}"] = "Could not save the notification state: {0}";
+            d["SMTP のポート番号は 1〜65535 で指定してください（{0}）"] = "The SMTP port must be between 1 and 65535 ({0})";
+            d["ポート 465（最初から SSL/TLS で接続する方式）には対応していません。STARTTLS のポート（587 など）を使ってください"] = "Port 465 (connecting with SSL/TLS from the start) is not supported. Use a STARTTLS port such as 587";
+            d["「送信元」にメールアドレスを設定してください"] = "Set an email address in \"From\"";
+            d["送信元がメールアドレスの形式ではありません: {0}\n「送信元」にメールアドレスを設定してください"] = "The sender is not an email address: {0}\nSet an email address in \"From\"";
+            d["宛先がメールアドレスの形式ではありません: {0}"] = "The recipient is not an email address: {0}";
+            d["保存されている SMTP のパスワードを復号できません（別のユーザーや別の PC で保存した可能性があります）。パスワードを入力し直して保存してください"] = "The saved SMTP password cannot be decrypted (it may have been saved by another user or on another PC). Enter the password again and save";
+
+            // AutoRunPolicy
+            d["自動バックアップの開始"] = "Starting the automatic backup";
+            d["失敗を履歴に記録できませんでした"] = "Could not record the failure in the history";
 
             // AppPaths
             d["設定を移行しました: {0} → {1}"] = "Migrated settings: {0} → {1}";
@@ -181,6 +194,7 @@
 
             // SchedulerService
             d["FilesBackup 定期バックアップタスク"] = "FilesBackup scheduled backup task";
+            d["別のユーザー（{0}）が登録したタスクがあります"] = "A task registered by another user ({0}) exists";
             d["スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"] = "The schedule is incomplete (for weekly, choose the days of the week).";
             d["最高特権"] = "Highest privileges";
             d["標準権限"] = "Standard privileges";

@@ -63,6 +63,12 @@ namespace FilesBackup.Services
             ? AliasPath
             : Environment.ProcessPath ?? System.Windows.Forms.Application.ExecutablePath;
 
+        /// <summary>
+        /// <see cref="LaunchPath"/> が実在するか。パッケージ版では、Windows の設定で「アプリ実行エイリアス」がオフになっていたり、
+        /// 別のアカウントで管理者として昇格して動いている（そのアカウントの %LocalAppData% にエイリアスが無い）と false になる。
+        /// </summary>
+        public static bool LaunchPathExists => !IsPackaged || File.Exists(AliasPath);
+
         /// <summary>サインイン時の自動起動（StartupTask）で起動されたか</summary>
         public static bool LaunchedByStartupTask()
         {

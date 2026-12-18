@@ -70,11 +70,9 @@ namespace FilesBackup.Services
             catch { return new(); }
         }
 
-        public static void SaveAlertState(AlertState state)
-        {
-            try { Write(AppPaths.AlertStatePath, state); }
-            catch { }
-        }
+        /// <summary>通知済みの状態を保存する。書けなければ例外（呼び出し側で、書けないままメールを送らないようにする）</summary>
+        public static void SaveAlertState(AlertState state) =>
+            Write(AppPaths.AlertStatePath, state);
 
         public static AppSettings LoadAppSettings()
         {
