@@ -53,5 +53,8 @@
         /// （N 回の実行で一巡する）。一致しなければコピーし直す。0 は検証しない
         /// </summary>
         public int ScrubCycle { get; set; } = 0;
+
+        /// <summary>複製（保存に失敗したときに、変更前の内容に戻すため）</summary>
+        public BackupOptions Clone() => (BackupOptions)MemberwiseClone();
     }
 }

@@ -177,24 +177,29 @@ namespace FilesBackup.UI
         {
             base.OnLayout(levent);
             if (Body is null) return;   // コンストラクタ内（Padding 設定時）に呼ばれた場合
-            int y = Padding.Top;
-            int width = Width - Padding.Horizontal;
+
+            // 余白・見出し・説明の高さは 96dpi 基準。150%・200% でも見出しが切れないよう、表示倍率に合わせる
+            float k = DeviceDpi / 96f;
+            int Sc(int v) => (int)Math.Round(v * k);
+            int left = Sc(Padding.Left), top = Sc(Padding.Top), bottom = Sc(Padding.Bottom);
+            int y = top;
+            int width = Width - left - Sc(Padding.Right);
 
             if (_title != null)
             {
-                _title.SetBounds(Padding.Left, y, width, _title.Height);
-                y += _title.Height + 2;
+                _title.SetBounds(left, y, width, Sc(24));
+                y += _title.Height + Sc(2);
             }
             if (_description != null)
             {
-                _description.SetBounds(Padding.Left, y, width, _description.Height);
+                _description.SetBounds(left, y, width, Sc(20));
                 y += _description.Height;
             }
             if (_title != null || _description != null)
-                y += 12;
+                y += Sc(12);
 
-            Body.SetBounds(Padding.Left, y, width, Body.Height);
-            int height = y + Body.Height + Padding.Bottom;
+            Body.SetBounds(left, y, width, Body.Height);
+            int height = y + Body.Height + bottom;
             if (Height != height) Height = height;
         }
     }

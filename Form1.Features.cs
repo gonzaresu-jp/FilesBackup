@@ -182,39 +182,58 @@ namespace FilesBackup
                 c.MailTo = inTo.Value.Trim();
                 return c;
             }
-            void Save(bool showMessage)
+            var saved = cfg;
+            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）
+            _unsavedInputChecks.Add(() =>
+                !inHost.IsDisposed &&
+                (inPass.Value.Length > 0 || inHost.Value.Trim() != (saved.SmtpHost ?? "") || inPort.Value.Trim() != saved.SmtpPort.ToString() ||
+                 tglSsl.Checked != saved.SmtpUseSsl || inUser.Value.Trim() != (saved.SmtpUser ?? "") ||
+                 inFrom.Value.Trim() != (saved.MailFrom ?? "") || inTo.Value.Trim() != (saved.MailTo ?? "")));
+
+            bool Save(bool showMessage)
             {
                 try
                 {
                     var c = Collect();
                     ConfigStore.SaveAlert(c);
+                    saved = c;
                     inPass.Value = "";
                     inPass.Placeholder = string.IsNullOrEmpty(c.SmtpPasswordProtected) ? L.T("パスワード") : L.T("（保存済み。変える場合だけ入力）");
                     if (showMessage) lblMail.Text = L.T("保存しました");
                     _ = CheckHealthAsync();
+                    return true;
                 }
                 catch (Exception ex)
                 {
                     ShowSaveError(L.T("通知の設定の保存に失敗しました"), ex);
+                    return false;
                 }
             }
             mailButtons.AddLeft(Btn(L.T("メールの設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => Save(showMessage: true)));
-            mailButtons.AddLeft(Btn(L.T("テストメールを送る"), Glyph.Play, click: async (s, e) =>
+            ModernButton? btnTestMail = null;
+            btnTestMail = Btn(L.T("テストメールを送る"), Glyph.Play, click: async (s, e) =>
             {
-                Save(showMessage: false);
-                var c = ConfigStore.LoadAlert();
+                // 送信中は押せないようにする（連打で何通も送らないように）
+                if (btnTestMail == null || !btnTestMail.Enabled) return;
+                if (!Save(showMessage: false)) return;
+                btnTestMail.Enabled = false;
                 lblMail.Text = L.T("送信しています…");
+                string text;
                 try
                 {
+                    var c = ConfigStore.LoadAlert();
                     await Task.Run(() => AlertService.SendEmail(c, L.T("[FilesBackup] テストメール"),
                         L.F("FilesBackup からのテストメールです。\nPC: {0}\n送信日時: {1:yyyy/MM/dd HH:mm}", Environment.MachineName, DateTime.Now)));
-                    lblMail.Text = L.F("送信しました: {0}", c.MailTo);
+                    text = L.F("送信しました: {0}", c.MailTo);
                 }
                 catch (Exception ex)
                 {
-                    lblMail.Text = L.F("送信できませんでした: {0}", ex.GetBaseException().Message);
+                    text = L.F("送信できませんでした: {0}", ex.GetBaseException().Message);
                 }
-            }));
+                if (!lblMail.IsDisposed) lblMail.Text = text;
+                if (!btnTestMail.IsDisposed) btnTestMail.Enabled = true;
+            });
+            mailButtons.AddLeft(btnTestMail);
             mail.Add(tglMail, hostRow, tglSsl, Row(L.T("ユーザー名"), inUser), Row(L.T("パスワード"), inPass), Row(L.T("送信元"), inFrom), Row(L.T("宛先"), inTo),
                 mailButtons, lblMail,
                 Label(L.T("Gmail は「アプリ パスワード」を作って入力してください（2段階認証が必要）。パスワードは Windows の機能（DPAPI）で暗号化して保存します"),
@@ -302,6 +321,15 @@ namespace FilesBackup
                       ThemedLabel.Style.Small, 40));
             page.Controls.Add(card);
 
+            var saved = cfg;
+            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）
+            _unsavedInputChecks.Add(() =>
+                !inFolder.IsDisposed &&
+                (inPass.Value.Length > 0 || inPass2.Value.Length > 0 || tglEnabled.Checked != saved.Enabled ||
+                 inFolder.Value.Trim() != (saved.Folder ?? "") ||
+                 ArchiveIntervalChoices[Math.Max(0, cmbInterval.SelectedIndex)] != saved.IntervalDays ||
+                 ArchiveKeepChoices[Math.Max(0, cmbKeep.SelectedIndex)] != saved.Keep));
+
             void Save(bool showMessage)
             {
                 if (inPass.Value.Length > 0 || inPass2.Value.Length > 0)
@@ -331,8 +359,9 @@ namespace FilesBackup
                         return;
                     }
                     ConfigStore.SaveArchive(c);
+                    saved = c;
                     inPass.Value = inPass2.Value = "";
-                    inPass.Placeholder = L.T("（保存済み。変える場合だけ入力）");
+                    inPass.Placeholder = string.IsNullOrEmpty(c.PasswordProtected) ? L.T("パスワード（8 文字以上）") : L.T("（保存済み。変える場合だけ入力）");
                     if (showMessage) lblStatus.Text = L.T("保存しました");
                     RefreshSide();
                 }
@@ -366,9 +395,9 @@ namespace FilesBackup
 
         private async Task CreateArchivesNowAsync(ThemedLabel status)
         {
-            if (_archiving || _backupRunning)
+            if (IsBusy)
             {
-                status.Text = L.T("バックアップの実行中は作成できません");
+                status.Text = L.T("バックアップ・復元・暗号化アーカイブの作成の実行中は作成できません");
                 return;
             }
             if (_tasksDirty)
@@ -392,8 +421,12 @@ namespace FilesBackup
             _archiving = true;
             status.Text = L.T("作成しています…");
             var progress = new Progress<string>(s => { if (!status.IsDisposed) status.Text = s; });
+            string text;
+            int lines = 2;
             try
             {
+                // ロックはスレッドに紐づくので、取得と解放を同じスレッド（Task.Run の中）で行う。
+                // UI スレッドで取得すると、UI スレッドで実行中の手動バックアップと再入して排他にならない
                 var outcomes = await Task.Run(() =>
                 {
                     using var runLock = RunLock.TryAcquire();
@@ -401,17 +434,24 @@ namespace FilesBackup
                     var manager = CreateManager();
                     return manager.CreateArchivesNow(cfg, CancellationToken.None, progress);
                 });
-                status.Text = outcomes.Count == 0 ? L.T("作成するものがありませんでした") : string.Join("\n", outcomes.Select(o => o.Message));
-                status.Height = S(20 * Math.Max(2, outcomes.Count + 1));
+                text = outcomes.Count == 0 ? L.T("作成するものがありませんでした") : string.Join("\n", outcomes.Select(o => o.Message));
+                lines = Math.Max(2, outcomes.Count + 1);
             }
             catch (Exception ex)
             {
-                status.Text = L.F("作成できませんでした: {0}", ex.Message);
+                text = L.F("作成できませんでした: {0}", ex.Message);
             }
             finally
             {
                 _archiving = false;
             }
+
+            if (!status.IsDisposed)
+            {
+                status.Text = text;
+                status.Height = S(20 * lines);
+            }
+            if (!Visible) ReleaseUiIfIdle();   // 作成中にトレイに隠していれば、画面を捨ててメモリを返す
         }
 
         // ================================================================
@@ -423,14 +463,58 @@ namespace FilesBackup
         private ThemedLabel lblRestorePath = null!, lblRestoreStatus = null!;
         private ModernButton btnRestoreOriginal = null!, btnRestoreElsewhere = null!, btnRestoreVersions = null!, btnRestoreCancel = null!;
         private List<RestoreService.Snapshot> _snapshots = new();
-        private int _restoreTask = -1;
+        private int _restoreTask = -1;                          // 左の一覧で選んでいる設定の番号
+        private RestoreService.RestoreTarget? _restoreTarget;   // 一覧を読み込んだ設定（戻す直前に今の設定と照らし合わせる）
         private string _restoreDir = "";
+        private string _restoreListRoot = "";                   // 今、一覧に出している項目の時点のフォルダ
+        private int _restoreGen, _restoreDirGen;                // 読み込みのたびに増やし、古い読み込みの結果を捨てる
         private CancellationTokenSource? _restoreCts;
         private bool _restoring;
         private const int MaxRestoreListItems = 20_000;
 
+        /// <summary>復元画面の部品が使えるか（トレイに隠して画面を捨てた後や、作り直した後の古い読み込みでは使わない）</summary>
+        private bool RestoreUiAlive =>
+            _uiBuilt && !IsDisposed && lvRestore != null && !lvRestore.IsDisposed && !cmbRestoreSnapshot.IsDisposed && !lblRestoreStatus.IsDisposed;
+
+        /// <summary>
+        /// 設定の一覧が変わったとき（追加・削除・並べ替え・編集・保存・インポート）に、復元画面の読み込み結果を捨てる。
+        /// 古い一覧のまま、別の設定のコピー元へ戻してしまわないように。次に復元画面を開いたときに読み込み直す
+        /// </summary>
+        private void ResetRestoreView()
+        {
+            _restoreGen++;
+            _restoreDirGen++;
+            _restoreTask = -1;
+            _restoreTarget = null;
+            _snapshots = new();
+            _restoreDir = "";
+            _restoreListRoot = "";
+            if (!RestoreUiAlive) return;
+            ClearRestoreList();
+            lblRestoreStatus.Text = "";
+        }
+
+        private void ClearRestoreList()
+        {
+            bool loading = _loading;
+            _loading = true;
+            try { cmbRestoreSnapshot.Items.Clear(); }
+            finally { _loading = loading; }
+            lvRestore.Items.Clear();
+            lblRestorePath.Text = "";
+            UpdateRestoreButtons();
+        }
+
         private Control BuildRestore()
         {
+            // 画面を作り直したので、前の画面への読み込みの結果は捨てる
+            _restoreGen++;
+            _restoreDirGen++;
+            _restoreTarget = null;
+            _snapshots = new();
+            _restoreDir = "";
+            _restoreListRoot = "";
+
             var view = new Panel { BackColor = Theme.Surface, Padding = new Padding(S(40), S(34), S(40), S(34)) };
             var header = new PageHeader(L.T("復元"), L.T("バックアップ（今の状態、または世代管理で残した前の版）から、ファイルやフォルダを戻します")) { Dock = DockStyle.Top, Height = S(72) };
 
@@ -483,7 +567,7 @@ namespace FilesBackup
 
             btnRestoreOriginal = Btn(L.T("元の場所に戻す"), Glyph.Sync, ButtonKind.Primary, async (s, e) => await RestoreSelectedAsync(toOriginal: true));
             btnRestoreElsewhere = Btn(L.T("別のフォルダに戻す"), Glyph.Folder, click: async (s, e) => await RestoreSelectedAsync(toOriginal: false));
-            btnRestoreVersions = Btn(L.T("このファイルの版"), Glyph.History, click: (s, e) => ShowFileVersions());
+            btnRestoreVersions = Btn(L.T("このファイルの版"), Glyph.History, click: async (s, e) => await ShowFileVersionsAsync());
             btnRestoreCancel = Btn(L.IsEnglish ? "Cancel" : "中止", Glyph.Stop, ButtonKind.Danger, (s, e) => _restoreCts?.Cancel());
             btnRestoreCancel.Visible = false;
             var bottom = new RowPanel { Dock = DockStyle.Bottom, Height = S(52), BackColor = Theme.Surface, Padding = new Padding(0, S(12), 0, 0) };
@@ -531,30 +615,56 @@ namespace FilesBackup
 
         private async Task LoadRestoreTaskAsync(int index)
         {
-            if (index < 0 || index >= _tasks.Count) return;
-            _restoreTask = index;
+            if (index < 0 || index >= _tasks.Count || !RestoreUiAlive) return;
+            int gen = ++_restoreGen;
+            _restoreDirGen++;
             var task = _tasks[index];
+            var target = new RestoreService.RestoreTarget(index, task.Source, task.Destination);
+            _restoreTask = index;
+            _restoreTarget = null;
+            _snapshots = new();
+            _restoreDir = "";
+            _restoreListRoot = "";
+            ClearRestoreList();
             lblRestoreStatus.Text = L.T("読み込んでいます…");
-            lvRestore.Items.Clear();
+
+            // 結果はいったんローカル変数で受け取り、別の設定に切り替わっていない・画面を作り直していないことを確かめてから反映する
+            List<RestoreService.Snapshot> snapshots;
+            string? error = null;
             try
             {
-                _snapshots = await Task.Run(() => RestoreService.ListSnapshots(task.Destination));
+                snapshots = await Task.Run(() => RestoreService.ListSnapshots(target.Destination));
             }
             catch (Exception ex)
             {
-                _snapshots = new();
-                lblRestoreStatus.Text = L.F("コピー先を読めません: {0}", ex.Message);
+                snapshots = new();
+                error = ex.Message;
             }
-            if (IsDisposed || _restoreTask != index) return;
+            if (gen != _restoreGen || !RestoreUiAlive) return;
 
+            _restoreTarget = target;
+            _snapshots = snapshots;
+            if (error != null)
+            {
+                lblRestoreStatus.Text = L.F("コピー先を読めません: {0}", error);
+                UpdateRestoreButtons();
+                return;
+            }
+
+            bool loading = _loading;
             _loading = true;
-            cmbRestoreSnapshot.Items.Clear();
-            foreach (var snap in _snapshots) cmbRestoreSnapshot.Items.Add(snap.Label);
-            if (_snapshots.Count > 0) cmbRestoreSnapshot.SelectedIndex = 0;
-            _loading = false;
+            try
+            {
+                foreach (var snap in snapshots) cmbRestoreSnapshot.Items.Add(snap.Label);
+                if (snapshots.Count > 0) cmbRestoreSnapshot.SelectedIndex = 0;
+            }
+            finally
+            {
+                _loading = loading;
+            }
 
-            if (_snapshots.Count > 0)
-                await OpenRestoreDirAsync(_snapshots[0].Root);
+            if (snapshots.Count > 0)
+                await OpenRestoreDirAsync(snapshots[0].Root);
         }
 
         private string CurrentSnapshotRoot =>
@@ -564,13 +674,16 @@ namespace FilesBackup
 
         private async Task OpenRestoreDirAsync(string dir)
         {
+            if (!RestoreUiAlive) return;
+            int loadGen = _restoreGen, dirGen = ++_restoreDirGen;
             _restoreDir = dir;
             string root = CurrentSnapshotRoot;
             string rel = root.Length > 0 && BackupManager.IsSameOrInside(dir, root) ? Path.GetRelativePath(root, dir) : dir;
             lblRestorePath.Text = rel == "." ? $"{root}" : $"{root}  ›  {rel.Replace("\\", "  ›  ")}";
             lblRestoreStatus.Text = L.T("読み込んでいます…");
 
-            List<FileSystemInfo> entries;
+            List<FileSystemInfo>? entries = null;
+            string? error = null;
             try
             {
                 bool atRoot = string.Equals(Path.GetFullPath(dir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
@@ -587,24 +700,40 @@ namespace FilesBackup
             }
             catch (Exception ex)
             {
+                error = ex.Message;
+            }
+            // 読み込んでいる間に、別のフォルダ・時点・設定を開いた、または画面を捨てた・作り直した場合は反映しない
+            if (loadGen != _restoreGen || dirGen != _restoreDirGen || !RestoreUiAlive) return;
+
+            if (error != null || entries == null)
+            {
+                _restoreListRoot = "";
                 lvRestore.Items.Clear();
-                lblRestoreStatus.Text = L.F("フォルダを読めません: {0}", ex.Message);
+                lblRestoreStatus.Text = L.F("フォルダを読めません: {0}", error ?? "");
+                UpdateRestoreButtons();
                 return;
             }
-            if (IsDisposed || _restoreDir != dir) return;
 
             lvRestore.BeginUpdate();
-            lvRestore.Items.Clear();
-            foreach (var e in entries)
+            try
             {
-                bool isDir = e is DirectoryInfo;
-                var item = new ListViewItem((isDir ? "📁 " : "") + e.Name) { Tag = e };
-                item.SubItems.Add(e.LastWriteTime.ToString("yyyy/MM/dd HH:mm"));
-                item.SubItems.Add(isDir ? "" : FormatBytes(((FileInfo)e).Length));
-                item.SubItems.Add(isDir ? L.T("フォルダ") : (Path.GetExtension(e.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext : L.T("ファイル")));
-                lvRestore.Items.Add(item);
+                lvRestore.Items.Clear();
+                foreach (var e in entries)
+                {
+                    bool isDir = e is DirectoryInfo;
+                    var item = new ListViewItem((isDir ? "📁 " : "") + e.Name) { Tag = e };
+                    item.SubItems.Add(e.LastWriteTime.ToString("yyyy/MM/dd HH:mm"));
+                    item.SubItems.Add(isDir ? "" : FormatBytes(((FileInfo)e).Length));
+                    item.SubItems.Add(isDir ? (L.IsEnglish ? "Folder" : "フォルダ") : (Path.GetExtension(e.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext : L.T("ファイル")));
+                    lvRestore.Items.Add(item);
+                }
             }
-            lvRestore.EndUpdate();
+            finally
+            {
+                lvRestore.EndUpdate();
+            }
+            // 一覧の項目がどの時点のものかを覚えておく（戻すときは、時点の選択ではなく、一覧の時点を使う）
+            _restoreListRoot = root;
             int files = entries.Count(e => e is FileInfo), dirs = entries.Count - files;
             lblRestoreStatus.Text = L.F("フォルダ {0:N0} 個、ファイル {1:N0} 個", dirs, files) +
                                     (files >= MaxRestoreListItems ? L.F("（先頭の {0:N0} 個だけ表示。フォルダごと戻すとすべて戻します）", MaxRestoreListItems) : "") +
@@ -625,34 +754,71 @@ namespace FilesBackup
         {
             if (lvRestore == null || lvRestore.IsDisposed) return;
             int n = lvRestore.SelectedItems.Count;
-            bool canRestore = !_restoring && n > 0 && _restoreTask >= 0;
+            bool canRestore = !_restoring && n > 0 && _restoreTarget != null && _restoreListRoot.Length > 0;
             btnRestoreOriginal.Enabled = canRestore;
             btnRestoreElsewhere.Enabled = canRestore;
-            btnRestoreVersions.Enabled = !_restoring && n == 1 && lvRestore.SelectedItems[0].Tag is FileInfo;
+            btnRestoreVersions.Enabled = canRestore && n == 1 && lvRestore.SelectedItems[0].Tag is FileInfo;
             btnRestoreCancel.Visible = _restoring;
+        }
+
+        private void SetRestoreStatus(string text)
+        {
+            if (lblRestoreStatus != null && !lblRestoreStatus.IsDisposed) lblRestoreStatus.Text = text;
+        }
+
+        /// <summary>
+        /// 一覧を読み込んだ設定が、今も同じ位置に同じ内容であるか確かめる。
+        /// 並べ替え・削除・編集で変わっていれば、戻さずに一覧を読み込み直す（別の設定のコピー元へ戻さないように）
+        /// </summary>
+        private bool EnsureRestoreTargetCurrent([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RestoreService.RestoreTarget? target)
+        {
+            target = _restoreTarget;
+            if (target != null && target.Matches(_tasks)) return true;
+
+            MessageBox.Show(L.T("バックアップ設定が変わったため、一覧を読み込み直します。戻すものを、もう一度選んでください。"),
+                L.T("復元"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ResetRestoreView();
+            if (_uiBuilt && _page == "restore") Navigate("restore", null);
+            target = null;
+            return false;
         }
 
         private async Task RestoreSelectedAsync(bool toOriginal)
         {
-            if (_restoreTask < 0 || _restoreTask >= _tasks.Count || lvRestore.SelectedItems.Count == 0) return;
-            var task = _tasks[_restoreTask];
+            if (!RestoreUiAlive || _restoring || lvRestore.SelectedItems.Count == 0) return;
+            if (!EnsureRestoreTargetCurrent(out var target)) return;
             var items = lvRestore.SelectedItems.Cast<ListViewItem>().Select(i => ((FileSystemInfo)i.Tag!).FullName).ToList();
-            await RunRestoreAsync(items, CurrentSnapshotRoot, task, toOriginal);
+            await RunRestoreAsync(items, _restoreListRoot, target, toOriginal);
         }
 
-        private async Task RunRestoreAsync(List<string> items, string snapshotRoot, BackupTask task, bool toOriginal)
+        /// <summary>復元を始めてよいか（バックアップ・暗号化アーカイブの作成と同時に行わない）。だめなら知らせて false</summary>
+        private bool CanStartRestore()
+        {
+            if (!_backupRunning && !_startingBackup && !_archiving) return true;
+            MessageBox.Show(L.T("バックアップまたは暗号化アーカイブの作成中は戻せません。終わってからもう一度お試しください。"),
+                L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+
+        private async Task RunRestoreAsync(List<string> items, string snapshotRoot, RestoreService.RestoreTarget restoreTarget, bool toOriginal)
         {
             if (_restoring || snapshotRoot.Length == 0) return;
-            if (_backupRunning)
+            if (!CanStartRestore()) return;
+
+            // 時点のフォルダは、読み込んだ設定のコピー先の中のはず。違えば（設定が変わった・読み込みが食い違った）戻さない
+            if (!restoreTarget.Matches(_tasks) || !RestoreService.SnapshotBelongsTo(snapshotRoot, restoreTarget.Destination))
             {
-                MessageBox.Show(L.T("バックアップの実行中は戻せません。終わってからもう一度お試しください。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(L.T("バックアップ設定が変わったため、一覧を読み込み直します。戻すものを、もう一度選んでください。"),
+                    L.T("復元"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ResetRestoreView();
+                if (_uiBuilt && _page == "restore") Navigate("restore", null);
                 return;
             }
 
             string target;
             if (toOriginal)
             {
-                target = task.Source;
+                target = restoreTarget.Source;
                 string what = items.Count == 1 ? Path.GetFileName(items[0]) : L.F("{0} 個の項目", items.Count);
                 var answer = MessageBox.Show(
                     L.F("{0} を元の場所に戻します。\n\n戻す先: {1}\n\n" +
@@ -668,32 +834,60 @@ namespace FilesBackup
                 target = dialog.SelectedPath;
             }
 
+            // 確認している間に（トレイのメニューなどから）バックアップが始まった、設定が変わった場合は戻さない
+            if (_restoring || !CanStartRestore()) return;
+            if (!restoreTarget.Matches(_tasks))
+            {
+                MessageBox.Show(L.T("バックアップ設定が変わったため、一覧を読み込み直します。戻すものを、もう一度選んでください。"),
+                    L.T("復元"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ResetRestoreView();
+                if (_uiBuilt && _page == "restore") Navigate("restore", null);
+                return;
+            }
+
             _restoring = true;
             _restoreCts = new CancellationTokenSource();
             UpdateRestoreButtons();
-            var progress = new Progress<string>(rel => { if (!lblRestoreStatus.IsDisposed) lblRestoreStatus.Text = L.F("戻しています: {0}", rel); });
+            var progress = new Progress<string>(rel => SetRestoreStatus(L.F("戻しています: {0}", rel)));
             try
             {
                 var token = _restoreCts.Token;
-                var outcome = await Task.Run(() => RestoreService.Restore(items, snapshotRoot, target, keepExisting: true, token, progress));
-                lblRestoreStatus.Text = L.F("{0:N0} 個のファイルを戻しました（{1}）", outcome.Files, FormatBytes(outcome.Bytes)) +
-                                        (outcome.Renamed > 0 ? L.F("。既にあった {0:N0} 個は名前を変えて残しました", outcome.Renamed) : "") +
-                                        (outcome.Errors > 0 ? L.F("。エラー {0:N0} 件", outcome.Errors) : "");
+                // スケジュールによる自動実行（別のプロセス）とも重ならないようにする。
+                // ロックはスレッドに紐づくので、取得と解放を同じスレッド（Task.Run の中）で行う
+                var outcome = await Task.Run(() =>
+                {
+                    using var runLock = RunLock.TryAcquire();
+                    if (!runLock.Acquired) return null;
+                    return RestoreService.Restore(items, snapshotRoot, target, keepExisting: true, token, progress);
+                });
+                if (outcome == null)
+                {
+                    string busy = L.T("別のバックアップ（スケジュールによる自動実行など）が実行中のため、戻せませんでした。終わってからもう一度お試しください。");
+                    SetRestoreStatus(busy);
+                    MessageBox.Show(busy, L.T("復元"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string summary = L.F("{0:N0} 個のファイルを戻しました（{1}）", outcome.Files, FormatBytes(outcome.Bytes)) +
+                                 (outcome.Renamed > 0 ? L.F("。既にあった {0:N0} 個は名前を変えて残しました", outcome.Renamed) : "") +
+                                 (outcome.SkippedLinks > 0 ? L.F("。リンク（ジャンクションなど）{0:N0} 個は戻さずにスキップしました", outcome.SkippedLinks) : "") +
+                                 (outcome.Errors > 0 ? L.F("。エラー {0:N0} 件", outcome.Errors) : "");
+                SetRestoreStatus(summary);
                 if (outcome.Errors > 0)
                     MessageBox.Show(L.T("一部を戻せませんでした:\n\n") + string.Join("\n", outcome.ErrorMessages.Take(15)) +
                                     (outcome.ErrorMessages.Count > 15 ? L.T("\n…（詳しくはログを確認してください）") : ""),
                         L.T("復元"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                else if (MessageBox.Show(L.F("{0}。\n\n戻した先のフォルダを開きますか？", lblRestoreStatus.Text), L.T("復元"),
+                else if (MessageBox.Show(L.F("{0}。\n\n戻した先のフォルダを開きますか？", summary), L.T("復元"),
                              MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     OpenFolder(NetworkPaths.Resolve(target));
             }
             catch (OperationCanceledException)
             {
-                lblRestoreStatus.Text = L.T("中止しました（それまでに戻したファイルはそのまま残っています）");
+                SetRestoreStatus(L.T("中止しました（それまでに戻したファイルはそのまま残っています）"));
             }
             catch (Exception ex)
             {
-                lblRestoreStatus.Text = L.F("戻せませんでした: {0}", ex.Message);
+                SetRestoreStatus(L.F("戻せませんでした: {0}", ex.Message));
                 ShowError(L.T("復元に失敗しました"), ex);
             }
             finally
@@ -703,15 +897,40 @@ namespace FilesBackup
                 _restoreCts = null;
                 UpdateRestoreButtons();
             }
+
+            if (!Visible) ReleaseUiIfIdle();   // 戻している間にトレイに隠していれば、画面を捨ててメモリを返す
         }
 
         /// <summary>選んだファイルの、今のバックアップと前の版の一覧を出し、選んだ版を戻す</summary>
-        private void ShowFileVersions()
+        private async Task ShowFileVersionsAsync()
         {
-            if (_restoreTask < 0 || lvRestore.SelectedItems.Count != 1 || lvRestore.SelectedItems[0].Tag is not FileInfo file) return;
-            var task = _tasks[_restoreTask];
-            string rel = Path.GetRelativePath(CurrentSnapshotRoot, file.FullName);
-            var versions = RestoreService.FindVersionsOf(task.Destination, rel);
+            if (!RestoreUiAlive || _restoring || lvRestore.SelectedItems.Count != 1 || lvRestore.SelectedItems[0].Tag is not FileInfo file) return;
+            if (!EnsureRestoreTargetCurrent(out var restoreTarget)) return;
+            string listRoot = _restoreListRoot;
+            if (listRoot.Length == 0) return;
+            int gen = _restoreGen;
+            string rel = Path.GetRelativePath(listRoot, file.FullName);
+
+            // NAS では版を探すのに時間がかかるので、UI スレッドを止めずに探す
+            btnRestoreVersions.Enabled = false;
+            SetRestoreStatus(L.T("読み込んでいます…"));
+            List<(RestoreService.Snapshot Snapshot, FileInfo File)> versions;
+            try
+            {
+                versions = await Task.Run(() => RestoreService.FindVersionsOf(restoreTarget.Destination, rel));
+            }
+            catch (Exception ex)
+            {
+                if (gen == _restoreGen && RestoreUiAlive)
+                {
+                    SetRestoreStatus(L.F("版を読めません: {0}", ex.Message));
+                    UpdateRestoreButtons();
+                }
+                return;
+            }
+            if (gen != _restoreGen || !RestoreUiAlive) return;
+            SetRestoreStatus("");
+            UpdateRestoreButtons();
 
             using var dialog = new Form
             {
@@ -774,7 +993,7 @@ namespace FilesBackup
             dialog.ShowDialog(this);
 
             if (chosen is { } c)
-                _ = RunRestoreAsync(new List<string> { c.File.FullName }, c.Snap.Root, task, toOriginal);
+                await RunRestoreAsync(new List<string> { c.File.FullName }, c.Snap.Root, restoreTarget, toOriginal);
         }
 
     }
