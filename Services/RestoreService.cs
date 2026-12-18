@@ -24,6 +24,14 @@ namespace FilesBackup.Services
                 TaskIndex >= 0 && TaskIndex < tasks.Count &&
                 string.Equals(tasks[TaskIndex].Source, Source, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(tasks[TaskIndex].Destination, Destination, StringComparison.OrdinalIgnoreCase);
+
+            /// <summary>
+            /// 保存済みの設定に、同じコピー元・コピー先の組があるか。
+            /// 画面で編集しただけ（未保存）のコピー元へ、別のコピー元のバックアップを「元の場所に戻す」ことがないように使う
+            /// </summary>
+            public bool IsSaved(IEnumerable<Models.BackupTask> savedTasks) =>
+                savedTasks.Any(t => string.Equals(t.Source, Source, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(t.Destination, Destination, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>時点のフォルダが、そのコピー先（今のバックアップ、または前の版のフォルダ）の中にあるか</summary>
@@ -224,8 +232,9 @@ namespace FilesBackup.Services
             return new RestoreOutcome(files, bytes, errors, renamed, messages, skippedLinks);
         }
 
+        // 末尾の区切り文字は除くが、ドライブ直下（E:\）は残す（"E:" はそのドライブの「今のフォルダ」を指してしまうため）
         private static string Normalize(string path) =>
-            Path.GetFullPath(NetworkPaths.Resolve(path)).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(NetworkPaths.Resolve(path)));
 
         /// <summary>正規化済みの path が parent と同じ、またはその配下か</summary>
         private static bool IsInside(string path, string parent)

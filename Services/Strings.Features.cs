@@ -143,6 +143,8 @@ namespace FilesBackup.Services
             d["別のバックアップ（スケジュールによる自動実行など）が実行中のため、戻せませんでした。終わってからもう一度お試しください。"] = "Couldn't restore because another backup (such as a scheduled run) is running. Please try again when it finishes.";
             d["。リンク（ジャンクションなど）{0:N0} 個は戻さずにスキップしました"] = "; {0:N0} links (junctions, etc.) were skipped";
             d["版を読めません: {0}"] = "Can't read the versions: {0}";
+            d["この設定には保存されていない変更があるため、元の場所に戻せません。「バックアップ」で変更を保存するか取り消してから、もう一度お試しください（「別のフォルダに戻す」は使えます）。"] =
+                "This job has unsaved changes, so it can't be restored to the original location. Save or discard the changes under Backup and try again (Restore to another folder is still available).";
 
             // Program.cs（二重起動・自動実行の通知）
             d["既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。"] = "FilesBackup is already running as administrator. Open it from the system tray icon.";

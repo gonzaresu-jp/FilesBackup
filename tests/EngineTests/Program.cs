@@ -668,6 +668,43 @@ internal static class Program
               Directory.GetFiles(roTarget, "~fbrestore-*").Length == 0, "読み取り専用のファイルも戻し、一時ファイルを残さない");
         File.SetAttributes(ro, FileAttributes.Normal);
         File.SetAttributes(Path.Combine(roTarget, "ro.txt"), FileAttributes.Normal);
+
+        // 6. コピー先がドライブ直下（E:\ など）でも戻せる（今のフォルダがそのドライブにあっても、相対パスを取り違えない）
+        string driveSnap = D("rsd_snap"), driveTarget = D("rsd_target");
+        F(Path.Combine(driveSnap, "sub", "d.txt"), "drive root");
+        char letter = UnusedDriveLetter();
+        string savedCwd = Environment.CurrentDirectory;
+        if (!RunSubst($"{letter}: \"{driveSnap}\""))
+        {
+            Console.WriteLine("SKIP  ドライブ直下からの復元（subst が使えない環境）");
+            return;
+        }
+        try
+        {
+            Environment.CurrentDirectory = $@"{letter}:\sub";
+            var fromRoot = RestoreService.Restore(new[] { $@"{letter}:\sub\d.txt" }, $@"{letter}:\", driveTarget, keepExisting: true, CancellationToken.None);
+            Check(fromRoot.Files == 1 && fromRoot.Errors == 0 && File.Exists(Path.Combine(driveTarget, "sub", "d.txt")),
+                $"ドライブ直下のバックアップから戻す（戻した {fromRoot.Files} 件・エラー {fromRoot.Errors} 件）");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = savedCwd;
+            RunSubst($"{letter}: /d");
+        }
+    }
+
+    private static bool RunSubst(string args)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("subst.exe", args) { CreateNoWindow = true, UseShellExecute = false })!;
+            p.WaitForExit(10_000);
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void RestoreTargetGuard()
@@ -681,6 +718,11 @@ internal static class Program
         Check(!new RestoreService.RestoreTarget(1, b.Source, b.Destination).Matches(new List<BackupTask> { a }), "削除して件数が減っても例外にならず、戻さない");
         Check(!loaded.Matches(new List<BackupTask> { new() { Source = @"C:\A2", Destination = a.Destination }, b }), "コピー元を書き換えた後は戻さない");
         Check(!new RestoreService.RestoreTarget(-1, "", "").Matches(new List<BackupTask> { a }), "未選択なら戻さない");
+
+        // 画面でコピー元を書き換えただけ（未保存）の設定は、保存済みの設定と食い違うので「元の場所に戻す」に使わない
+        var edited = new RestoreService.RestoreTarget(0, @"C:\Edited", a.Destination);
+        Check(loaded.IsSaved(new[] { b, a }), "保存済みの設定にある組なら、元の場所に戻せる");
+        Check(!edited.IsSaved(new[] { a, b }), "未保存の編集で変わったコピー元には戻さない");
 
         string dst = D("rtg_dst"), other = D("rtg_other");
         Check(RestoreService.SnapshotBelongsTo(dst, dst), "今のバックアップはそのコピー先の時点");

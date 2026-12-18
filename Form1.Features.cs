@@ -182,13 +182,13 @@ namespace FilesBackup
                 c.MailTo = inTo.Value.Trim();
                 return c;
             }
-            var saved = cfg;
-            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）
+            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）。
+            // 読み込んだ直後・保存した直後の画面の値と比べる
+            (string Host, string Port, bool Ssl, string User, string From, string To) MailInputs() =>
+                (inHost.Value.Trim(), inPort.Value.Trim(), tglSsl.Checked, inUser.Value.Trim(), inFrom.Value.Trim(), inTo.Value.Trim());
+            (string, string, bool, string, string, string)? mailBaseline = null;
             _unsavedInputChecks.Add(() =>
-                !inHost.IsDisposed &&
-                (inPass.Value.Length > 0 || inHost.Value.Trim() != (saved.SmtpHost ?? "") || inPort.Value.Trim() != saved.SmtpPort.ToString() ||
-                 tglSsl.Checked != saved.SmtpUseSsl || inUser.Value.Trim() != (saved.SmtpUser ?? "") ||
-                 inFrom.Value.Trim() != (saved.MailFrom ?? "") || inTo.Value.Trim() != (saved.MailTo ?? "")));
+                !inHost.IsDisposed && mailBaseline is { } b && (inPass.Value.Length > 0 || !b.Equals(MailInputs())));
 
             bool Save(bool showMessage)
             {
@@ -196,7 +196,7 @@ namespace FilesBackup
                 {
                     var c = Collect();
                     ConfigStore.SaveAlert(c);
-                    saved = c;
+                    mailBaseline = MailInputs();
                     inPass.Value = "";
                     inPass.Placeholder = string.IsNullOrEmpty(c.SmtpPasswordProtected) ? L.T("パスワード") : L.T("（保存済み。変える場合だけ入力）");
                     if (showMessage) lblMail.Text = L.T("保存しました");
@@ -257,6 +257,7 @@ namespace FilesBackup
                     : L.F("現在の状態: 要確認 - {0}", h.Title);
             }
             ShowHealth();
+            mailBaseline = MailInputs();
             page.VisibleChanged += (s, e) => { if (page.Visible) ShowHealth(); };
 
             tglNotify.CheckedChanged += (s, e) => { if (!_loading) Save(false); };
@@ -321,14 +322,14 @@ namespace FilesBackup
                       ThemedLabel.Style.Small, 40));
             page.Controls.Add(card);
 
-            var saved = cfg;
-            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）
+            // トレイに隠したときに画面を捨てると、保存していない入力が消えるので、その間は捨てない（ReleaseUiIfIdle）。
+            // 読み込んだ直後・保存した直後の画面の値と比べる（保存されている値が選択肢に無い場合も、開いただけでは未保存にしない）
+            (bool Enabled, string Folder, int Interval, int Keep) ArchiveInputs() =>
+                (tglEnabled.Checked, inFolder.Value.Trim(), cmbInterval.SelectedIndex, cmbKeep.SelectedIndex);
+            (bool, string, int, int)? archiveBaseline = null;
             _unsavedInputChecks.Add(() =>
-                !inFolder.IsDisposed &&
-                (inPass.Value.Length > 0 || inPass2.Value.Length > 0 || tglEnabled.Checked != saved.Enabled ||
-                 inFolder.Value.Trim() != (saved.Folder ?? "") ||
-                 ArchiveIntervalChoices[Math.Max(0, cmbInterval.SelectedIndex)] != saved.IntervalDays ||
-                 ArchiveKeepChoices[Math.Max(0, cmbKeep.SelectedIndex)] != saved.Keep));
+                !inFolder.IsDisposed && archiveBaseline is { } b &&
+                (inPass.Value.Length > 0 || inPass2.Value.Length > 0 || !b.Equals(ArchiveInputs())));
 
             void Save(bool showMessage)
             {
@@ -359,7 +360,7 @@ namespace FilesBackup
                         return;
                     }
                     ConfigStore.SaveArchive(c);
-                    saved = c;
+                    archiveBaseline = ArchiveInputs();
                     inPass.Value = inPass2.Value = "";
                     inPass.Placeholder = string.IsNullOrEmpty(c.PasswordProtected) ? L.T("パスワード（8 文字以上）") : L.T("（保存済み。変える場合だけ入力）");
                     if (showMessage) lblStatus.Text = L.T("保存しました");
@@ -379,6 +380,7 @@ namespace FilesBackup
             cmbKeep.SelectedIndex = i2 >= 0 ? i2 : Array.IndexOf(ArchiveKeepChoices, 4);
             _loading = false;
             UpdateArchiveTargets();
+            archiveBaseline = ArchiveInputs();
             page.VisibleChanged += (s, e) => { if (page.Visible) UpdateArchiveTargets(); };
 
             return page;
@@ -467,6 +469,7 @@ namespace FilesBackup
         private RestoreService.RestoreTarget? _restoreTarget;   // 一覧を読み込んだ設定（戻す直前に今の設定と照らし合わせる）
         private string _restoreDir = "";
         private string _restoreListRoot = "";                   // 今、一覧に出している項目の時点のフォルダ
+        private string _restoreDirRoot = "";                    // 開いている（読み込み中を含む）フォルダの時点のフォルダ
         private int _restoreGen, _restoreDirGen;                // 読み込みのたびに増やし、古い読み込みの結果を捨てる
         private CancellationTokenSource? _restoreCts;
         private bool _restoring;
@@ -488,6 +491,7 @@ namespace FilesBackup
             _restoreTarget = null;
             _snapshots = new();
             _restoreDir = "";
+            _restoreDirRoot = "";
             _restoreListRoot = "";
             if (!RestoreUiAlive) return;
             ClearRestoreList();
@@ -513,6 +517,7 @@ namespace FilesBackup
             _restoreTarget = null;
             _snapshots = new();
             _restoreDir = "";
+            _restoreDirRoot = "";
             _restoreListRoot = "";
 
             var view = new Panel { BackColor = Theme.Surface, Padding = new Padding(S(40), S(34), S(40), S(34)) };
@@ -522,7 +527,12 @@ namespace FilesBackup
             cmbRestoreSnapshot.SelectedIndexChanged += (s, e) =>
             {
                 if (_loading || cmbRestoreSnapshot.SelectedIndex < 0 || cmbRestoreSnapshot.SelectedIndex >= _snapshots.Count) return;
-                _ = OpenRestoreDirAsync(_snapshots[cmbRestoreSnapshot.SelectedIndex].Root);
+                // 前の時点の一覧を残したままにしない（読み込み中に古い項目を開いたり戻したりしないように）
+                _restoreListRoot = "";
+                lvRestore.Items.Clear();
+                UpdateRestoreButtons();
+                string snapshotRoot = _snapshots[cmbRestoreSnapshot.SelectedIndex].Root;
+                _ = OpenRestoreDirAsync(snapshotRoot, snapshotRoot);
             };
             var top = new RowPanel { Dock = DockStyle.Top, Height = S(44), BackColor = Theme.Surface };
             top.AddLeft(Label(L.T("時点"), width: L.IsEnglish ? 52 : 44)).AddLeft(cmbRestoreSnapshot)
@@ -558,8 +568,9 @@ namespace FilesBackup
             lvRestore.Resize += (s, e) => { if (lvRestore.Columns.Count > 0) lvRestore.Columns[^1].Width = -2; };
             lvRestore.DoubleClick += (s, e) =>
             {
-                if (lvRestore.SelectedItems.Count == 1 && lvRestore.SelectedItems[0].Tag is DirectoryInfo d)
-                    _ = OpenRestoreDirAsync(d.FullName);
+                // 開くフォルダは、一覧に出している時点のフォルダの中として扱う
+                if (_restoreListRoot.Length > 0 && lvRestore.SelectedItems.Count == 1 && lvRestore.SelectedItems[0].Tag is DirectoryInfo d)
+                    _ = OpenRestoreDirAsync(d.FullName, _restoreListRoot);
             };
             lvRestore.SelectedIndexChanged += (s, e) => UpdateRestoreButtons();
             DarkScrollbars(lvRestore);
@@ -624,6 +635,7 @@ namespace FilesBackup
             _restoreTarget = null;
             _snapshots = new();
             _restoreDir = "";
+            _restoreDirRoot = "";
             _restoreListRoot = "";
             ClearRestoreList();
             lblRestoreStatus.Text = L.T("読み込んでいます…");
@@ -664,21 +676,17 @@ namespace FilesBackup
             }
 
             if (snapshots.Count > 0)
-                await OpenRestoreDirAsync(snapshots[0].Root);
+                await OpenRestoreDirAsync(snapshots[0].Root, snapshots[0].Root);
         }
 
-        private string CurrentSnapshotRoot =>
-            cmbRestoreSnapshot.SelectedIndex >= 0 && cmbRestoreSnapshot.SelectedIndex < _snapshots.Count
-                ? _snapshots[cmbRestoreSnapshot.SelectedIndex].Root
-                : "";
-
-        private async Task OpenRestoreDirAsync(string dir)
+        /// <summary>root（時点のフォルダ）の中の dir を一覧に出す。root は、一覧の項目を戻すときの時点のフォルダになる</summary>
+        private async Task OpenRestoreDirAsync(string dir, string root)
         {
-            if (!RestoreUiAlive) return;
+            if (!RestoreUiAlive || root.Length == 0 || !BackupManager.IsSameOrInside(dir, root)) return;
             int loadGen = _restoreGen, dirGen = ++_restoreDirGen;
             _restoreDir = dir;
-            string root = CurrentSnapshotRoot;
-            string rel = root.Length > 0 && BackupManager.IsSameOrInside(dir, root) ? Path.GetRelativePath(root, dir) : dir;
+            _restoreDirRoot = root;
+            string rel = Path.GetRelativePath(root, dir);
             lblRestorePath.Text = rel == "." ? $"{root}" : $"{root}  ›  {rel.Replace("\\", "  ›  ")}";
             lblRestoreStatus.Text = L.T("読み込んでいます…");
 
@@ -743,11 +751,11 @@ namespace FilesBackup
 
         private void GoRestoreUp()
         {
-            string root = CurrentSnapshotRoot;
+            string root = _restoreDirRoot;
             if (_restoreDir.Length == 0 || root.Length == 0) return;
             if (string.Equals(Path.GetFullPath(_restoreDir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
             string? parent = Path.GetDirectoryName(Path.GetFullPath(_restoreDir).TrimEnd('\\'));
-            if (parent != null) _ = OpenRestoreDirAsync(parent);
+            if (parent != null) _ = OpenRestoreDirAsync(parent, root);
         }
 
         private void UpdateRestoreButtons()
@@ -818,6 +826,17 @@ namespace FilesBackup
             string target;
             if (toOriginal)
             {
+                // バックアップは保存済みの設定で作られている。画面で編集しただけ（未保存）のコピー元は、
+                // このバックアップの「元の場所」とは限らないので戻さない
+                bool saved;
+                try { saved = restoreTarget.IsSaved(ConfigStore.LoadTasks()); }
+                catch (Exception ex) { Logger.Warn($"保存済みのバックアップ設定を読めませんでした: {ex.Message}"); saved = false; }
+                if (!saved)
+                {
+                    MessageBox.Show(L.T("この設定には保存されていない変更があるため、元の場所に戻せません。「バックアップ」で変更を保存するか取り消してから、もう一度お試しください（「別のフォルダに戻す」は使えます）。"),
+                        L.T("元の場所に戻す"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
                 target = restoreTarget.Source;
                 string what = items.Count == 1 ? Path.GetFileName(items[0]) : L.F("{0} 個の項目", items.Count);
                 var answer = MessageBox.Show(
