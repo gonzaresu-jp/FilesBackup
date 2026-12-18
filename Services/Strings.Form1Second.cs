@@ -238,6 +238,10 @@ namespace FilesBackup.Services
             d["管理者として実行しています"] = "Running as administrator";
             d["標準ユーザーとして実行しています"] = "Running as a standard user";
             d["管理者として再起動"] = "Restart as administrator";
+            d["次のパスワードは引き継げませんでした。再起動後に「設定」で入力し直してください。\n\n{0}"] = "The following passwords could not be carried over. After the restart, enter them again in Settings.\n\n{0}";
+            d["通知メールの SMTP パスワード"] = "SMTP password for notification email";
+            d["暗号化アーカイブのパスワード"] = "Password for encrypted archives";
+            d["設定を読み込めませんでした（パスワードの移行をスキップします）: {0}"] = "Could not read the settings (skipping password migration): {0}";
             d["管理者権限が必要なフォルダのバックアップ、最高特権でのスケジュール登録、管理者運用モードの切り替えに使います"] = "Needed to back up folders that require administrator rights, register a schedule with highest privileges, and switch admin-managed mode";
             d["バージョン情報"] = "About";
             d["バージョン {0}"] = "Version {0}";

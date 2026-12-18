@@ -57,6 +57,8 @@ internal static class Program
             ("複合拡張子の除外・名前変換の衝突回避と件数カウント", IgnoreAndSafeNamesFixes),
             ("速さの上限・定期検証・使用中のファイル", SpeedScrubAndLocked),
             ("暗号化アーカイブ", EncryptedArchive),
+            ("設定の保存でアーカイブ指定・実行時刻が消えない（#21）", TaskSaveKeepsAllFields),
+            ("管理者運用モードの切り替えでパスワードを暗号化し直す（#29）", MachineModeSecretsMigration),
             ("失敗の通知の判定", Alerts),
             ("復元", Restore),
             ("英語の対応表", EnglishStrings),
@@ -1080,6 +1082,121 @@ internal static class Program
             Check(runningSeenFromOtherThread, "他から見て実行中");
         }
         Check(!Task.Run(RunLock.IsBackupRunning).Result, "解放後は実行中でない");
+    }
+
+    // ---- #21: 設定を保存すると「暗号化 ZIP でも保存する」が消える ----
+    private static void TaskSaveKeepsAllFields()
+    {
+        var time = new TimeSpan(3, 30, 0);
+        var tasks = new List<BackupTask>
+        {
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = true, ScheduledTime = time },
+            new() { Source = @"C:\b", Destination = @"D:\b" },
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = false },   // 重複は後のものを除く
+            new() { Source = "", Destination = @"D:\c", Archive = true },            // 空は除く
+            new() { Source = @"C:\d", Destination = @"C:\D", Archive = true },      // コピー元=コピー先は除く
+        };
+
+        var cleaned = ConfigStore.CleanTasks(tasks);
+        Check(cleaned.Count == 2, $"空・重複・同一パスを除く（{cleaned.Count} 件）");
+        Check(cleaned[0].Archive && !cleaned[1].Archive, "Archive を引き継ぐ（保存で false に戻らない）");
+        Check(cleaned[0].ScheduledTime == time && cleaned[1].ScheduledTime == null, "ScheduledTime を引き継ぐ");
+        Check(!ReferenceEquals(cleaned[0], tasks[0]), "元の一覧とは別のオブジェクトにする");
+
+        // 実際に保存して読み直しても残る（他の設定を編集して保存しても、Archive: true の設定は消えない）
+        var backup = ConfigStore.LoadTasks();
+        try
+        {
+            ConfigStore.SaveTasks(cleaned);
+            var loaded = ConfigStore.LoadTasks();
+            Check(loaded.Count == 2 && loaded[0].Archive && loaded[0].ScheduledTime == time && !loaded[1].Archive,
+                "保存して読み直しても Archive と ScheduledTime が残る");
+            loaded[1].Destination = @"D:\b2";   // 別の設定を編集して保存する
+            ConfigStore.SaveTasks(ConfigStore.CleanTasks(loaded));
+            Check(ConfigStore.LoadTasks()[0].Archive, "別の設定を編集して保存しても、他の設定の Archive は false にならない");
+        }
+        finally
+        {
+            ConfigStore.SaveTasks(backup);
+        }
+
+        // 項目を増やしたときの取りこぼし防止：Clone は書き込める全プロパティを複製する
+        var src = new BackupTask();
+        foreach (var prop in typeof(BackupTask).GetProperties().Where(p => p.CanWrite))
+        {
+            object value = prop.PropertyType == typeof(string) ? "x"
+                : prop.PropertyType == typeof(bool) ? true
+                : prop.PropertyType == typeof(TimeSpan?) ? (object)time
+                : throw new NotSupportedException($"BackupTask.{prop.Name} の型（{prop.PropertyType.Name}）のテストを追加してください");
+            prop.SetValue(src, value);
+        }
+        var clone = src.Clone();
+        var diff = typeof(BackupTask).GetProperties().Where(p => p.CanWrite && !Equals(p.GetValue(src), p.GetValue(clone))).Select(p => p.Name).ToList();
+        Check(diff.Count == 0 && !ReferenceEquals(src, clone), $"Clone は全プロパティを複製する（差分: {string.Join(", ", diff)}）");
+    }
+
+    // ---- #29: 管理者運用モードの切り替えで、DPAPI のパスワードを切り替え後のスコープで暗号化し直す ----
+
+    // DPAPI の暗号文には暗号化したスコープが記録されている（先頭から 40 バイト目のフラグの 0x4 が LocalMachine）
+    private static bool IsMachineScoped(string protectedText)
+    {
+        var blob = Convert.FromBase64String(protectedText);
+        return (BitConverter.ToUInt32(blob, 40) & 0x4) != 0;
+    }
+
+    private static void MachineModeSecretsMigration()
+    {
+        string dir = D("secret_mig");
+        string alertPath = Path.Combine(dir, "alert_config.json");
+        string archivePath = Path.Combine(dir, "archive_config.json");
+        var user = System.Security.Cryptography.DataProtectionScope.CurrentUser;
+        var machine = System.Security.Cryptography.DataProtectionScope.LocalMachine;
+
+        string userSmtp = Secrets.Protect("smtp-pass", user);
+        string userArc = Secrets.Protect("arc-pass", user);
+        Check(!IsMachineScoped(userSmtp) && IsMachineScoped(Secrets.Protect("x", machine)), "（前提）暗号文からスコープを判定できる");
+
+        // 通常 → 管理者運用モード（CurrentUser → LocalMachine）
+        ConfigStore.Write(alertPath, new AlertConfig { EmailEnabled = true, SmtpHost = "smtp.example.test", SmtpPort = 2525, SmtpUser = "u", SmtpPasswordProtected = userSmtp, MailTo = "to@example.test" });
+        ConfigStore.Write(archivePath, new ArchiveConfig { Enabled = true, Folder = @"D:\arc", IntervalDays = 3, Keep = 9, PasswordProtected = userArc });
+        var lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        var a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        var z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0, $"復号できるパスワードは再入力不要（{string.Join(" / ", lost)}）");
+        Check(IsMachineScoped(a.SmtpPasswordProtected) && IsMachineScoped(z.PasswordProtected), "切り替え後のスコープ（LocalMachine）で暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "パスワードの中身は変わらない");
+        Check(a.EmailEnabled && a.SmtpHost == "smtp.example.test" && a.SmtpPort == 2525 && a.SmtpUser == "u" && a.MailTo == "to@example.test" &&
+              z.Enabled && z.Folder == @"D:\arc" && z.IntervalDays == 3 && z.Keep == 9, "パスワード以外の設定は変えない");
+
+        // 管理者運用モード → 通常（LocalMachine → CurrentUser）。LocalMachine のまま残さない
+        lost = SecretsMigration.ReprotectConfigDir(dir, user);
+        a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0 && !IsMachineScoped(a.SmtpPasswordProtected) && !IsMachineScoped(z.PasswordProtected), "通常へ戻すときはユーザー単位（CurrentUser）に暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "戻したあともパスワードの中身は同じ");
+
+        // 復号できないパスワード（別のユーザー・別の PC で作られたなど）は、使えない暗号文を残さず、再入力が必要な項目として返す
+        string garbage = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 });
+        ConfigStore.Write(alertPath, new AlertConfig { SmtpPasswordProtected = garbage });
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = userArc });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("通知メールの SMTP パスワード") && ConfigStore.Read<AlertConfig>(alertPath)!.SmtpPasswordProtected == "",
+            "復号できない項目は空にして再入力を求める");
+        Check(IsMachineScoped(ConfigStore.Read<ArchiveConfig>(archivePath)!.PasswordProtected), "復号できる項目は、他の項目が失敗しても移行する");
+
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = "!!not-base64!!" });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("暗号化アーカイブのパスワード"), "暗号化アーカイブ側の復号失敗も報告する");
+
+        // パスワード未設定・ファイルなし・壊れたファイル
+        string empty = D("secret_mig_empty");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && !File.Exists(Path.Combine(empty, "alert_config.json")), "設定ファイルが無ければ何もしない（作らない）");
+        ConfigStore.Write(Path.Combine(empty, "alert_config.json"), new AlertConfig());
+        ConfigStore.Write(Path.Combine(empty, "archive_config.json"), new ArchiveConfig());
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && ConfigStore.Read<AlertConfig>(Path.Combine(empty, "alert_config.json"))!.SmtpPasswordProtected == "",
+            "パスワード未設定なら再入力は求めない");
+        File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0, "壊れた設定ファイルでも例外にならない");
     }
 
     private static void EnglishStrings()

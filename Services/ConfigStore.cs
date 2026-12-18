@@ -28,6 +28,23 @@ namespace FilesBackup.Services
         public static void SaveTasks(List<BackupTask> tasks) =>
             Write(AppPaths.BackupConfigPath, tasks);
 
+        /// <summary>
+        /// 保存する設定を整える。空の設定・コピー元とコピー先が同じもの・重複を除き、残りは全項目（Archive・ScheduledTime を含む）を複製する
+        /// </summary>
+        public static List<BackupTask> CleanTasks(IEnumerable<BackupTask> tasks)
+        {
+            var cleaned = new List<BackupTask>();
+            foreach (var t in tasks)
+            {
+                if (string.IsNullOrWhiteSpace(t.Source) || string.IsNullOrWhiteSpace(t.Destination)) continue;
+                if (string.Equals(t.Source, t.Destination, StringComparison.OrdinalIgnoreCase)) continue;
+                if (cleaned.Any(c => c.Source.Equals(t.Source, StringComparison.OrdinalIgnoreCase) &&
+                                     c.Destination.Equals(t.Destination, StringComparison.OrdinalIgnoreCase))) continue;
+                cleaned.Add(t.Clone());
+            }
+            return cleaned;
+        }
+
         public static IgnoreConfig LoadIgnore() =>
             (Read<IgnoreConfig>(AppPaths.IgnoreConfigPath) ?? new()).Normalize();
 
@@ -135,7 +152,7 @@ namespace FilesBackup.Services
 
         // ---- 共通 ----
 
-        private static T? Read<T>(string path) where T : class
+        internal static T? Read<T>(string path) where T : class
         {
             if (!File.Exists(path))
                 return null;
@@ -143,7 +160,7 @@ namespace FilesBackup.Services
         }
 
         // 書き込み途中で落ちても壊れないよう、一時ファイルに書いてから置き換える
-        private static void Write<T>(string path, T value)
+        internal static void Write<T>(string path, T value)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             string temp = $"{path}.{Guid.NewGuid():N}.tmp";
