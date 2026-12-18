@@ -1,5 +1,8 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using FilesBackup.Models;
 using FilesBackup.Services;
 
@@ -60,6 +63,17 @@ internal static class Program
             ("失敗の通知の判定", Alerts),
             ("復元", Restore),
             ("英語の対応表", EnglishStrings),
+            ("ミラー：ドライブ直下のシステムフォルダだけなら空とみなす", MirrorEmptyDriveRoot),
+            ("ミラー：読めないフォルダの中は削除しない", MirrorUnreadableDir),
+            ("世代管理：和暦でも版の日時を西暦で付ける", VersionStampCalendar),
+            ("世代管理：隠し属性を付けられなくても古い版を整理する", PruneWhenHiddenFails),
+            ("コピー失敗・中止で既存のバックアップを壊さない", CopyFailureKeepsExisting),
+            ("前の版を上書きしない", VersionNotOverwritten),
+            ("隠し・システム属性のファイルの上書き", HiddenDestinationOverwrite),
+            ("速さの上限つきコピーの属性", LimiterAttributes),
+            ("名前付きミューテックスを同じユーザーで開き直せる", SharedMutexReopen),
+            ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
+            ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
         };
 
         foreach (var (name, body) in tests)
@@ -588,6 +602,340 @@ internal static class Program
         try { RestoreService.Restore(new[] { Path.Combine(dst, "doc.txt") }, dst, Path.Combine(dst, "inner"), true, CancellationToken.None); refused = false; }
         catch (ArgumentException) { refused = true; }
         Check(refused, "バックアップの中には戻さない");
+    }
+
+    // ================= データ消失の修正（#22 #23 #24 #28） =================
+
+    private static void MirrorEmptyDriveRoot()
+    {
+        // 空のドライブにも Windows が作るフォルダだけがある状態を、subst で作ったドライブ直下で再現する
+        string root = D("drv_root");
+        foreach (var name in new[] { "System Volume Information", "$RECYCLE.BIN" })
+        {
+            string dir = Path.Combine(root, name);
+            F(Path.Combine(dir, "sys.dat"), "system");
+            File.SetAttributes(dir, FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System);
+        }
+        string dst = D("drv_dst");
+        string photo = F(Path.Combine(dst, "photo.jpg"), "precious");
+        string doc = F(Path.Combine(dst, "docs", "a.txt"), "precious");
+
+        char letter = UnusedDriveLetter();
+        if (!Subst(letter, root))
+        {
+            Console.WriteLine("SKIP  ドライブ直下の再現（subst が使えない）");
+            return;
+        }
+        try
+        {
+            string srcRoot = $"{letter}:\\";
+            var opt = new BackupOptions { MirrorMode = true, KeepVersions = false, UseShadowCopy = false };
+            var r1 = M(new[] { (srcRoot, dst) }, options: opt).ExecuteAllWithResult();
+            Check(File.Exists(photo) && File.Exists(doc) && r1.FilesDeleted == 0 && r1.Errors >= 1,
+                $"ドライブ直下にシステムのフォルダしかなければ削除しない（削除 {r1.FilesDeleted} 件, エラー {r1.Errors} 件）");
+
+            // 除外設定に当たるファイルしかない場合も、コピー元は空とみなす
+            F(Path.Combine(root, "cache.tmp"), "t");
+            var r2 = M(new[] { (srcRoot, dst) }, new IgnoreConfig { Extensions = { ".tmp" } }, opt).ExecuteAllWithResult();
+            Check(File.Exists(photo) && File.Exists(doc) && r2.FilesDeleted == 0,
+                $"除外したファイルしかなければ削除しない（削除 {r2.FilesDeleted} 件）");
+
+            // 実際にファイルがあれば、ミラーは今までどおり削除する
+            F(Path.Combine(root, "real.txt"), "r");
+            var r3 = M(new[] { (srcRoot, dst) }, options: opt).ExecuteAllWithResult();
+            Check(!File.Exists(photo) && File.Exists(Path.Combine(dst, "real.txt")) &&
+                  !Directory.Exists(Path.Combine(dst, "System Volume Information")),
+                $"コピーするファイルがあればミラー削除する（削除 {r3.FilesDeleted} 件）");
+        }
+        finally
+        {
+            Subst(letter, null);
+        }
+    }
+
+    private static void MirrorUnreadableDir()
+    {
+        string src = D("ur_src"), dst = D("ur_dst");
+        F(Path.Combine(src, "keep.txt"), "k");
+        string locked = Path.Combine(src, "locked");
+        F(Path.Combine(locked, "inner.txt"), "i");
+        var opt = new BackupOptions { MirrorMode = true, KeepVersions = false, UseShadowCopy = false };
+        M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        string extra = F(Path.Combine(dst, "locked", "only_in_backup.txt"), "b");
+
+        AddDeny(locked, FileSystemRights.ListDirectory);
+        try
+        {
+            var r = M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+            Check(File.Exists(Path.Combine(dst, "locked", "inner.txt")) && File.Exists(extra) && r.FilesDeleted == 0 &&
+                  r.TaskResults[0].Message.Contains("読み取れないフォルダ 1 件"),
+                $"読めないコピー元フォルダに対応するコピー先は削除しない（削除 {r.FilesDeleted} 件）");
+        }
+        finally
+        {
+            RemoveDeny(locked, FileSystemRights.ListDirectory);
+        }
+    }
+
+    private static void VersionStampCalendar()
+    {
+        string src = D("cal_src"), dst = D("cal_dst");
+        F(Path.Combine(src, "a.txt"), "v1", DateTime.UtcNow.AddHours(-2));
+        var opt = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, UseShadowCopy = false };
+        M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        F(Path.Combine(src, "a.txt"), "v2-new", DateTime.UtcNow);
+
+        var saved = CultureInfo.CurrentCulture;
+        var japanese = (CultureInfo)CultureInfo.GetCultureInfo("ja-JP").Clone();
+        japanese.DateTimeFormat.Calendar = new JapaneseCalendar();
+        Check(DateTime.Now.ToString("yyyy", japanese) != DateTime.Now.ToString("yyyy", CultureInfo.InvariantCulture),
+            $"和暦では年が西暦と違う（{DateTime.Now.ToString("yyyy", japanese)}）");
+        try
+        {
+            CultureInfo.CurrentCulture = japanese;
+            M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+
+        string vroot = Path.Combine(dst, BackupManager.VersionsFolderName);
+        var stamps = Directory.Exists(vroot) ? Directory.GetDirectories(vroot).Select(Path.GetFileName).ToList() : new List<string?>();
+        Check(stamps.Count == 1 && stamps[0]!.StartsWith(DateTime.Now.ToString("yyyy-", CultureInfo.InvariantCulture)) &&
+              File.ReadAllText(Path.Combine(vroot, stamps[0]!, "a.txt")) == "v1",
+            $"和暦でも前の版を西暦の日時で残し、すぐに消さない（{string.Join(", ", stamps)}）");
+        Check(RestoreService.ListSnapshots(dst).Count == 2, "和暦で作った前の版も復元の一覧に出る");
+    }
+
+    private static void PruneWhenHiddenFails()
+    {
+        string src = D("ph_src"), dst = D("ph_dst");
+        F(Path.Combine(src, "a.txt"), "x");
+        string vroot = Path.Combine(dst, BackupManager.VersionsFolderName);
+        string old = Path.Combine(vroot, "2000-01-01_000000");
+        F(Path.Combine(old, "old.txt"), "old");
+
+        AddDeny(vroot, FileSystemRights.WriteAttributes);
+        try
+        {
+            bool denied;
+            try { File.SetAttributes(vroot, FileAttributes.Directory | FileAttributes.Hidden); denied = false; }
+            catch (UnauthorizedAccessException) { denied = true; }
+            if (!denied)
+            {
+                File.SetAttributes(vroot, FileAttributes.Directory);
+                Console.WriteLine("SKIP  隠し属性の失敗を再現できない");
+                return;
+            }
+
+            var r = M(new[] { (src, dst) }, options: new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, UseShadowCopy = false })
+                .ExecuteAllWithResult();
+            Check(!Directory.Exists(old) && File.Exists(Path.Combine(dst, "a.txt")),
+                "版フォルダを隠しにできなくても、保持期間を過ぎた版を削除する");
+        }
+        finally
+        {
+            RemoveDeny(vroot, FileSystemRights.WriteAttributes);
+        }
+    }
+
+    private static void CopyFailureKeepsExisting()
+    {
+        var data = new byte[4 << 20];
+        new Random(2).NextBytes(data);
+        foreach (bool keepVersions in new[] { false, true })
+        {
+            string src = D($"cf_src_{keepVersions}"), dst = D($"cf_dst_{keepVersions}");
+            File.WriteAllBytes(Path.Combine(src, "big.bin"), data);
+            string existing = F(Path.Combine(dst, "big.bin"), "old-good-backup", DateTime.UtcNow.AddDays(-1));
+
+            // 速さの上限で 4 秒かかるコピーを、途中で中止する
+            using var cts = new CancellationTokenSource();
+            var m = M(new[] { (src, dst) }, options: new BackupOptions
+            {
+                KeepVersions = keepVersions, MaxBytesPerSecond = 1 << 20, MaxDegreeOfParallelism = 1, UseShadowCopy = false,
+            });
+            var task = Task.Run(() => m.ExecuteAllWithResult(cts.Token));
+            Thread.Sleep(1200);
+            cts.Cancel();
+            var r = task.Result;
+
+            var leftovers = Directory.GetFiles(dst, "*", SearchOption.AllDirectories)
+                .Where(f => !f.Equals(existing, StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(r.Cancelled && File.Exists(existing) && File.ReadAllText(existing) == "old-good-backup",
+                $"コピー中に中止しても既存のバックアップはそのまま（世代管理 {(keepVersions ? "オン" : "オフ")}）");
+            Check(leftovers.Count == 0, $"作りかけのファイルを残さない（{string.Join(", ", leftovers.Select(Path.GetFileName))}）");
+        }
+    }
+
+    private static void VersionNotOverwritten()
+    {
+        var move = typeof(BackupManager).GetMethod("MoveToVersions", BindingFlags.NonPublic | BindingFlags.Static)!;
+        string dir = D("vn");
+        string current = F(Path.Combine(dir, "cur.txt"), "broken-partial");
+        string version = F(Path.Combine(dir, "ver", "cur.txt"), "good-previous");
+        bool moved = (bool)move.Invoke(null, new object[] { current, version })!;
+        Check(!moved && File.ReadAllText(version) == "good-previous" && File.Exists(current),
+            "既にある前の版を上書きしない（再接続後のやり直しで前の版を壊さない）");
+    }
+
+    private static void HiddenDestinationOverwrite()
+    {
+        foreach (long limit in new[] { 0L, 64L << 20 })
+        {
+            string src = D($"hd_src_{limit}"), dst = D($"hd_dst_{limit}");
+            F(Path.Combine(src, "h.txt"), "new-content", DateTime.UtcNow);
+            string target = F(Path.Combine(dst, "h.txt"), "old", DateTime.UtcNow.AddDays(-1));
+            File.SetAttributes(target, FileAttributes.Hidden | FileAttributes.System);
+            var r = M(new[] { (src, dst) }, options: new BackupOptions { KeepVersions = false, MaxBytesPerSecond = limit, UseShadowCopy = false })
+                .ExecuteAllWithResult();
+            Check(r.Errors == 0 && File.ReadAllText(target) == "new-content",
+                $"隠し・システム属性のコピー先を上書きできる（速さの上限 {(limit > 0 ? "あり" : "なし")}, エラー {r.Errors} 件）");
+        }
+
+        string snap = D("hr_snap"), restoreTo = D("hr_target");
+        F(Path.Combine(snap, "r.txt"), "from-backup");
+        string current = F(Path.Combine(restoreTo, "r.txt"), "current");
+        File.SetAttributes(current, FileAttributes.Hidden | FileAttributes.System);
+        var outcome = RestoreService.Restore(new[] { Path.Combine(snap, "r.txt") }, snap, restoreTo, keepExisting: false, CancellationToken.None);
+        Check(outcome.Errors == 0 && File.ReadAllText(current) == "from-backup", "復元で隠し・システム属性のファイルを上書きできる");
+    }
+
+    private static void LimiterAttributes()
+    {
+        string s = D("la_src"), d = D("la_dst");
+        string offline = F(Path.Combine(s, "o.txt"), "data");
+        File.SetAttributes(offline, FileAttributes.Offline | FileAttributes.Archive);
+        string hidden = F(Path.Combine(s, "h.txt"), "data");
+        File.SetAttributes(hidden, FileAttributes.Hidden | FileAttributes.ReadOnly);
+
+        var limiter = new RateLimiter(64L << 20);
+        limiter.Copy(offline, Path.Combine(d, "o.txt"), CancellationToken.None);
+        limiter.Copy(hidden, Path.Combine(d, "h.txt"), CancellationToken.None);
+
+        if ((File.GetAttributes(offline) & FileAttributes.Offline) != 0)
+        {
+            var a = File.GetAttributes(Path.Combine(d, "o.txt"));
+            Check(File.ReadAllText(Path.Combine(d, "o.txt")) == "data" && !BackupManager.IsOnlineOnly(a),
+                $"オフライン属性はコピー先に写さない（{a}）");
+        }
+        else
+        {
+            Console.WriteLine("SKIP  オフライン属性を付けられない");
+        }
+        var h = File.GetAttributes(Path.Combine(d, "h.txt"));
+        Check((h & FileAttributes.Hidden) != 0 && (h & FileAttributes.ReadOnly) != 0, $"隠し・読み取り専用は写す（{h}）");
+    }
+
+    private static void SharedMutexReopen()
+    {
+        foreach (string prefix in new[] { "", @"Global\" })
+        {
+            string name = prefix + "FilesBackupTest_" + Guid.NewGuid().ToString("N");
+            Exception? error = null;
+            bool excluded = false;
+            try
+            {
+                using var first = SharedMutex.Open(name);
+                using var second = SharedMutex.Open(name);
+                if (first.WaitOne(0))
+                {
+                    excluded = !Task.Run(() =>
+                    {
+                        using var other = SharedMutex.Open(name);
+                        bool got = other.WaitOne(0);
+                        if (got) other.ReleaseMutex();
+                        return got;
+                    }).Result;
+                    first.ReleaseMutex();
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex is AggregateException ae ? ae.InnerException : ex;
+            }
+            Check(error == null, $"既にあるミューテックスを標準権限でも開き直せる（{(prefix == "" ? "セッション内" : "Global")}: {error?.GetType().Name}）");
+            Check(excluded, $"別のスレッドからは取得できない（{(prefix == "" ? "セッション内" : "Global")}）");
+        }
+        Check(SharedMutex.ScopedName("Lock").StartsWith(@"Global\Lock_") && SharedMutex.ScopedName("Lock") == SharedMutex.ScopedName("Lock"),
+            "ロックの名前はデータフォルダごとに Global の名前にする");
+    }
+
+    private static void RunLockSameThread()
+    {
+        using (var held = RunLock.TryAcquire())
+        {
+            Check(held.Acquired, "ロックを取得");
+            Check(RunLock.IsBackupRunning(), "同じスレッドから確かめても実行中");
+            using var second = RunLock.TryAcquire();
+            Check(!second.Acquired, "同じスレッドからもう一度は取得できない");
+        }
+        Check(!RunLock.IsBackupRunning(), "解放後は実行中でない");
+        using var again = RunLock.TryAcquire();
+        Check(again.Acquired, "解放後はもう一度取得できる");
+    }
+
+    private static void HistoryNotWiped()
+    {
+        var saved = Logger.LoadHistory();
+        BackupResult Entry(int i) => new() { Timestamp = DateTime.Now.AddMinutes(i - 10), Trigger = "manual" };
+        try
+        {
+            // 1. ウイルス対策ソフトなどが一時的に開いていて読めない
+            Logger.SaveHistory(Enumerable.Range(0, 3).Select(Entry).ToList());
+            var holder = new FileStream(AppPaths.HistoryPath, FileMode.Open, FileAccess.Read, FileShare.Delete);
+            var release = Task.Run(() => { Thread.Sleep(500); holder.Dispose(); });
+            Logger.AppendHistory(Entry(3));
+            release.Wait();
+            int count = Logger.LoadHistory().Count;
+            Check(count == 4, $"一時的に読めなくても、過去の履歴を消さずに追記する（{count} 件）");
+
+            // 2. 壊れた履歴は消さずに別名で残し、新しく記録する
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            Logger.AppendHistory(Entry(4));
+            var aside = Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*");
+            Check(aside.Length == 1 && File.ReadAllText(aside[0]).Contains("broken json"), "壊れた履歴は別名で残す");
+            Check(Logger.LoadHistory().Count == 1, "壊れた履歴の代わりに新しく記録する");
+            foreach (var f in aside) File.Delete(f);
+        }
+        finally
+        {
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static bool Subst(char letter, string? target)
+    {
+        var p = Process.Start(new ProcessStartInfo("subst.exe", target == null ? $"{letter}: /D" : $"{letter}: \"{target}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        p.WaitForExit();
+        return p.ExitCode == 0;
+    }
+
+    private static FileSystemAccessRule DenyRule(FileSystemRights rights) =>
+        new(WindowsIdentity.GetCurrent().User!, rights, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny);
+
+    private static void AddDeny(string dir, FileSystemRights rights)
+    {
+        var info = new DirectoryInfo(dir);
+        var security = info.GetAccessControl();
+        security.AddAccessRule(DenyRule(rights));
+        info.SetAccessControl(security);
+    }
+
+    private static void RemoveDeny(string dir, FileSystemRights rights)
+    {
+        var info = new DirectoryInfo(dir);
+        var security = info.GetAccessControl();
+        security.RemoveAccessRule(DenyRule(rights));
+        info.SetAccessControl(security);
     }
 
     private static void Junction(string link, string target)
