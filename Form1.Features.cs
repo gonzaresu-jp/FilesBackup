@@ -168,7 +168,7 @@ namespace FilesBackup
             var mailButtons = new RowPanel { Height = S(40), BackColor = Theme.Card };
             AlertConfig Collect()
             {
-                var c = ConfigStore.LoadAlert();
+                var c = ConfigStore.LoadAlertForUpdate();
                 c.NotifyOnFailure = tglNotify.Checked;
                 c.StaleAfterDays = StaleChoices[Math.Max(0, cmbStale.SelectedIndex)];
                 c.AlertOnFileErrors = tglFileErrors.Checked;
@@ -319,7 +319,7 @@ namespace FilesBackup
                 }
                 try
                 {
-                    var c = ConfigStore.LoadArchive();
+                    var c = ConfigStore.LoadArchiveForUpdate();
                     c.Enabled = tglEnabled.Checked;
                     c.Folder = inFolder.Value.Trim();
                     c.IntervalDays = ArchiveIntervalChoices[Math.Max(0, cmbInterval.SelectedIndex)];

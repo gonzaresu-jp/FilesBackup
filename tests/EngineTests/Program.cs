@@ -5,7 +5,7 @@ using FilesBackup.Services;
 
 namespace EngineTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _failures;
     private static string _root = "";
@@ -60,6 +60,9 @@ internal static class Program
             ("失敗の通知の判定", Alerts),
             ("復元", Restore),
             ("英語の対応表", EnglishStrings),
+            ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
+            ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
+            ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
         };
 
         foreach (var (name, body) in tests)

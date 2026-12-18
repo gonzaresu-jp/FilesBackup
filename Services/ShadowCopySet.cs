@@ -40,8 +40,8 @@ namespace FilesBackup.Services
         /// </summary>
         public string? Map(string path)
         {
-            string full = Path.GetFullPath(path);
-            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return null;   // ネットワーク上のファイルは対象外
+            string? full = LocalPath(path);
+            if (full == null) return null;   // ネットワーク上のファイルは対象外
 
             string? volume = GetVolumeRoot(full);
             if (volume == null) return null;
@@ -58,6 +58,31 @@ namespace FilesBackup.Services
             }
             return device == null ? null : MapToDevice(full, volume, device);
         }
+
+        /// <summary>
+        /// スナップショットの対象にするローカルのフルパス。拡張長のパス（\\?\C:\…、\\.\C:\…）は C:\… に直す。
+        /// ネットワーク上（\\server\share、\\?\UNC\…）や、その他のデバイスのパスは null
+        /// </summary>
+        public static string? LocalPath(string path)
+        {
+            string full = Path.GetFullPath(path);
+            if ((full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) &&
+                full.Length >= 7 && char.IsAsciiLetter(full[4]) && full[5] == ':' && full[6] == '\\')
+                return full.Substring(4);
+            return full.StartsWith(@"\\", StringComparison.Ordinal) ? null : full;
+        }
+
+        /// <summary>
+        /// 固定ディスクのボリュームか。ボリュームのパスはドライブ直下（C:\）のほか、
+        /// フォルダにマウントしたボリューム（C:\Mounts\Data\）もある（DriveInfo はドライブ直下しか受け付けない）
+        /// </summary>
+        public static bool IsFixedVolume(string volumeRoot)
+        {
+            string root = volumeRoot.EndsWith('\\') ? volumeRoot : volumeRoot + "\\";
+            return GetDriveType(root) == DriveFixed;
+        }
+
+        private const uint DriveFixed = 3;   // DRIVE_FIXED
 
         /// <summary>ボリュームの先頭（C:\ など）を、スナップショットのデバイスに置き換える</summary>
         public static string MapToDevice(string fullPath, string volumeRoot, string device)
@@ -76,8 +101,7 @@ namespace FilesBackup.Services
 
             try
             {
-                var drive = new DriveInfo(volume);
-                if (drive.DriveType != DriveType.Fixed)
+                if (!IsFixedVolume(volume))
                 {
                     Logger.Warn(L.F("スナップショットを作れないドライブです（固定ディスクではありません）: {0}", volume));
                     return null;
@@ -145,6 +169,9 @@ namespace FilesBackup.Services
             if (ids.Count > 0)
                 Logger.Info(L.F("スナップショットを削除しました（{0} 件）", ids.Count));
         }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetDriveTypeW")]
+        private static extern uint GetDriveType(string rootPathName);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool GetVolumePathName(string lpszFileName, StringBuilder lpszVolumePathName, uint cchBufferLength);

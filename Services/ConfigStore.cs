@@ -46,20 +46,44 @@ namespace FilesBackup.Services
         public static void SaveOptions(BackupOptions options) =>
             Write(AppPaths.OptionsConfigPath, options);
 
+        /// <summary>通知の設定（表示・判定用）。読めなければ既定の設定を返す</summary>
         public static AlertConfig LoadAlert()
         {
-            try { return Read<AlertConfig>(AppPaths.AlertConfigPath) ?? new(); }
-            catch { return new(); }
+            try { return LoadAlertForUpdate(); }
+            catch (Exception ex)
+            {
+                Logger.Warn(L.F("設定ファイルを読み込めませんでした: {0} - {1}", AppPaths.AlertConfigPath, ex.Message));
+                return new();
+            }
         }
+
+        /// <summary>
+        /// 通知の設定（変更して保存する用）。ファイルがあるのに（使用中・権限などで）読めなければ例外にする
+        /// （空の設定を保存して、保存済みのパスワードなどを消さないため）
+        /// </summary>
+        public static AlertConfig LoadAlertForUpdate() =>
+            ReadForUpdate<AlertConfig>(AppPaths.AlertConfigPath) ?? new();
 
         public static void SaveAlert(AlertConfig config) =>
             Write(AppPaths.AlertConfigPath, config);
 
+        /// <summary>暗号化アーカイブの設定（表示・実行用）。読めなければ既定の設定（作らない）を返す</summary>
         public static ArchiveConfig LoadArchive()
         {
-            try { return Read<ArchiveConfig>(AppPaths.ArchiveConfigPath) ?? new(); }
-            catch { return new(); }
+            try { return LoadArchiveForUpdate(); }
+            catch (Exception ex)
+            {
+                Logger.Warn(L.F("設定ファイルを読み込めませんでした: {0} - {1}", AppPaths.ArchiveConfigPath, ex.Message));
+                return new();
+            }
         }
+
+        /// <summary>
+        /// 暗号化アーカイブの設定（変更して保存する用）。ファイルがあるのに（使用中・権限などで）読めなければ例外にする
+        /// （空の設定を保存して、保存済みのパスワードを消さないため）
+        /// </summary>
+        public static ArchiveConfig LoadArchiveForUpdate() =>
+            ReadForUpdate<ArchiveConfig>(AppPaths.ArchiveConfigPath) ?? new();
 
         public static void SaveArchive(ArchiveConfig config) =>
             Write(AppPaths.ArchiveConfigPath, config);
@@ -120,7 +144,25 @@ namespace FilesBackup.Services
             if (errors.Count > 0)
                 throw new InvalidDataException(L.T("危険な設定が含まれているため読み込めません。") + "\n" + string.Join("\n", errors));
 
+            if (bundle.Schedule != null && FindScheduleError(bundle.Schedule) is string scheduleError)
+                throw new InvalidDataException(L.T("スケジュールの設定が正しくないため読み込めません。") + "\n" + scheduleError);
+
             return bundle;
+        }
+
+        /// <summary>画面で選べない（表示・登録で失敗する）スケジュールの値か。正しければ null</summary>
+        public static string? FindScheduleError(ScheduleConfig schedule)
+        {
+            if (schedule.Frequency is not ("毎日" or "毎週" or "起動時"))
+                return L.F("実行頻度が正しくありません: {0}", schedule.Frequency);
+            if (schedule.Time < TimeSpan.Zero || schedule.Time >= TimeSpan.FromDays(1))
+                return L.F("時刻が正しくありません: {0}", schedule.Time);
+            var badDays = schedule.DaysOfWeek?.Where(d => !Enum.IsDefined(d)).Select(d => (int)d).ToList();
+            if (badDays is { Count: > 0 })
+                return L.F("曜日が正しくありません: {0}", string.Join(", ", badDays));
+            if (schedule.Frequency == "毎週" && (schedule.DaysOfWeek == null || schedule.DaysOfWeek.Count == 0))
+                return L.T("毎週の実行に曜日がありません");
+            return null;
         }
 
         /// <summary>検証済みの設定を保存する（スケジュールはタスク スケジューラへの登録を別途行う）</summary>
@@ -140,6 +182,38 @@ namespace FilesBackup.Services
             if (!File.Exists(path))
                 return null;
             return JsonSerializer.Deserialize<T>(File.ReadAllText(path), ReadOptions);
+        }
+
+        // 変更して保存するための読み込み。読み取りのエラーは例外にする（保存させない）。
+        // 中身が JSON として壊れている場合（保存は一時ファイルからの置き換えなので、手で書き換えたときだけ起きる）は、
+        // 読めるものが無いので既定の設定にする（例外にすると、画面から二度と保存できなくなるため）
+        private static T? ReadForUpdate<T>(string path) where T : class
+        {
+            try
+            {
+                return ReadWithRetry<T>(path);
+            }
+            catch (JsonException ex)
+            {
+                Logger.Warn(L.F("設定ファイルを読み込めませんでした: {0} - {1}", path, ex.Message));
+                return null;
+            }
+        }
+
+        // 別のプロセスが保存している最中などの一時的な読み取りエラーは、少し待って読み直す
+        private static T? ReadWithRetry<T>(string path) where T : class
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return Read<T>(path);
+                }
+                catch (IOException ex) when (attempt < 4 && ex is not FileNotFoundException and not DirectoryNotFoundException)
+                {
+                    Thread.Sleep(100 * attempt);
+                }
+            }
         }
 
         // 書き込み途中で落ちても壊れないよう、一時ファイルに書いてから置き換える

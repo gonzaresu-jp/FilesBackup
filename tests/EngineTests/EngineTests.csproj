@@ -26,6 +26,7 @@
     <Compile Include="..\..\Models\*.cs" />
     <Compile Include="..\..\Services\*.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="Program.EngineArchive.cs" />
   </ItemGroup>
 
 </Project>
