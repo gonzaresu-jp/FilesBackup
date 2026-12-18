@@ -20,6 +20,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $PSScriptRoot 'out' }
+# 相対パスは .NET の CurrentDirectory ではなく PowerShell の現在位置を基準に絶対パスにする
+$OutDir = [IO.Path]::GetFullPath($OutDir, $PWD.ProviderPath)
+
+# SDK ツールを実行し、失敗したときだけ出力（エラー詳細は stdout に出る）を表示する
+function Invoke-SdkTool([string]$Tool, [string[]]$ToolArgs, [string]$What) {
+    $out = & $Tool @ToolArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $out | ForEach-Object { Write-Host $_ }
+        throw "$What に失敗しました"
+    }
+}
 
 # バージョンは csproj の <Version>（Store は 4 桁目が 0 でなければならない）
 if (-not $Version) {
@@ -59,10 +70,17 @@ Copy-Item (Join-Path $PSScriptRoot 'Images') (Join-Path $layout 'Images') -Recur
 
 Write-Host '== resources.pri'
 $priConfig = Join-Path $work 'priconfig.xml'
-& $makepri createconfig /cf $priConfig /dq 'ja-JP_en-US' /pv 10.0.0 /o | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'makepri createconfig に失敗しました' }
-& $makepri new /pr $layout /cf $priConfig /mn (Join-Path $layout 'AppxManifest.xml') /of (Join-Path $layout 'resources.pri') /o | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'makepri new に失敗しました' }
+Invoke-SdkTool $makepri @('createconfig', '/cf', $priConfig, '/dq', 'ja-JP_en-US', '/pv', '10.0.0', '/o') 'makepri createconfig'
+# 既定の priconfig.xml は <packaging>（autoResourcePackage: Scale など）を含み、scale-125 以上の画像を
+# resources.scale-*.pri に分離してしまう。単一の .msix では resources.pri しか読まれないので、
+# <packaging> を取り除いて全スケールを resources.pri にまとめる。
+$config = [xml](Get-Content $priConfig -Raw)
+$packaging = @($config.resources.packaging)
+foreach ($node in $packaging) { if ($node) { [void]$config.resources.RemoveChild($node) } }
+$config.Save($priConfig)
+Invoke-SdkTool $makepri @('new', '/pr', $layout, '/cf', $priConfig, '/mn', (Join-Path $layout 'AppxManifest.xml'), '/of', (Join-Path $layout 'resources.pri'), '/o') 'makepri new'
+$extraPri = @(Get-ChildItem $layout -Filter 'resources*.pri' | Where-Object { $_.Name -ne 'resources.pri' })
+if ($extraPri.Count -gt 0) { throw "resources.pri 以外の .pri が作られました: $($extraPri.Name -join ', ')" }
 
 if ($Register) {
     Write-Host '== register (development)'
@@ -73,7 +91,6 @@ if ($Register) {
 
 Write-Host '== pack'
 $msix = Join-Path $OutDir "FilesBackup_${Version}_$Arch.msix"
-& $makeappx pack /d $layout /p $msix /o | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'makeappx pack に失敗しました' }
+Invoke-SdkTool $makeappx @('pack', '/d', $layout, '/p', $msix, '/o') 'makeappx pack'
 Write-Host "作成しました: $msix"
 $msix

@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: FilesBackup のバージョン
-      placeholder: 例 2.6.0
+      placeholder: 例 3.0.0
     validations:
       required: true
   - type: input
@@ -27,9 +27,9 @@ body:
     attributes:
       label: インストール方法
       options:
-        - インストーラー（自分だけ）
-        - インストーラー（すべてのユーザー）
-        - zip
+        - Microsoft Store
+        - インストーラー（GitHub で配布していた 2.6.0 まで）
+        - zip（GitHub で配布していた 2.6.0 まで）
         - 自分でビルド
     validations:
       required: true
@@ -60,5 +60,5 @@ body:
     id: logs
     attributes:
       label: エラーメッセージやログ（任意）
-      description: 履歴の詳細や %LocalAppData%\FilesBackup\Logs の該当部分。個人のファイル名は伏せてください
+      description: 履歴の詳細や、データフォルダの Logs の該当部分（「設定」→「保存先」から開けます）。個人のファイル名は伏せてください
       render: text

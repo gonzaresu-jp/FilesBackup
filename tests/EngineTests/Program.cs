@@ -47,6 +47,8 @@ internal static class Program
             ("同時実行ロック", RunLockWorks),
             ("並列数の自動決定・使えない名前の分類・進捗の予定量", AutoParallelAndClassification),
             ("アプリ設定の保存", AppSettingsRoundTrip),
+            ("言語の決定（L.Init）", LanguageInit),
+            ("Store 用の画像の大きさ", StoreImageSizes),
             ("世代管理：上書き・ミラー削除の前の版を残す", VersionsKept),
             ("名前の変換：NAS で使えない名前", SafeNames),
             ("接続できないコピー先は延期", UnreachableDestinationPostponed),
@@ -991,6 +993,13 @@ internal static class Program
 
     private static void History()
     {
+        // 先に実行したテストの結果に頼らず、この中で履歴を書いて確かめる
+        Logger.AppendHistory(new BackupResult
+        {
+            Timestamp = DateTime.Now,
+            Trigger = "manual",
+            TaskResults = new() { new TaskResult { Source = "src", Destination = "dst", Status = "完了" } },
+        });
         var history = Logger.LoadHistory();
         Check(history.Count > 0 && history.Last().Trigger == "manual" && history.Last().TaskResults.Count > 0, "実行結果を履歴に記録");
 
@@ -1061,14 +1070,85 @@ internal static class Program
     private static void AppSettingsRoundTrip()
     {
         var defaults = ConfigStore.LoadAppSettings();
-        Check(defaults.StartWithWindows && defaults.AutoCheckUpdates, "既定は常駐・自動確認とも有効");
+        Check(defaults.StartWithWindows && defaults.Language == "auto", "既定は常駐・言語は自動");
 
-        ConfigStore.SaveAppSettings(new AppSettings { StartWithWindows = false, SkippedVersion = "9.9.9", LastUpdateCheck = new DateTime(2026, 11, 26) });
+        ConfigStore.SaveAppSettings(new AppSettings { StartWithWindows = false, Language = "en" });
         var loaded = ConfigStore.LoadAppSettings();
-        Check(!loaded.StartWithWindows && loaded.SkippedVersion == "9.9.9" && loaded.LastUpdateCheck == new DateTime(2026, 11, 26),
-            "保存した内容を読み込める");
+        Check(!loaded.StartWithWindows && loaded.Language == "en", "保存した内容を読み込める");
         Check(StartupRegistration.CommandFor(@"C:\Program Files\FilesBackup\FilesBackup.exe")
               == "\"C:\\Program Files\\FilesBackup\\FilesBackup.exe\" --tray", "自動起動のコマンド（トレイで起動）");
+    }
+
+    private static void LanguageInit()
+    {
+        try
+        {
+            L.Init("en");
+            Check(L.IsEnglish, "\"en\" は英語");
+            L.Init("ja");
+            Check(!L.IsEnglish, "\"ja\" は日本語");
+
+            var saved = System.Globalization.CultureInfo.CurrentUICulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+                L.Init("auto");
+                Check(L.IsEnglish, "\"auto\" は Windows の表示言語が日本語以外なら英語");
+                System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("ja-JP");
+                L.Init(null);
+                Check(!L.IsEnglish, "未設定は Windows の表示言語が日本語なら日本語");
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = saved;
+            }
+        }
+        finally
+        {
+            L.Set(english: false);
+        }
+    }
+
+    /// <summary>packaging\Images の PNG の大きさが、Store の規格（基準の大きさ × 倍率、小数は四捨五入で切り上げ）と一致する</summary>
+    private static void StoreImageSizes()
+    {
+        string? dir = null;
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && dir == null; d = d.Parent)
+        {
+            string candidate = Path.Combine(d.FullName, "packaging", "Images");
+            if (Directory.Exists(candidate)) dir = candidate;
+        }
+        if (dir == null) { Check(false, "packaging/Images が見つからない"); return; }
+
+        var baseSizes = new Dictionary<string, (int W, int H)>
+        {
+            ["Square44x44Logo"] = (44, 44),
+            ["Square150x150Logo"] = (150, 150),
+            ["Wide310x150Logo"] = (310, 150),
+            ["SmallTile"] = (71, 71),
+            ["LargeTile"] = (310, 310),
+            ["StoreLogo"] = (50, 50),
+        };
+        var pattern = new System.Text.RegularExpressions.Regex(@"^(?<name>\w+)\.scale-(?<scale>\d+)\.png$");
+        int checkedCount = 0;
+        var wrong = new List<string>();
+        foreach (var file in Directory.GetFiles(dir, "*.scale-*.png"))
+        {
+            var m = pattern.Match(Path.GetFileName(file));
+            if (!m.Success || !baseSizes.TryGetValue(m.Groups["name"].Value, out var b)) continue;
+            int scale = int.Parse(m.Groups["scale"].Value);
+            int Px(int v) => (int)Math.Round(v * scale / 100.0, MidpointRounding.AwayFromZero);
+
+            // PNG の IHDR（先頭 8 バイトの署名の後ろ）から大きさを読む
+            using var fs = File.OpenRead(file);
+            var header = new byte[24];
+            fs.ReadExactly(header, 0, 24);
+            int w = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+            int h = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+            checkedCount++;
+            if (w != Px(b.W) || h != Px(b.H)) wrong.Add($"{Path.GetFileName(file)} は {w}x{h}（規格 {Px(b.W)}x{Px(b.H)}）");
+        }
+        Check(checkedCount >= 30 && wrong.Count == 0, $"スケールごとの画像が規格の大きさ（{checkedCount} 枚。{string.Join(" / ", wrong)}）");
     }
 
     private static void RunLockWorks()
