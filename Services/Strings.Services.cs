@@ -173,6 +173,7 @@
             d["履歴ファイルを読み込めないため、今回の結果を履歴に記録しませんでした"] = "Could not read the history file, so this result was not added to the history";
             d["履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}"] = "The history file was damaged; it was kept under another name and a new history was started: {0}";
             d["壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}"] = "Could not keep the damaged history file under another name, so this result was not added to the history: {0}";
+            d["履歴ファイルに標準ユーザーの書き込み許可を付けられませんでした: {0}"] = "Could not allow standard users to write to the history file: {0}";
             d["パスが不正です"] = "Invalid path";
             d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
             d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";

@@ -76,6 +76,7 @@ internal static class Program
             ("名前付きミューテックスを同じユーザーで開き直せる", SharedMutexReopen),
             ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
+            ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
         };
 
         foreach (var (name, body) in tests)
@@ -904,6 +905,62 @@ internal static class Program
         }
         finally
         {
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static void HistoryKeepsUsersAccess()
+    {
+        var saved = Logger.LoadHistory();
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        // 同じファイルのまま上書きしたことを確かめる目印（EnableMachineMode が付ける許可とは別の許可）
+        var marker = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        BackupResult Entry(int i) => new() { Timestamp = DateTime.Now.AddMinutes(i - 10), Trigger = "manual" };
+        List<FileSystemAccessRule> ExplicitRules() => new FileInfo(AppPaths.HistoryPath).GetAccessControl()
+            .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().ToList();
+        bool Has(SecurityIdentifier sid, FileSystemRights rights) => ExplicitRules().Any(r =>
+            r.AccessControlType == AccessControlType.Allow && sid.Equals(r.IdentityReference) && (r.FileSystemRights & rights) == rights);
+
+        Logger.KeepHistoryFileInPlace = true;   // 管理者運用モードと同じ書き方
+        try
+        {
+            // 1. 壊れた履歴を作り直しても、EnableMachineMode が付けた許可が残る
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            var info = new FileInfo(AppPaths.HistoryPath);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(marker, FileSystemRights.ReadData, AccessControlType.Allow));
+            info.SetAccessControl(security);
+
+            Logger.AppendHistory(Entry(0));
+            var aside = Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*");
+            Check(aside.Length == 1 && File.ReadAllText(aside[0]).Contains("broken json"), "管理者運用モードでも壊れた履歴は別名で残す");
+            Check(Logger.LoadHistory().Count == 1, "管理者運用モードでも壊れた履歴の代わりに新しく記録する");
+            Check(Has(users, FileSystemRights.Modify), "作り直した履歴ファイルに Users の変更の許可が残る");
+            Check(Has(marker, FileSystemRights.ReadData), "履歴ファイルを置き換えずにその場で上書きする");
+            Logger.AppendHistory(Entry(1));
+            Check(Logger.LoadHistory().Count == 2, "作り直した後も続けて記録できる");
+
+            // 2. 履歴ファイルが無くて新しく作った場合も、標準権限から書けるよう許可を付ける
+            File.Delete(AppPaths.HistoryPath);
+            Logger.AppendHistory(Entry(2));
+            Check(Logger.LoadHistory().Count == 1 && Has(users, FileSystemRights.Modify), "新しく作った履歴ファイルにも Users の変更の許可を付ける");
+
+            // 3. 以前の版で許可が消えていても、次に書いたときに付け直す
+            security = new FileInfo(AppPaths.HistoryPath).GetAccessControl();
+            security.PurgeAccessRules(users);
+            new FileInfo(AppPaths.HistoryPath).SetAccessControl(security);
+            Check(!Has(users, FileSystemRights.Modify), "（準備）Users の許可を外した");
+            Logger.AppendHistory(Entry(3));
+            Check(Logger.LoadHistory().Count == 2 && Has(users, FileSystemRights.Modify), "許可が消えた履歴ファイルに書くと付け直す");
+            foreach (var f in aside) File.Delete(f);
+        }
+        finally
+        {
+            Logger.KeepHistoryFileInPlace = false;
+            try { File.Delete(AppPaths.HistoryPath); } catch { }
             Logger.SaveHistory(saved);
         }
     }
