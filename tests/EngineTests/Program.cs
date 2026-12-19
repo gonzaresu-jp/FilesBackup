@@ -92,6 +92,7 @@ internal static partial class Program
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
             ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
             ("履歴：上書きできない壊れた履歴の控えを実行のたびに増やさない", HistoryCorruptAsideNotPiledUp),
+            ("履歴：書き込みの途中で失敗しても壊れた履歴の控えを消さない（#46）", HistoryCorruptAsideKeptOnPartialWrite),
             ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
@@ -1420,6 +1421,51 @@ internal static partial class Program
                 File.Delete(AppPaths.HistoryPath);
             }
             catch { }
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*"))
+            {
+                try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
+            }
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static void HistoryCorruptAsideKeptOnPartialWrite()
+    {
+        var saved = Logger.LoadHistory();
+        var originalWrite = Logger.WriteHistoryInPlace;
+        const string broken = "[{ \"broken json that is long enough to be cut in the middle";
+        Logger.KeepHistoryFileInPlace = true;   // 管理者運用モードと同じ書き方
+        try
+        {
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, broken);
+
+            // 書き込み可否の確認は通るが、書き込みの途中で失敗する（ディスク容量不足など）
+            Logger.WriteHistoryInPlace = (path, json) =>
+            {
+                using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(json[..Math.Min(5, json.Length)]));
+                throw new IOException("There is not enough space on the disk.");
+            };
+            Logger.AppendHistory(new BackupResult { Timestamp = DateTime.Now, Trigger = "manual" });
+
+            Check(!File.ReadAllText(AppPaths.HistoryPath).Contains("broken json"), "（準備）履歴ファイルが書き込みの途中で切り詰められた");
+            var aside = Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*");
+            Check(aside.Length == 1 && File.ReadAllText(aside[0]) == broken, "書き込みの途中で失敗したときは、壊れた履歴の控えを消さずに残す");
+
+            // 書き込み自体を始められなかった場合（中身が控えと同じ）は、従来どおり控えを消す
+            foreach (var f in aside) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, broken);
+            Logger.WriteHistoryInPlace = (_, _) => throw new IOException("There is not enough space on the disk.");
+            Logger.AppendHistory(new BackupResult { Timestamp = DateTime.Now, Trigger = "manual" });
+            Check(File.ReadAllText(AppPaths.HistoryPath) == broken, "（準備）書き込みを始められず、壊れた履歴がそのまま残っている");
+            Check(Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*").Length == 0, "壊れた履歴がそのまま残っているときは控えを消す");
+        }
+        finally
+        {
+            Logger.WriteHistoryInPlace = originalWrite;
+            Logger.KeepHistoryFileInPlace = false;
+            try { File.Delete(AppPaths.HistoryPath); } catch { }
             foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*"))
             {
                 try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
