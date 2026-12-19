@@ -140,7 +140,9 @@ FilesBackup の主な変更を記録します。形式は
 
 - 初回公開。フォルダの差分コピー、タスク スケジューラへの登録、除外設定
 
-[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.6.0...v3.0.0
+[2.6.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.1...v2.5.0
 [2.4.1]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.3.0...v2.4.0

@@ -183,7 +183,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Choose Restore on the left, then pick the backup (job) to restore from.
 - Under **Point in time**, choose the current backup or a previous version kept by versioning ("Versions before …"), then browse the folders and select files and folders (multiple selection is supported).
-- **Restore to original location**: restores to the same place in the source. If a file with the same name exists, it is not overwritten; the restored file is saved as `name (before restore <date-time>).ext`.
+- **Restore to original location**: restores to the same place in the source. If a file with the same name exists, it is not overwritten; the existing file is renamed to `name (before restore <date-time>).ext` and kept, and the restored file is placed under the original name.
 - **Restore to another folder**: restores into the folder you choose, keeping the same structure (restoring a folder restores everything in it).
 - **Versions of this file**: lists the current backup and the previous versions of the selected file, and restores the one you choose.
 - Files that were renamed for a NAS (with a `~<id>` suffix) are restored under the converted name.
