@@ -101,7 +101,7 @@ namespace FilesBackup
         private RowPanel rowTime = null!, rowDays = null!;
         private DayChips dayChips = null!;
         private ToggleSwitch tglHighest = null!, tglAcOnly = null!, tglWake = null!, tglNotify = null!;
-        private ModernButton btnSaveSchedule = null!;
+        private ModernButton btnSaveSchedule = null!, btnUnregisterSchedule = null!;
 
         // ---- 除外設定 ----
         private ComboBox cmbIgnoreKind = null!;
@@ -598,7 +598,7 @@ namespace FilesBackup
                         SideEntry.Header(L.T("実行頻度")),
                         SideEntry.Item("毎日", Glyph.Repeat, L.T("毎日")),
                         SideEntry.Item("毎週", Glyph.Calendar, L.T("毎週")),
-                        SideEntry.Item("起動時", Glyph.Power, L.T("PC の起動時")),
+                        SideEntry.Item("起動時", Glyph.Power, L.T("サインイン時")),
                         SideEntry.Separator(),
                         SideEntry.Header(L.T("登録状況")),
                         SideEntry.Info(Glyph.Clock, L.T("次回"), st?.NextRun?.ToString("MM/dd HH:mm") ?? "—"),
@@ -1787,8 +1787,10 @@ namespace FilesBackup
             page.Controls.Add(conditions);
 
             btnSaveSchedule = Btn(L.T("スケジュールを保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule());
+            btnUnregisterSchedule = Btn(L.T("スケジュールを解除"), Glyph.Delete, ButtonKind.Danger, (s, e) => UnregisterSchedule());
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveSchedule);
+            actions.AddLeft(btnUnregisterSchedule);
             page.Controls.Add(actions);
 
             var status = new Card(L.T("登録状況"));
@@ -1816,7 +1818,7 @@ namespace FilesBackup
                 lblFrequency.Text = _schedule.Frequency switch
                 {
                     "毎週" => L.T("毎週、選んだ曜日に実行します"),
-                    "起動時" => L.T("PC の起動時に実行します"),
+                    "起動時" => L.T("サインイン時に実行します"),
                     _ => L.T("毎日、決まった時刻に実行します"),
                 };
                 cmbHour.SelectedIndex = Math.Clamp(_schedule.Time.Hours, 0, 23);
@@ -1866,16 +1868,31 @@ namespace FilesBackup
             RegisterSchedule(_schedule, showMessage: true);
         }
 
-        private bool RegisterSchedule(ScheduleConfig config, bool showMessage)
+        private bool RegisterSchedule(ScheduleConfig config, bool showMessage, bool overwriteOtherUsersTask = false)
         {
             try
             {
-                SchedulerService.Register(config, PackageInfo.LaunchPath);
+                // パッケージ版は、アプリ実行エイリアスを通してタスクから起動する。無効にされていると、登録しても実行できない
+                if (!PackageInfo.LaunchPathExists)
+                {
+                    MessageBox.Show(AliasMissingMessage(), L.T("スケジュールを登録できません"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+
+                SchedulerService.Register(config, PackageInfo.LaunchPath, overwriteOtherUsersTask);
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
                 if (showMessage)
                     MessageBox.Show(L.T("スケジュールを保存し、タスクに登録しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return true;
+            }
+            catch (SchedulerService.TaskOwnedByOtherUserException ex)
+            {
+                // タスク名は PC で共通。上書きすると、そのユーザーの自動バックアップは止まる
+                var answer = MessageBox.Show(
+                    L.F("この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？", ex.Owner),
+                    L.T("別のユーザーのタスクがあります"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                return answer == DialogResult.Yes && RegisterSchedule(config, showMessage, overwriteOtherUsersTask: true);
             }
             catch (UnauthorizedAccessException) when (!IsElevated)
             {
@@ -1902,11 +1919,66 @@ namespace FilesBackup
             }
             finally
             {
-                _taskStatus = SchedulerService.GetStatus();
-                if (btnSaveSchedule != null && !btnSaveSchedule.IsDisposed) btnSaveSchedule.Highlighted = _scheduleDirty;
-                UpdateScheduleStatus();
-                UpdateTiles();
-                if (_page == "schedule") RefreshSide();
+                RefreshScheduleStatus();
+            }
+        }
+
+        private static string AliasMissingMessage() =>
+            L.T("アプリ実行エイリアスが見つかりません。\nWindows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてから、もう一度お試しください。\n（別のアカウントで管理者として昇格して開いている場合は、普段のアカウントでアプリを開いて操作してください）") +
+            "\n\n" + PackageInfo.AliasPath;
+
+        /// <summary>登録状況の表示を、タスク スケジューラの現在の状態に更新する</summary>
+        private void RefreshScheduleStatus()
+        {
+            _taskStatus = SchedulerService.GetStatus();
+            if (btnSaveSchedule != null && !btnSaveSchedule.IsDisposed) btnSaveSchedule.Highlighted = _scheduleDirty;
+            UpdateScheduleStatus();
+            UpdateTiles();
+            if (_page == "schedule") RefreshSide();
+        }
+
+        /// <summary>スケジュールを解除する（タスク スケジューラから自動実行のタスクを削除する。設定は残る）</summary>
+        private void UnregisterSchedule()
+        {
+            try
+            {
+                var status = SchedulerService.GetStatus();
+                if (!string.IsNullOrEmpty(status.Error))
+                {
+                    ShowError(L.T("スケジュールを解除できませんでした"), new InvalidOperationException(status.Error));
+                    return;
+                }
+                if (!status.Exists)
+                {
+                    MessageBox.Show(L.T("タスク スケジューラには登録されていません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string message = L.T("タスク スケジューラの自動実行（FilesBackupAutoTask）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。");
+                if (!string.IsNullOrEmpty(status.OtherUserOwner))
+                    message += "\n\n" + L.F("※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。", status.OtherUserOwner);
+                if (MessageBox.Show(message, L.T("スケジュールを解除"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                SchedulerService.Unregister();
+                MessageBox.Show(L.T("スケジュールを解除しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (UnauthorizedAccessException) when (!IsElevated)
+            {
+                // 管理者が登録したタスクの削除には管理者権限が必要
+                var answer = MessageBox.Show(
+                    L.T("タスクの削除に管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを解除」をもう一度押してください。"),
+                    L.T("管理者権限が必要です"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (answer == DialogResult.Yes)
+                    RestartApp(elevated: true);
+            }
+            catch (Exception ex)
+            {
+                ShowError(L.T("スケジュールを解除できませんでした"), ex);
+            }
+            finally
+            {
+                RefreshScheduleStatus();
             }
         }
 
@@ -1926,13 +1998,19 @@ namespace FilesBackup
                 if (!string.IsNullOrEmpty(status.ExecutablePath) &&
                     !string.Equals(status.ExecutablePath, PackageInfo.LaunchPath, StringComparison.OrdinalIgnoreCase))
                     sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
+                if (!string.IsNullOrEmpty(status.OtherUserOwner))
+                    sb.AppendLine(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
             }
+            if (!PackageInfo.LaunchPathExists)
+                sb.AppendLine(L.T("※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"));
 
             var last = _history.LastOrDefault();
             if (last != null)
                 sb.AppendLine(L.F("最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）", last.Timestamp, TriggerLabel(last.Trigger), last.FilesCopied, last.Errors));
 
             lblScheduleStatus.Text = sb.ToString().TrimEnd();
+            if (btnUnregisterSchedule != null && !btnUnregisterSchedule.IsDisposed)
+                btnUnregisterSchedule.Enabled = status.Exists || !string.IsNullOrEmpty(status.Error);
         }
 
         private static string ScheduleSummary(ScheduleConfig s)
@@ -1941,7 +2019,7 @@ namespace FilesBackup
             return s.Frequency switch
             {
                 "毎週" => L.F("毎週 {0} {1}", string.Join(L.IsEnglish ? ", " : "・", (s.DaysOfWeek ?? new()).OrderBy(d => d).Select(DayName)), time),
-                "起動時" => L.T("PC の起動時"),
+                "起動時" => L.T("サインイン時"),
                 _ => L.F("毎日 {0}", time),
             };
         }
@@ -2681,6 +2759,12 @@ namespace FilesBackup
                 return;
             }
 
+            if (!PackageInfo.LaunchPathExists)
+            {
+                MessageBox.Show(AliasMissingMessage(), L.T("再起動できませんでした"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             try
             {
                 var psi = new ProcessStartInfo(PackageInfo.LaunchPath, Program.RestartArg) { UseShellExecute = true };
@@ -2802,7 +2886,7 @@ namespace FilesBackup
         {
             try
             {
-                var status = await Task.Run(SchedulerService.GetStatus);
+                var status = await Task.Run(() => SchedulerService.GetStatus());
                 if (IsDisposed) return;
                 _taskStatus = status;
                 if (!_uiBuilt) return;
@@ -2925,6 +3009,10 @@ namespace FilesBackup
             {
                 var cfg = ConfigStore.LoadSchedule();
                 if (cfg == null || !cfg.NotifyMissedRuns) return;
+
+                // タスクが登録されていなければ「予定」は無い（スケジュールを解除した・まだ登録していない）
+                var taskStatus = await System.Threading.Tasks.Task.Run(() => SchedulerService.GetStatus());
+                if (!taskStatus.Exists) return;
 
                 DateTime savedAt = File.GetLastWriteTime(AppPaths.ScheduleConfigPath);
                 var missed = SchedulerService.FindMissedRun(cfg, _history, DateTime.Now, savedAt);

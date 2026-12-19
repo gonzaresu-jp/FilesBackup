@@ -8,7 +8,7 @@ FilesBackup is an app for **backing up folders on a Windows PC on a schedule**.
 
 It copies only new and changed files from a source to a destination (incremental copy).
 A file is copied when the source is newer (the modified times differ by more than 2 seconds) or when the sizes differ. If the sizes differ, the destination is overwritten even when it is newer (with versioning on, the overwritten file is kept as a previous version).
-It registers with Windows Task Scheduler so backups can run daily, weekly or at startup.
+It registers with Windows Task Scheduler so backups can run daily, weekly or at sign-in.
 
 The app is available in **English and Japanese**. Switch the language in Settings → General → Language. By default it follows the Windows display language.
 
@@ -71,7 +71,10 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Schedule](docs/schedule.png)
 
-- Choose how often (daily, weekly, at startup) and at what time, then **Save schedule** to register it with Task Scheduler.
+- Choose how often (daily, weekly, at sign-in) and at what time, then **Save schedule** to register it with Task Scheduler.
+  "At sign-in" runs every time you sign in (it cannot run before sign-in, when Windows starts).
+- **Remove schedule** deletes the registered task (your time and other settings are kept).
+- The task name (FilesBackupAutoTask) is shared by the whole PC. If another user has registered the task, saving asks before overwriting it.
 - You can choose **Run with highest privileges** (off by default), **Run only on AC power** and **Wake the computer to run**.
 - If the PC was off at the scheduled time, the backup runs as soon as it starts.
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
@@ -167,7 +170,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - You get a Windows notification when a backup **fails or is postponed**, and when **there has been no successful backup for a while** (3 days by default).
   The tray icon also shows a warning mark until the next successful run. The same failure isn't reported over and over.
 - By default only postponements, insufficient space and per-job errors count as failures (you can also include per-file errors, such as files in use).
-- Notifications can **also be sent by email** (SMTP; for Gmail, use an app password). You can send a test email to check the setup.
+- Notifications can **also be sent by email** (SMTP; for Gmail, use an app password. Use a STARTTLS port such as 587; port 465, which connects with SSL/TLS from the start, is not supported). You can send a test email to check the setup.
   The password is encrypted with Windows DPAPI and is not included in exported settings.
 
 #### Encrypted archive (Settings → Encrypted archive)
@@ -267,7 +270,7 @@ Settings → Export settings saves all settings to a single JSON file.
     "FolderNames": [".git"]                 // Folder names
   },
   "Schedule": {                             // Optional (if omitted, the current schedule is kept)
-    "Frequency": "毎週",                    // 毎日 (daily) / 毎週 (weekly) / 起動時 (at startup); the values are always written in Japanese
+    "Frequency": "毎週",                    // 毎日 (daily) / 毎週 (weekly) / 起動時 (at sign-in); the values are always written in Japanese
     "Time": "17:17:00",
     "DaysOfWeek": [0, 3],                   // 0 = Sunday … 6 = Saturday (for weekly)
     "RunWithHighestPrivileges": false,
@@ -316,7 +319,7 @@ Follow these steps in order.
 
 ## Uninstallation
 
-Before uninstalling, turn off the schedule in Schedule (or delete the **FilesBackupAutoTask** task in Task Scheduler).
+Before uninstalling, click **Remove schedule** in Schedule to turn off the automatic run (or delete the **FilesBackupAutoTask** task in Task Scheduler).
 The Microsoft Store version can't remove this task when it is uninstalled, so a leftover task would keep failing.
 
 Then uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.

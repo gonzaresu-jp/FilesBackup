@@ -143,11 +143,11 @@ namespace FilesBackup
             ModernInput Input(string placeholder, string value) => new() { Height = S(36), Placeholder = placeholder, Value = value };
             var inHost = Input(L.T("例: smtp.gmail.com"), cfg.SmtpHost);
             var inPort = Input("587", cfg.SmtpPort.ToString());
-            var tglSsl = Toggle(L.T("暗号化して送る（STARTTLS / SSL）"));
+            var tglSsl = Toggle(L.T("暗号化して送る（STARTTLS）"), L.T("ポート 587 などの STARTTLS に対応しています。最初から SSL/TLS で接続するポート 465 には対応していません"));
             var inUser = Input(L.T("ユーザー名（多くはメールアドレス）"), cfg.SmtpUser);
             var inPass = Input(string.IsNullOrEmpty(cfg.SmtpPasswordProtected) ? L.T("パスワード") : L.T("（保存済み。変える場合だけ入力）"), "");
             inPass.Box.UseSystemPasswordChar = true;
-            var inFrom = Input(L.T("送信元（空ならユーザー名）"), cfg.MailFrom);
+            var inFrom = Input(L.T("送信元（メールアドレス。空ならユーザー名）"), cfg.MailFrom);
             var inTo = Input(L.T("宛先（複数はカンマ区切り）"), cfg.MailTo);
 
             RowPanel Row(string label, Control input, int labelWidth = 120)
