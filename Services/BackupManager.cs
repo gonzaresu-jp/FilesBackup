@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -76,6 +77,9 @@ namespace FilesBackup.Services
         private const int MaxReportedBadNames = 100_000;
         private readonly ConcurrentQueue<string> _badNamePaths = new();
 
+        // 消せなかったコピー中の一時ファイル（設定の最後にもう一度消す）
+        private readonly ConcurrentQueue<string> _leftoverTemps = new();
+
         // ネットワークの切断（設定ごとにリセット）
         private readonly object _reconnectGate = new();
         private volatile bool _connectionLost;
@@ -87,7 +91,12 @@ namespace FilesBackup.Services
         private List<string> _ignorePathList = new();
         private HashSet<string> _ignoreExtensions = new(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> _ignoreFolderNames = new(StringComparer.OrdinalIgnoreCase);
-        private List<Regex> _ignoreGlobs = new();
+        private List<Regex> _ignoreGlobs = new();          // 絶対パスのワイルドカード（フルパスと比べる）
+        private List<Regex> _ignoreRelativeGlobs = new();  // 相対のワイルドカード（コピー元・コピー先からの相対パスと比べる）
+
+        // 相対のワイルドカードを比べる基準（実行中の設定のコピー元・コピー先。null ならフルパスと比べる）
+        private string? _globSrcRoot;
+        private string? _globDstRoot;
 
         public List<BackupTask> Tasks { get; set; } = new();
         public BackupOptions Options { get; set; } = new();
@@ -160,7 +169,10 @@ namespace FilesBackup.Services
             _ignorePathSet = new HashSet<string>(_ignorePathList, StringComparer.OrdinalIgnoreCase);
             _ignoreExtensions = new HashSet<string>(_ignore.Extensions, StringComparer.OrdinalIgnoreCase);
             _ignoreFolderNames = new HashSet<string>(_ignore.FolderNames, StringComparer.OrdinalIgnoreCase);
-            _ignoreGlobs = _ignore.Patterns.Select(GlobToRegex).ToList();
+            // "/" を含む相対のワイルドカード（Cache/**・build/*.o）だけを、コピー元・コピー先からの相対パスと比べる。
+            // それ以外（絶対パス・**/ で始まるもの・名前だけのもの）は、これまでどおりフルパスと比べる
+            _ignoreGlobs = _ignore.Patterns.Where(p => !IsRelativePathGlob(p)).Select(GlobToRegex).ToList();
+            _ignoreRelativeGlobs = _ignore.Patterns.Where(IsRelativePathGlob).Select(GlobToRegex).ToList();
         }
 
         private static IEnumerable<string> SafeReadyDrives()
@@ -464,24 +476,26 @@ namespace FilesBackup.Services
         public List<ArchiveService.ArchiveOutcome> CreateArchivesNow(ArchiveConfig archive, CancellationToken ct, IProgress<string>? status = null)
         {
             var result = new BackupResult();
+            var outcomes = new List<ArchiveService.ArchiveOutcome>();
             var progress = status == null ? null : new Progress<BackupProgress>(p => status.Report(p.Current));
             _limiter = Options.MaxBytesPerSecond > 0 ? new RateLimiter(Options.MaxBytesPerSecond) : null;
             try
             {
-                RunArchives(archive, result, progress, ct, force: true);
+                RunArchives(archive, result, progress, ct, force: true, outcomes);
             }
             finally
             {
                 _limiter = null;
             }
-            return result.TaskResults.Select(t => new ArchiveService.ArchiveOutcome(t.Source, null, t.FilesCopied, t.BytesCopied, t.Errors,
-                string.IsNullOrEmpty(t.Message) ? $"{t.Source}: {t.Status}" : t.Message)).ToList();
+            return outcomes;
         }
 
-        private void RunArchives(ArchiveConfig archive, BackupResult result, IProgress<BackupProgress>? progress, CancellationToken ct, bool force = false)
+        private void RunArchives(ArchiveConfig archive, BackupResult result, IProgress<BackupProgress>? progress, CancellationToken ct,
+                                 bool force = false, List<ArchiveService.ArchiveOutcome>? outcomes = null)
         {
+            // 同じコピー元（大文字・小文字や末尾の区切りだけが違うものを含む）は1回だけ作る
             var targets = Tasks.Where(t => t.Archive && !string.IsNullOrWhiteSpace(t.Source))
-                               .GroupBy(t => t.Source, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+                               .GroupBy(t => ArchiveService.SourceKey(t.Source), StringComparer.Ordinal).Select(g => g.First()).ToList();
             if (targets.Count == 0) return;
 
             if (string.IsNullOrWhiteSpace(archive.Folder))
@@ -491,10 +505,12 @@ namespace FilesBackup.Services
             }
 
             string password = Secrets.Unprotect(archive.PasswordProtected);
-            var now = DateTime.Now;
             foreach (var task in targets)
             {
                 if (ct.IsCancellationRequested) break;
+
+                // 日時はコピー元ごとに取る（ZIP の名前に使う。前のコピー元の作成に時間がかかっても、作った時刻にする）
+                var now = DateTime.Now;
                 if (!force && !ArchiveService.IsDue(archive, task.Source, now)) continue;
 
                 var tr = new TaskResult { Source = task.Source, Destination = archive.Folder };
@@ -502,12 +518,29 @@ namespace FilesBackup.Services
                 string label = L.F("{0} → 暗号化アーカイブ", task.Source);
                 try
                 {
+                    _running.Wait(ct);   // 一時停止中はここで待つ
+
+                    // コピー元自体が除外設定に含まれていれば作らない（通常のバックアップと同じ）
+                    string srcNormalized = NormalizePath(task.Source);
+                    if (_ignorePathList.Any(p => IsSameOrInsideNormalized(srcNormalized, p)))
+                    {
+                        tr.Status = "スキップ";
+                        tr.Message = L.T("コピー元が除外設定に含まれています");
+                        Logger.Warn(L.F("暗号化アーカイブを作りません（コピー元が除外設定に含まれています）: {0}", task.Source));
+                        outcomes?.Add(new ArchiveService.ArchiveOutcome(task.Source, null, 0, 0, 0, $"{task.Source}: {tr.Message}"));
+                        continue;
+                    }
+
+                    _globSrcRoot = Path.GetFullPath(NetworkPaths.Resolve(task.Source));
+                    _globDstRoot = null;
                     var outcome = ArchiveService.Create(task.Source, archive.Folder, password, now,
                         f => !IsFileExcluded(f, new Counters()) && !IsOnlineOnly(f.Attributes),
                         d => !IsDirExcluded(d, new Counters()) && !d.Name.Equals(VersionsFolderName, StringComparison.OrdinalIgnoreCase),
                         ct,
                         s => progress?.Report(new BackupProgress(BackupPhase.Copying, label, 0, 0, 0, 0, 0, 0, s)),
-                        _limiter);
+                        _limiter,
+                        token => _running.Wait(token));
+                    outcomes?.Add(outcome);
                     tr.FilesCopied = outcome.Files;
                     tr.BytesCopied = outcome.Bytes;
                     tr.Errors = outcome.Errors;
@@ -520,6 +553,9 @@ namespace FilesBackup.Services
                     }
                     else
                     {
+                        // 読めなかったファイルは、バックアップ結果のエラー件数にも入れる（通知・履歴に反映する）
+                        if (outcome.Errors > 0)
+                            RecordErrors(outcome.Errors, $"{label}: {outcome.Message}");
                         tr.Status = outcome.Errors > 0 ? "完了（エラーあり）" : "完了";
                         int removed = ArchiveService.Prune(archive.Folder, task.Source, archive.Keep);
                         if (removed > 0) tr.Message += L.F(" / 古いアーカイブを {0} 件削除", removed);
@@ -529,6 +565,7 @@ namespace FilesBackup.Services
                 {
                     tr.Status = "中止";
                     result.Cancelled = true;
+                    outcomes?.Add(new ArchiveService.ArchiveOutcome(task.Source, null, 0, 0, 0, $"{task.Source}: {L.T("中止")}"));
                 }
                 catch (Exception ex)
                 {
@@ -537,6 +574,7 @@ namespace FilesBackup.Services
                     tr.Errors++;
                     RecordError($"{label}: {ex.Message}");
                     Logger.Error(L.F("暗号化アーカイブを作成できませんでした: {0}", task.Source), ex);
+                    outcomes?.Add(new ArchiveService.ArchiveOutcome(task.Source, null, 0, 0, 1, ex.Message));
                 }
             }
         }
@@ -596,6 +634,8 @@ namespace FilesBackup.Services
             // ネットワークドライブは UNC パスに読み替える（管理者権限のタスクなどでドライブ文字が見えなくても動くように）
             string src = Path.GetFullPath(NetworkPaths.Resolve(task.Source));
             string dst = Path.GetFullPath(NetworkPaths.Resolve(task.Destination));
+            _globSrcRoot = src;
+            _globDstRoot = dst;
             string taskLabel = $"{task.Source} → {task.Destination}";
             _connectionLost = false;
             _reconnects = 0;
@@ -677,7 +717,7 @@ namespace FilesBackup.Services
 
             // 世代管理：上書き・削除する前のファイルを移す先（この実行の日時のフォルダ）
             string? versionDir = Options.KeepVersions && !dryRun
-                ? Path.Combine(dst, VersionsFolderName, DateTime.Now.ToString(VersionStampFormat))
+                ? Path.Combine(dst, VersionsFolderName, DateTime.Now.ToString(VersionStampFormat, CultureInfo.InvariantCulture))
                 : null;
 
             // NAS などで使えない名前の変換は、ネットワーク上のコピー先だけに行う（ローカルの NTFS では不要）
@@ -778,8 +818,13 @@ namespace FilesBackup.Services
                         continue;   // 読めなかったフォルダは、ミラーでも削除対象にしない
                     }
 
+                    // ミラーの安全策で「コピー元が空か」を判定する件数。空のドライブにも Windows が作る
+                    // System Volume Information・$RECYCLE.BIN など、除外されてコピーしないものは数えない
                     if (isRoot)
-                        rootEntries = files.Length + dirs.Length;
+                    {
+                        var probe = new Counters();
+                        rootEntries = files.Count(f => !IsFileExcluded(f, probe)) + dirs.Count(d => !IsDirExcluded(d, probe, log: false));
+                    }
 
                     // コピー先の同じフォルダを一度だけ読む（ファイルごとに問い合わせない）
                     Dictionary<string, FileInfo>? dstFiles = null;
@@ -821,6 +866,10 @@ namespace FilesBackup.Services
                         ? BuildSafeNameMap(dirs.Select(d => d.Name))
                         : null;
 
+                    // コピー元でファイル ↔ フォルダが入れ替わり、コピー先の古い方を退避した名前（ミラーの削除対象にしない）
+                    var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    HashSet<string>? dstDirNames = dstDirs?.Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
                     foreach (var file in files)
                     {
                         c.Scanned++;
@@ -849,6 +898,23 @@ namespace FilesBackup.Services
                             continue;
                         }
 
+                        // リンクを辿る設定では、ファイルのシンボリックリンクはリンク先の大きさ・日時で比べる
+                        // （リンク自体の大きさは 0 なので、そのままでは毎回コピーし直してしまう）
+                        FileInfo info = file;
+                        if (Options.FollowReparsePoints && IsLink(file))
+                        {
+                            FileInfo? target = null;
+                            try { target = file.ResolveLinkTarget(returnFinalTarget: true) as FileInfo; }
+                            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                            if (target == null || !target.Exists)
+                            {
+                                c.Errors++;
+                                RecordError(L.F("リンク先のファイルが見つかりません: {0}", file.FullName));
+                                continue;
+                            }
+                            info = target;
+                        }
+
                         // コピー先の名前：既にその名前であればそのまま、無ければ（変換する場合）使える名前に変える
                         string dstName = file.Name;
                         FileInfo? existing = null;
@@ -862,7 +928,7 @@ namespace FilesBackup.Services
                         bool needsCopy;
                         try
                         {
-                            needsCopy = NeedsCopy(file, existing);
+                            needsCopy = NeedsCopy(info, existing);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
@@ -873,6 +939,16 @@ namespace FilesBackup.Services
 
                         if (needsCopy)
                         {
+                            // コピー先の同じ名前がフォルダ（コピー元ではファイルに変わった）なら、コピーの前に退避する
+                            if (existing == null && dstFiles != null &&
+                                (dstDirNames?.Contains(dstName) ?? Directory.Exists(Path.Combine(dstDir, dstName))))
+                            {
+                                if (!ReplaceTypeChanged(new DirectoryInfo(Path.Combine(dstDir, dstName)), Path.Combine(srcDir, file.Name),
+                                                        isRoot ? dstName : Path.Combine(dstRel, dstName), versionDir, dryRun, mirror, c, ct))
+                                    continue;
+                                replaced.Add(dstName);
+                            }
+
                             if (dstName != file.Name)
                             {
                                 c.Renamed++;
@@ -882,8 +958,8 @@ namespace FilesBackup.Services
                             chunk.Add(new PlanItem(
                                 isRoot ? file.Name : Path.Combine(rel, file.Name),
                                 isRoot ? dstName : Path.Combine(dstRel, dstName),
-                                file.Length, existing?.Length ?? 0));
-                            Interlocked.Add(ref c.PlannedBytes, file.Length);
+                                info.Length, existing?.Length ?? 0));
+                            Interlocked.Add(ref c.PlannedBytes, info.Length);
                             if (chunk.Count >= ChunkSize && !Flush())
                             {
                                 stoppedForSpace = true;
@@ -897,7 +973,7 @@ namespace FilesBackup.Services
                             if (existing != null && scrubCycle > 0 && !IsOnlineOnly(existing.Attributes) &&
                                 IsScrubTarget(relPath, scrubCycle, scrubDay))
                             {
-                                scrub.Add(new PlanItem(relPath, isRoot ? dstName : Path.Combine(dstRel, dstName), file.Length, existing.Length));
+                                scrub.Add(new PlanItem(relPath, isRoot ? dstName : Path.Combine(dstRel, dstName), info.Length, existing.Length));
                                 if (scrub.Count >= 10_000) FlushScrub();
                             }
                         }
@@ -914,32 +990,6 @@ namespace FilesBackup.Services
                         break;
                     }
 
-                    // ミラー：コピー先にだけあるファイル・フォルダを集める（削除は全コピー完了後）
-                    if (srcFileNames != null && dstFiles != null)
-                    {
-                        foreach (var kv in dstFiles)
-                        {
-                            if (!srcFileNames.Contains(kv.Key) && !IsProtectedFromMirror(kv.Value, Path.Combine(srcDir, kv.Key), isDirectory: false))
-                                mirrorFiles.Add(kv.Value.FullName);
-                        }
-
-                        if (dstDirs != null)
-                        {
-                            var srcDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            foreach (var d in dirs)
-                            {
-                                srcDirNames.Add(d.Name);
-                                if (dirNameMap != null && dirNameMap.TryGetValue(d.Name, out var mappedDir))
-                                    srcDirNames.Add(mappedDir);
-                            }
-                            foreach (var dd in dstDirs)
-                            {
-                                if (!srcDirNames.Contains(dd.Name) && !IsProtectedFromMirror(dd, Path.Combine(srcDir, dd.Name), isDirectory: true))
-                                    CollectMirrorSubtree(dd, Path.Combine(srcDir, dd.Name), mirrorFiles, mirrorDirs, ct);
-                            }
-                        }
-                    }
-
                     foreach (var dir in dirs)
                     {
                         if (IsDirExcluded(dir, c))
@@ -948,7 +998,7 @@ namespace FilesBackup.Services
                         // リンクを辿る設定でも、先祖フォルダに戻る循環リンクは無限コピーになるためスキップする
                         string childReal;
                         IReadOnlyList<string> childAncestors;
-                        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                        if (IsLink(dir))
                         {
                             string targetReal = ResolveRealPath(dir.FullName);
                             if (IsSameOrInsideNormalized(entry.RealDir, targetReal) ||
@@ -977,9 +1027,47 @@ namespace FilesBackup.Services
                                 c.Renamed++;
                         }
 
+                        // コピー先の同じ名前がファイル（コピー元ではフォルダに変わった）なら、中身をコピーする前に退避する
+                        if (dstFiles != null && dstFiles.TryGetValue(dstName, out var fileInTheWay))
+                        {
+                            if (!ReplaceTypeChanged(fileInTheWay, Path.Combine(srcDir, dir.Name),
+                                                    isRoot ? dstName : Path.Combine(dstRel, dstName), versionDir, dryRun, mirror, c, ct))
+                                continue;
+                            replaced.Add(dstName);
+                        }
+
                         stack.Push((isRoot ? dir.Name : Path.Combine(rel, dir.Name),
                                     isRoot ? dstName : Path.Combine(dstRel, dstName),
                                     childReal, childAncestors));
+                    }
+
+                    // ミラー：コピー先にだけあるファイル・フォルダを集める（削除は全コピー完了後）。
+                    // ファイル ↔ フォルダの入れ替わりで既に退避した名前は対象にしない
+                    if (srcFileNames != null && dstFiles != null)
+                    {
+                        foreach (var kv in dstFiles)
+                        {
+                            if (!srcFileNames.Contains(kv.Key) && !replaced.Contains(kv.Key) &&
+                                !IsProtectedFromMirror(kv.Value, Path.Combine(srcDir, kv.Key), isDirectory: false))
+                                mirrorFiles.Add(kv.Value.FullName);
+                        }
+
+                        if (dstDirs != null)
+                        {
+                            var srcDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var d in dirs)
+                            {
+                                srcDirNames.Add(d.Name);
+                                if (dirNameMap != null && dirNameMap.TryGetValue(d.Name, out var mappedDir))
+                                    srcDirNames.Add(mappedDir);
+                            }
+                            foreach (var dd in dstDirs)
+                            {
+                                if (!srcDirNames.Contains(dd.Name) && !replaced.Contains(dd.Name) &&
+                                    !IsProtectedFromMirror(dd, Path.Combine(srcDir, dd.Name), isDirectory: true))
+                                    CollectMirrorSubtree(dd, Path.Combine(srcDir, dd.Name), mirrorFiles, mirrorDirs, ct);
+                            }
+                        }
                     }
                 }
 
@@ -1064,6 +1152,8 @@ namespace FilesBackup.Services
             }
             finally
             {
+                CleanupLeftoverTemps();
+
                 // 途中中止・例外終了時にも、それまでに処理した件数と容量を記録する
                 tr.FilesScanned = c.Scanned;
                 tr.FilesCopied = Volatile.Read(ref c.Copied);
@@ -1163,9 +1253,6 @@ namespace FilesBackup.Services
             }
         }
 
-        /// <summary>
-        /// 1ファイルをコピーする。versionPath があれば、上書きする前のファイルをそこへ移して残す（残した場合 true）。
-        /// </summary>
         /// <summary>定期検証：コピー元とコピー先を読み直して比べ、内容が違うものを返す（コピーし直す）</summary>
         private List<PlanItem> ScrubChunk(string srcRoot, string dstRoot, List<PlanItem> items, int dop, Counters c,
                                           CancellationToken ct, Action<BackupPhase, string, bool> report)
@@ -1211,7 +1298,7 @@ namespace FilesBackup.Services
             try
             {
                 Directory.CreateDirectory(AppPaths.LogDir);
-                string path = Path.Combine(AppPaths.LogDir, $"unsupported_names_{DateTime.Now:yyyy-MM-dd_HHmmss}.txt");
+                string path = Path.Combine(AppPaths.LogDir, $"unsupported_names_{DateTime.Now.ToString("yyyy-MM-dd_HHmmss", CultureInfo.InvariantCulture)}.txt");
                 using var writer = new StreamWriter(path, false, new System.Text.UTF8Encoding(true));
                 writer.WriteLine(L.F("# コピー先で使えない名前・長すぎるパスのファイル: {0} -> {1}", src, dst));
                 writer.WriteLine(L.T("# パスの文字数 / いちばん長い名前の UTF-8 バイト数 / コピー先のパス"));
@@ -1257,63 +1344,118 @@ namespace FilesBackup.Services
             }
         }
 
+        /// <summary>
+        /// 1ファイルをコピーする。コピー先と同じフォルダの一時ファイルに書き（確認もそこで行い）、
+        /// 書き終えてから既存のファイルと置き換える。途中で失敗・中止・切断しても、既存のバックアップは壊れない。
+        /// versionPath があれば、置き換える前のファイルをそこへ移して残す（残した場合 Versioned）。
+        /// </summary>
         private CopyOutcome CopyOne(string src, string dst, string? versionPath)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            string dir = Path.GetDirectoryName(dst)!;
+            Directory.CreateDirectory(dir);
+            string temp = Path.Combine(dir, TempFilePrefix + Guid.NewGuid().ToString("N")[..12] + ".tmp");
+
             bool versioned = false;
-
-            if (File.Exists(dst))
-            {
-                // 宛先が読み取り専用だと上書きできず失敗し続けるため、事前に解除する
-                var attrs = File.GetAttributes(dst);
-                if ((attrs & FileAttributes.ReadOnly) != 0)
-                    File.SetAttributes(dst, attrs & ~FileAttributes.ReadOnly);
-
-                if (versionPath != null)
-                    versioned = MoveToVersions(dst, versionPath);
-            }
-
-            bool verifyFailed = false;
             bool fromShadow;
             try
             {
-                string readFrom = CopyFromSource(src, dst, out fromShadow);
+                string readFrom = CopyFromSource(src, temp, out fromShadow);
 
-                if (Options.VerifyAfterCopy && !HashEquals(readFrom, dst))
+                if (Options.VerifyAfterCopy && !HashEquals(readFrom, temp))
                 {
                     // 一時的な読み書きの不具合に備えて1回だけやり直す
-                    CopyWithRetry(readFrom, dst);
-                    if (!HashEquals(readFrom, dst))
-                    {
-                        verifyFailed = true;
+                    DeleteTempFile(temp);
+                    CopyWithRetry(readFrom, temp);
+                    if (!HashEquals(readFrom, temp))
                         throw new IOException(L.T("コピー後の確認で、コピー元とコピー先の内容が一致しません（コピー中に変更された可能性があります）"));
+                }
+
+                // ここまで既存のファイルには触らない。読み取り専用・隠し・システム属性があると置き換えられないため外す
+                FileAttributes? oldAttrs = null;
+                if (File.Exists(dst))
+                {
+                    var attrs = File.GetAttributes(dst);
+                    if ((attrs & BlockingAttributes) != 0)
+                    {
+                        File.SetAttributes(dst, attrs & ~BlockingAttributes);
+                        oldAttrs = attrs;
                     }
+
+                    if (versionPath != null)
+                        versioned = MoveToVersions(dst, versionPath);
+                }
+
+                try
+                {
+                    File.Move(temp, dst, overwrite: true);
+                }
+                catch
+                {
+                    if (versioned && !File.Exists(dst))
+                    {
+                        // 置き換えに失敗した場合、退避した元のファイルを戻してコピー先の欠損を防ぐ
+                        try
+                        {
+                            File.Move(versionPath!, dst);
+                            versioned = false;
+                        }
+                        catch (Exception restoreEx)
+                        {
+                            Logger.Warn(L.F("失敗後の元ファイル復元に失敗しました（前の版は {0} に残っています）: {1}", versionPath!, restoreEx.Message));
+                        }
+                    }
+                    if (!versioned && oldAttrs != null)
+                    {
+                        try { File.SetAttributes(dst, oldAttrs.Value); } catch { }
+                    }
+                    throw;
                 }
             }
             catch
             {
-                if (versioned && versionPath != null && File.Exists(versionPath))
-                {
-                    // コピーや検証に失敗した場合、退避した元のファイルを戻してコピー先の欠損を防ぐ
-                    try
-                    {
-                        File.Move(versionPath, dst, overwrite: true);
-                        versioned = false;
-                    }
-                    catch (Exception restoreEx)
-                    {
-                        Logger.Warn(L.F("失敗後の元ファイル復元に失敗しました（前の版は {0} に残っています）: {1}", versionPath, restoreEx.Message));
-                    }
-                }
-                else if (verifyFailed && File.Exists(dst))
-                {
-                    // 検証に失敗した不完全なファイルが残ると次回スキップされる恐れがあるため削除する
-                    try { File.Delete(dst); } catch { }
-                }
+                DeleteTempFile(temp);
                 throw;
             }
 
             return new CopyOutcome(versioned, fromShadow);
+        }
+
+        /// <summary>コピー中の一時ファイルの名前の先頭（コピー元には無い名前なので、残ってもミラーで消える）</summary>
+        internal const string TempFilePrefix = "~FilesBackup-";
+
+        // 置き換え・上書きを妨げる属性
+        private const FileAttributes BlockingAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;
+
+        /// <summary>一時ファイルを消す。切断中などで消せなければ、設定の最後にもう一度消す</summary>
+        private void DeleteTempFile(string temp)
+        {
+            try
+            {
+                if (!File.Exists(temp)) return;
+                File.SetAttributes(temp, FileAttributes.Normal);
+                File.Delete(temp);
+            }
+            catch
+            {
+                _leftoverTemps.Enqueue(temp);
+            }
+        }
+
+        private void CleanupLeftoverTemps()
+        {
+            while (_leftoverTemps.TryDequeue(out var temp))
+            {
+                try
+                {
+                    if (!File.Exists(temp)) continue;
+                    File.SetAttributes(temp, FileAttributes.Normal);
+                    File.Delete(temp);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn(L.F("コピー中の一時ファイルを削除できませんでした: {0} - {1}", temp, ex.Message));
+                }
+            }
         }
 
         private void CopyWithRetry(string src, string dst)
@@ -1323,7 +1465,7 @@ namespace FilesBackup.Services
                 try
                 {
                     if (_limiter != null)
-                        _limiter.Copy(src, dst, _runToken);
+                        _limiter.Copy(src, dst, _runToken, _running);
                     else
                         File.Copy(src, dst, true);
                     return;
@@ -1335,13 +1477,120 @@ namespace FilesBackup.Services
             }
         }
 
-        /// <summary>前の版として移す。移せなければ（名前が長すぎる等）ログに残して false</summary>
+        /// <summary>
+        /// コピー元で同じ名前がファイルからフォルダに（またはその逆に）変わったとき、コピー先の古い方（dstItem）を前の版へ移す。
+        /// 移せたら true。前の版は保持期間を過ぎると消えるので、次の場合は自動では動かさずエラーにする：
+        ///  - 前の版を残す設定がオフ（移す先が無い）
+        ///  - コピー先の古い方が、ミラーでも消さないもの（リンク・除外設定に当たるもの・前の版のフォルダなど）
+        ///  - コピー先の古い方がフォルダで、ミラーモードではない（コピー元で消したファイルも残し続ける設定のため）、
+        ///    またはフォルダの中にミラーでも消さないものがある
+        /// </summary>
+        private bool ReplaceTypeChanged(FileSystemInfo dstItem, string srcEquivalent, string dstRelative, string? versionDir,
+                                        bool dryRun, bool mirror, Counters c, CancellationToken ct)
+        {
+            string dstPath = dstItem.FullName;
+            bool isDirectory = dstItem is DirectoryInfo;
+
+            if (dryRun ? !Options.KeepVersions : versionDir == null)
+            {
+                Interlocked.Increment(ref c.Errors);
+                RecordError(L.F(isDirectory
+                    ? "コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"
+                    : "コピー先に同じ名前のファイルがあるため、フォルダをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}", dstPath));
+                return false;
+            }
+
+            if (IsProtectedFromMirror(dstItem, srcEquivalent, isDirectory) ||
+                (dstItem is DirectoryInfo folder && SubtreeHasProtected(folder, srcEquivalent, ct)))
+            {
+                Interlocked.Increment(ref c.Errors);
+                RecordError(L.F(isDirectory
+                    ? "コピー先に同じ名前のフォルダ（リンクまたは除外の対象）があるため、ファイルをコピーできません: {0}"
+                    : "コピー先に同じ名前のファイル（リンクまたは除外の対象）があるため、フォルダをコピーできません: {0}", dstPath));
+                return false;
+            }
+
+            if (isDirectory && !mirror)
+            {
+                Interlocked.Increment(ref c.Errors);
+                RecordError(L.F("コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（ミラーモードではないため、コピー先のフォルダは自動では動かしません）: {0}", dstPath));
+                return false;
+            }
+
+            if (dryRun || versionDir == null)
+                return true;
+
+            string target = Path.Combine(versionDir, dstRelative);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (isDirectory)
+                {
+                    Directory.Move(dstPath, target);
+                }
+                else
+                {
+                    var attrs = File.GetAttributes(dstPath);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(dstPath, attrs & ~FileAttributes.ReadOnly);
+                    File.Move(dstPath, target, overwrite: false);
+                }
+                Interlocked.Increment(ref c.Versioned);
+                Logger.Info(L.F("コピー元でファイルとフォルダが入れ替わったため、コピー先の古い方を前の版として保存: {0}", dstPath));
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Interlocked.Increment(ref c.Errors);
+                string message = L.F("ファイルとフォルダが入れ替わった項目を、前の版に移せませんでした: {0} - {1}", dstPath, ex.Message);
+                RecordError(message);
+                Logger.Warn(message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// コピー先のフォルダの中に、ミラーでも消さないもの（リンク・除外設定に当たるものなど）があるか。
+        /// 読めないフォルダがあれば、分からないので「ある」とみなす
+        /// </summary>
+        private bool SubtreeHasProtected(DirectoryInfo root, string srcEquivalent, CancellationToken ct)
+        {
+            var stack = new Stack<(DirectoryInfo Dir, string SrcEq)>();
+            stack.Push((root, srcEquivalent));
+            while (stack.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (dir, srcEq) = stack.Pop();
+                try
+                {
+                    foreach (var f in dir.GetFiles("*", ListOptions))
+                        if (IsProtectedFromMirror(f, Path.Combine(srcEq, f.Name), isDirectory: false))
+                            return true;
+                    foreach (var sub in dir.GetDirectories("*", ListOptions))
+                    {
+                        if (IsProtectedFromMirror(sub, Path.Combine(srcEq, sub.Name), isDirectory: true))
+                            return true;
+                        stack.Push((sub, Path.Combine(srcEq, sub.Name)));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 前の版として移す。移せなければ（名前が長すぎる等）ログに残して false。
+        /// 同じ実行で既に残した前の版があれば、それを上書きしない（やり直しで正常な前の版を壊さない）
+        /// </summary>
         private static bool MoveToVersions(string path, string versionPath)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(versionPath)!);
-                File.Move(path, versionPath, overwrite: true);
+                File.Move(path, versionPath, overwrite: false);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1410,17 +1659,51 @@ namespace FilesBackup.Services
             if (src.Length != existing.Length)
                 return true;
 
-            if (src.LastWriteTimeUtc - existing.LastWriteTimeUtc <= TimestampTolerance)
+            TimeSpan diff = src.LastWriteTimeUtc - existing.LastWriteTimeUtc;
+            if (diff.Duration() <= TimestampTolerance)
                 return false;
 
-            if (!Options.CompareByHash)
+            // コピー元の方が新しい：ハッシュ比較がオフならコピーする。
+            // コピー先の方が新しい（同じ大きさのまま古い版に戻した、または更新日時を保てないコピー先）：
+            // 日時だけでは決められないので、設定によらず内容で比べる（戻したファイルはコピーし、
+            // 日時を保てないコピー先で毎回すべてをコピーし直して前の版を増やし続けることはしない）
+            bool destinationNewer = diff < TimeSpan.Zero;
+            if (!Options.CompareByHash && !destinationNewer)
                 return true;
 
             // コピー先がオンラインのみ（クラウド上）なら、読むとダウンロードが始まるので大きさだけで判断する
             if (IsOnlineOnly(existing.Attributes))
                 return false;
 
-            return !HashEquals(src.FullName, existing.FullName);
+            try
+            {
+                return !HashEquals(src.FullName, existing.FullName);
+            }
+            catch (IOException ex) when (IsSharingViolation(ex) && !IsSharingViolationOn(existing.FullName))
+            {
+                // コピー元が使用中：スナップショットから読んで比べる。使えなければコピーの処理に回す
+                // （コピーでもスナップショットを試し、それでも読めなければ「使用中」として数える）
+                string? snap = _shadow?.Map(src.FullName);
+                return snap == null || !HashEquals(snap, existing.FullName);
+            }
+        }
+
+        // そのファイルを今読めないか（共有違反）。コピー先側が原因の共有違反を、コピー元のものと取り違えないため
+        private static bool IsSharingViolationOn(string path)
+        {
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1)) { }
+                return false;
+            }
+            catch (IOException ex) when (IsSharingViolation(ex))
+            {
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static string ResolveRealPath(string path)
@@ -1459,17 +1742,24 @@ namespace FilesBackup.Services
             {
                 if (!Directory.Exists(root)) return;
 
-                // 普段は目に入らないよう隠しフォルダにする
-                var attrs = File.GetAttributes(root);
-                if ((attrs & FileAttributes.Hidden) == 0)
-                    File.SetAttributes(root, attrs | FileAttributes.Hidden);
+                // 普段は目に入らないよう隠しフォルダにする。NAS などで隠し属性を付けられなくても、古い版の整理は続ける
+                try
+                {
+                    var attrs = File.GetAttributes(root);
+                    if ((attrs & FileAttributes.Hidden) == 0)
+                        File.SetAttributes(root, attrs | FileAttributes.Hidden);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Warn(L.F("前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}", root, ex.Message));
+                }
 
                 DateTime limit = DateTime.Now.AddDays(-Math.Max(1, retentionDays));
                 foreach (var dir in Directory.GetDirectories(root))
                 {
                     string name = Path.GetFileName(dir);
-                    if (!DateTime.TryParseExact(name, VersionStampFormat, System.Globalization.CultureInfo.InvariantCulture,
-                            System.Globalization.DateTimeStyles.None, out var stamp) || stamp >= limit)
+                    if (!DateTime.TryParseExact(name, VersionStampFormat, CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out var stamp) || stamp >= limit)
                         continue;
 
                     try
@@ -1490,7 +1780,23 @@ namespace FilesBackup.Services
             }
         }
 
-        // ================= 名前の変換・クラウド =================
+        // ================= リンク・名前の変換・クラウド =================
+
+        /// <summary>
+        /// リンクとして扱う（既定では辿らず、ミラーでも消さない）リパースポイントか。
+        /// リパースポイント属性だけでは判定せず、リパースポイントの種類（タグ）で決める：
+        ///  - ジャンクション・シンボリックリンク・マウント ポイントなど、別の場所を指すもの → リンク
+        ///  - OneDrive などのクラウドのフォルダ・ファイル（クラウド フィルター）、NTFS の重複除去、WOF（CompactOS）など、
+        ///    データを持つ普通のフォルダ・ファイル → リンクではない
+        ///  - それ以外（アプリの実行エイリアスなど、読めないもの）や判定できないもの → これまでどおりリンクとして扱う
+        /// </summary>
+        public static bool IsLink(FileSystemInfo item)
+        {
+            if ((item.Attributes & FileAttributes.ReparsePoint) == 0)
+                return false;
+            uint? tag = ReparseTags.Get(item.FullName);
+            return tag == null || !ReparseTags.IsDataTag(tag.Value);
+        }
 
         /// <summary>OneDrive・Google ドライブなどの「オンラインのみ」のファイルか（読むとダウンロードが始まる）</summary>
         public static bool IsOnlineOnly(FileAttributes attrs) =>
@@ -1649,8 +1955,8 @@ namespace FilesBackup.Services
         {
             var attrs = dstItem.Attributes;
 
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
-                return true;    // リンクの先は絶対に消さない
+            if (IsLink(dstItem))
+                return true;    // リンクの先は絶対に消さない（クラウドのファイルなど、リンクではないリパースポイントは対象）
             if (IsAlwaysExcluded(dstItem))
                 return true;    // 前の版のフォルダ、ドライブ直下のシステムファイル
             if (Options.SkipHiddenAndSystem && (attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
@@ -1661,13 +1967,8 @@ namespace FilesBackup.Services
                 return true;
             if (!isDirectory && _ignoreExtensions.Contains(Path.GetExtension(dstItem.Name)))
                 return true;
-            if (_ignoreGlobs.Count > 0)
-            {
-                string a = srcEquivalent.Replace('\\', '/');
-                string b = dstItem.FullName.Replace('\\', '/');
-                if (_ignoreGlobs.Any(rx => rx.IsMatch(a) || rx.IsMatch(b)))
-                    return true;
-            }
+            if (MatchesGlob(srcEquivalent, _globSrcRoot) || MatchesGlob(dstItem.FullName, _globDstRoot))
+                return true;
             return false;
         }
 
@@ -1685,22 +1986,18 @@ namespace FilesBackup.Services
             var attrs = file.Attributes;
             if (Options.SkipHiddenAndSystem && (attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
                 return true;
-            if (!Options.FollowReparsePoints && (attrs & FileAttributes.ReparsePoint) != 0)
+            if (!Options.FollowReparsePoints && IsLink(file))
             {
                 c.LinksSkipped++;
                 return true;
             }
 
-            if (_ignoreGlobs.Count > 0)
-            {
-                string normalized = file.FullName.Replace('\\', '/');
-                if (_ignoreGlobs.Any(rx => rx.IsMatch(normalized)))
-                    return true;
-            }
+            if (MatchesGlob(file.FullName, _globSrcRoot))
+                return true;
             return false;
         }
 
-        private bool IsDirExcluded(DirectoryInfo dir, Counters c)
+        private bool IsDirExcluded(DirectoryInfo dir, Counters c, bool log = true)
         {
             if (_ignorePathSet.Contains(dir.FullName) || _ignoreFolderNames.Contains(dir.Name))
                 return true;
@@ -1710,28 +2007,69 @@ namespace FilesBackup.Services
             var attrs = dir.Attributes;
             if (Options.SkipHiddenAndSystem && (attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
                 return true;
-            if (!Options.FollowReparsePoints && (attrs & FileAttributes.ReparsePoint) != 0)
+            if (!Options.FollowReparsePoints && IsLink(dir))
             {
                 c.LinksSkipped++;
-                Logger.Info(L.F("ジャンクション/シンボリックリンクをスキップ: {0}", dir.FullName));
+                if (log) Logger.Info(L.F("ジャンクション/シンボリックリンクをスキップ: {0}", dir.FullName));
                 return true;
             }
 
+            if (MatchesGlob(dir.FullName, _globSrcRoot))
+                return true;
+            return false;
+        }
+
+        /// <summary>
+        /// ワイルドカードに一致するか。絶対パスのワイルドカードはフルパスと、相対のワイルドカードは root（コピー元・コピー先）
+        /// からの相対パスと比べる（コピー元より上のフォルダの名前に一致して、コピー元ごと除外しないように）
+        /// </summary>
+        private bool MatchesGlob(string fullPath, string? root)
+        {
             if (_ignoreGlobs.Count > 0)
             {
-                string normalized = dir.FullName.Replace('\\', '/');
+                string normalized = fullPath.Replace('\\', '/');
                 if (_ignoreGlobs.Any(rx => rx.IsMatch(normalized)))
                     return true;
             }
-            return false;
+            if (_ignoreRelativeGlobs.Count == 0)
+                return false;
+
+            string relative = fullPath;
+            if (root != null)
+            {
+                string r = root.TrimEnd('\\', '/');
+                if (fullPath.Length > r.Length + 1 && fullPath.StartsWith(r, StringComparison.OrdinalIgnoreCase) &&
+                    (fullPath[r.Length] == '\\' || fullPath[r.Length] == '/'))
+                    relative = fullPath.Substring(r.Length + 1);
+            }
+            relative = relative.Replace('\\', '/');
+            return _ignoreRelativeGlobs.Any(rx => rx.IsMatch(relative));
+        }
+
+        /// <summary>"/" を含む相対のワイルドカード（Cache/**、build/*.o。**/ で始まるものは除く）か</summary>
+        private static bool IsRelativePathGlob(string glob)
+        {
+            string g = glob.Replace('\\', '/').TrimStart('/');
+            return !IsRootedGlob(glob) && g.Contains('/') && !g.StartsWith("**", StringComparison.Ordinal);
+        }
+
+        /// <summary>絶対パスのワイルドカード（F:\work\*.bak、\\server\share\**）か</summary>
+        private static bool IsRootedGlob(string glob)
+        {
+            string g = glob.Replace('\\', '/');
+            return g.StartsWith("//", StringComparison.Ordinal) ||
+                   (g.Length >= 3 && char.IsAsciiLetter(g[0]) && g[1] == ':' && g[2] == '/');
         }
 
         // ワイルドカードを正規表現に変換（* は区切り内、** は区切りをまたぐ、? は1文字）
         private static Regex GlobToRegex(string glob)
         {
             string g = glob.Replace('\\', '/');
-            // パス区切りを含まないパターン（例: *.tar.gz）は、任意のフォルダ配下の名前にも一致させる
-            var sb = new StringBuilder(g.Contains('/') ? "^" : "^(?:.*/)?");
+            // 絶対パスのパターン（F:/work/*.bak、//server/share/**）は先頭から比べる。
+            // それ以外（*.tar.gz、Cache/**、build/*.o など）は相対パスのどの深さのフォルダにも一致させる
+            bool rooted = IsRootedGlob(glob);
+            if (!rooted) g = g.TrimStart('/');
+            var sb = new StringBuilder(rooted ? "^" : "^(?:.*/)?");
 
             for (int i = 0; i < g.Length; i++)
             {
@@ -1761,7 +2099,8 @@ namespace FilesBackup.Services
             }
 
             sb.Append('$');
-            return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+            // バックトラックしない方式で照合する（"**a**a**…" のようなパターンでも、パスの長さに比例する時間で終わる）
+            return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
         }
 
         // ================= 補助 =================
@@ -1769,6 +2108,14 @@ namespace FilesBackup.Services
         private void RecordError(string message)
         {
             if (Interlocked.Increment(ref _errorCount) <= MaxStoredErrors)
+                _errorMessages.Enqueue(message);
+        }
+
+        /// <summary>まとめて数えるエラー（暗号化アーカイブの読めないファイルなど）。件数を足し、内容は1件にまとめて残す</summary>
+        private void RecordErrors(int count, string message)
+        {
+            if (count <= 0) return;
+            if (Interlocked.Add(ref _errorCount, count) - count < MaxStoredErrors)
                 _errorMessages.Enqueue(message);
         }
 

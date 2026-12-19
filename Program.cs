@@ -8,7 +8,10 @@ namespace FilesBackup
     internal static class Program
     {
         private const string MutexName = "FilesBackupSingletonMutex";
-        private const string PipeName = "FilesBackupPipe";
+        // 名前付きパイプはセッションをまたいで共有される。ウィンドウを1つにするミューテックスはセッションごとなので、
+        // パイプもセッションごとの名前にする（別のユーザーが同時に起動しても、パイプを作れずに失敗し続けないように）
+        private static readonly string PipeName = $"FilesBackupPipe_{System.Diagnostics.Process.GetCurrentProcess().SessionId}";
+        private static readonly TimeSpan PipeReadTimeout = TimeSpan.FromSeconds(2);
         private const string ShowCommand = "SHOW";
 
         /// <summary>アプリ自身による再起動（管理者として再起動・保存先の切り替え）で起動されたことを示す引数</summary>
@@ -179,6 +182,7 @@ namespace FilesBackup
 
                 var result = manager.ExecuteAllWithResult(trigger: "auto");
                 int postponed = result.TaskResults.Count(t => t.Status == "延期");
+                int failed = result.TaskResults.Count(t => AlertService.IsFailedStatus(t.Status) && t.Status != "延期");
 
                 title = L.T("バックアップ完了");
                 text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
@@ -192,8 +196,16 @@ namespace FilesBackup
                     title = L.T("一部のバックアップを延期しました");
                     text = L.F("接続できない保存先があります（{0}件）。", postponed) + text;
                     icon = ToolTipIcon.Warning;
-                    exitCode = 1;
                 }
+                else if (failed > 0)
+                {
+                    title = L.T("バックアップに失敗した設定があります");
+                    text = L.F("エラー・容量不足の設定があります（{0}件）。", failed) + text;
+                    icon = ToolTipIcon.Warning;
+                }
+
+                // 延期・エラー・容量不足があれば終了コード 1。タスク スケジューラに失敗として残し、再試行させる
+                exitCode = AutoRunPolicy.ExitCodeFor(result);
 
                 Logger.Info("=== 自動バックアップ終了 ===");
             }
@@ -204,6 +216,9 @@ namespace FilesBackup
                 text = ex.Message;
                 icon = ToolTipIcon.Error;
                 exitCode = 1;
+
+                // 履歴に残さないと、下の失敗の確認が前回の成功を見て「正常」と判断し、メールも出ない
+                AutoRunPolicy.TryRecordFailure(ex, DateTime.Now);
             }
 
             // 失敗・しばらく成功していないときは、通知の内容をそちらにする（メールの設定があれば送る）
@@ -247,26 +262,43 @@ namespace FilesBackup
         /// </summary>
         private static void PipeServerLoop()
         {
+            int failures = 0;
             while (true)
             {
                 try
                 {
                     using var server = CreatePipeServer();
                     server.WaitForConnection();
+                    failures = 0;
 
-                    // 長い入力でメモリを使われないよう、先頭の数文字だけ読む
-                    var buffer = new char[16];
-                    using var reader = new StreamReader(server);
-                    int read = reader.Read(buffer, 0, buffer.Length);
-                    string command = new string(buffer, 0, Math.Max(0, read)).Trim();
+                    // 長い入力でメモリを使われないよう、先頭の数文字だけ読む。送ってこない接続で待ち続けないよう、時間を区切る
+                    var buffer = new byte[16];
+                    int read = 0;
+                    using (var cts = new CancellationTokenSource(PipeReadTimeout))
+                    {
+                        try
+                        {
+                            while (read < buffer.Length)
+                            {
+                                int n = server.ReadAsync(buffer.AsMemory(read), cts.Token).AsTask().GetAwaiter().GetResult();
+                                if (n == 0) break;
+                                read += n;
+                                if (Array.IndexOf(buffer, (byte)'\n', 0, read) >= 0) break;
+                            }
+                        }
+                        catch (OperationCanceledException) { }
+                    }
+                    string command = System.Text.Encoding.UTF8.GetString(buffer, 0, read).Trim().TrimStart('﻿');
 
+                    // 画面がモーダルのダイアログを表示中でも待たないよう、送るだけにする
                     if (command == ShowCommand && _mainForm is { IsHandleCreated: true } form)
-                        form.Invoke(form.ShowWindow);
+                        form.BeginInvoke(new Action(form.ShowWindow));
                 }
                 catch
                 {
-                    // 1回の失敗でサーバーを止めない（次の接続を待つ）
-                    Thread.Sleep(500);
+                    // 1回の失敗でサーバーを止めない（次の接続を待つ）。続けて失敗する場合は間隔を広げる
+                    failures++;
+                    Thread.Sleep(TimeSpan.FromMilliseconds(Math.Min(30_000, 500 * (1 << Math.Min(failures - 1, 6)))));
                 }
             }
         }
@@ -281,12 +313,12 @@ namespace FilesBackup
                 {
                     security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite, AccessControlType.Allow));
                     return NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.In, 1,
-                        PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security);
+                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
                 }
             }
             catch { }
 
-            return new NamedPipeServerStream(PipeName, PipeDirection.In, 1);
+            return new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         }
     }
 }

@@ -20,6 +20,19 @@
             d["詳しくは FilesBackup の「履歴」またはログを確認してください。"] = "For details, check History or the logs in FilesBackup.";
             d["ログ: {0}"] = "Logs: {0}";
             d["SMTP サーバーと宛先を設定してください"] = "Set the SMTP server and the recipient";
+            d["最後の実行（{0:M/d HH:mm}）は失敗しました。"] = "The last run ({0:M/d HH:mm}) failed.";
+            d["通知の状態を保存できないため、通知メールを送信しませんでした"] = "The notification email was not sent because the notification state cannot be saved";
+            d["通知の状態を保存できませんでした: {0}"] = "Could not save the notification state: {0}";
+            d["SMTP のポート番号は 1〜65535 で指定してください（{0}）"] = "The SMTP port must be between 1 and 65535 ({0})";
+            d["ポート 465（最初から SSL/TLS で接続する方式）には対応していません。STARTTLS のポート（587 など）を使ってください"] = "Port 465 (connecting with SSL/TLS from the start) is not supported. Use a STARTTLS port such as 587";
+            d["「送信元」にメールアドレスを設定してください"] = "Set an email address in \"From\"";
+            d["送信元がメールアドレスの形式ではありません: {0}\n「送信元」にメールアドレスを設定してください"] = "The sender is not an email address: {0}\nSet an email address in \"From\"";
+            d["宛先がメールアドレスの形式ではありません: {0}"] = "The recipient is not an email address: {0}";
+            d["保存されている SMTP のパスワードを復号できません（別のユーザーや別の PC で保存した可能性があります）。パスワードを入力し直して保存してください"] = "The saved SMTP password cannot be decrypted (it may have been saved by another user or on another PC). Enter the password again and save";
+
+            // AutoRunPolicy
+            d["自動バックアップの開始"] = "Starting the automatic backup";
+            d["失敗を履歴に記録できませんでした"] = "Could not record the failure in the history";
 
             // AppPaths
             d["設定を移行しました: {0} → {1}"] = "Migrated settings: {0} → {1}";
@@ -35,6 +48,9 @@
             d["暗号化アーカイブを作成: {0}（{1:N0} 件, {2}）"] = "Created encrypted archive: {0} ({1:N0} files, {2})";
             d[" / 読み取れないファイル {0:N0} 件"] = " / {0:N0} unreadable files";
             d["古い暗号化アーカイブを削除できませんでした: {0} - {1}"] = "Could not delete old encrypted archive: {0} - {1}";
+            d["暗号化アーカイブの保存先がコピー元の中にあるため作成しませんでした（保存先をコピー元の外にするか、除外してください）: {0}"] = "Encrypted archive not created: the archive folder is inside the source (choose a folder outside the source, or exclude it): {0}";
+            d["暗号化アーカイブ: 読み取りの途中で失敗しました（ZIP 内のこのファイルは不完全です）: {0} - {1}"] = "Encrypted archive: reading failed partway (this file is incomplete in the ZIP): {0} - {1}";
+            d["暗号化アーカイブを作りません（コピー元が除外設定に含まれています）: {0}"] = "Encrypted archive not created (the source is excluded by the exclusion settings): {0}";
 
             // BackupManager: validation
             d["設定ファイルが見つかりません"] = "Settings file not found";
@@ -147,12 +163,24 @@
             d["保持期間を過ぎた版を削除: {0}"] = "Deleted version past the retention period: {0}";
             d["古い版を削除できませんでした: {0} - {1}"] = "Could not delete old version: {0} - {1}";
             d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
+            d["前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}"] = "Could not hide the previous versions folder: {0} - {1}";
+            d["コピー中の一時ファイルを削除できませんでした: {0} - {1}"] = "Could not delete the temporary file used for copying: {0} - {1}";
+            d["更新日時を設定できませんでした: {0} - {1}"] = "Could not set the modified time: {0} - {1}";
+            d["属性を設定できませんでした: {0} - {1}"] = "Could not set the attributes: {0} - {1}";
             d["コピー先フォルダを読み取れません（ミラー削除の対象外）: {0} - {1}"] = "Cannot read destination folder (excluded from mirror deletion): {0} - {1}";
             d["削除（ミラー・前の版として保存）: {0}"] = "Deleted (mirror, kept as previous version): {0}";
             d["削除（ミラー）: {0}"] = "Deleted (mirror): {0}";
             d["削除失敗 {0}: {1}"] = "Delete failed {0}: {1}";
             d["削除失敗: {0}"] = "Delete failed: {0}";
             d["ジャンクション/シンボリックリンクをスキップ: {0}"] = "Skipped junction/symbolic link: {0}";
+            d["リンク先のファイルが見つかりません: {0}"] = "The link target file was not found: {0}";
+            d["コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"] = "Cannot copy the file because the destination has a folder with the same name (keeping previous versions is off, so it is not moved automatically): {0}";
+            d["コピー先に同じ名前のファイルがあるため、フォルダをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"] = "Cannot copy the folder because the destination has a file with the same name (keeping previous versions is off, so it is not moved automatically): {0}";
+            d["コピー元でファイルとフォルダが入れ替わったため、コピー先の古い方を前の版として保存: {0}"] = "A file and a folder swapped places in the source; kept the old destination item as a previous version: {0}";
+            d["コピー先に同じ名前のフォルダ（リンクまたは除外の対象）があるため、ファイルをコピーできません: {0}"] = "Cannot copy the file because the destination has a folder with the same name that is a link or excluded: {0}";
+            d["コピー先に同じ名前のファイル（リンクまたは除外の対象）があるため、フォルダをコピーできません: {0}"] = "Cannot copy the folder because the destination has a file with the same name that is a link or excluded: {0}";
+            d["コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（ミラーモードではないため、コピー先のフォルダは自動では動かしません）: {0}"] = "Cannot copy the file because the destination has a folder with the same name (not in mirror mode, so the destination folder is not moved automatically): {0}";
+            d["ファイルとフォルダが入れ替わった項目を、前の版に移せませんでした: {0} - {1}"] = "Could not move the item whose file/folder type changed to the previous versions: {0} - {1}";
             d["不明"] = "Unknown";
 
             // ConfigStore
@@ -160,10 +188,21 @@
             d["対応していない形式のバージョンです（SchemaVersion: {0}）。"] = "Unsupported format version (SchemaVersion: {0}).";
             d["バックアップ設定に空の項目があります。"] = "The backup settings contain an empty entry.";
             d["危険な設定が含まれているため読み込めません。"] = "Cannot load the file because it contains unsafe settings.";
+            d["スケジュールの設定が正しくないため読み込めません。"] = "Cannot load the file because the schedule settings are invalid.";
+            d["実行頻度が正しくありません: {0}"] = "Invalid frequency: {0}";
+            d["時刻が正しくありません: {0}"] = "Invalid time: {0}";
+            d["曜日が正しくありません: {0}"] = "Invalid day of the week: {0}";
+            d["毎週の実行に曜日がありません"] = "No day of the week is set for the weekly run";
+            d["設定ファイルを読み込めませんでした: {0} - {1}"] = "Could not read the settings file: {0} - {1}";
 
             // DriveProbe / Logger / NetworkPaths
             d["ネットワーク"] = "Network";
             d["履歴ファイルを整理しました: {0:N0} MB → {1:N0} KB"] = "Trimmed the history file: {0:N0} MB → {1:N0} KB";
+            d["履歴のロックを取得できませんでした（別のプロセスが使用中）。今回は履歴を更新しません"] = "Could not lock the history (another process is using it). The history was not updated this time";
+            d["履歴を保存できませんでした: {0}"] = "Could not save the history: {0}";
+            d["履歴ファイルを読み込めないため、今回の結果を履歴に記録しませんでした"] = "Could not read the history file, so this result was not added to the history";
+            d["履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}"] = "The history file was damaged; it was kept under another name and a new history was started: {0}";
+            d["壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}"] = "Could not keep the damaged history file under another name, so this result was not added to the history: {0}";
             d["パスが不正です"] = "Invalid path";
             d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
             d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";
@@ -185,6 +224,7 @@
 
             // SchedulerService
             d["FilesBackup 定期バックアップタスク"] = "FilesBackup scheduled backup task";
+            d["別のユーザー（{0}）が登録したタスクがあります"] = "A task registered by another user ({0}) exists";
             d["スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"] = "The schedule is incomplete (for weekly, choose the days of the week).";
             d["最高特権"] = "Highest privileges";
             d["標準権限"] = "Standard privileges";

@@ -154,8 +154,10 @@ scheduled backup
 - The Store requires **at least one screenshot** (PNG, **1366x768 or larger**; up to 10).
 - `FilesBackup.exe --screenshots <folder>` saves a screenshot of each page and exits
   (point `FILESBACKUP_DATA_DIR` at a folder with sample settings first, as for the README images).
-  The current images in `docs/` are about **1196x779**, which is below the Store minimum,
-  so they need to be **recaptured with a larger window** (for example 1366x768 or 1920x1080) before uploading.
+  The window size is fixed (client area 1180x740 at 100% DPI, scaled with the display DPI; there is no size option),
+  and the current images in `docs/` are about **1196x779**, which is below the Store minimum.
+  To get 1366x768 or larger, **capture on a display set to 125% scaling or higher** (1180x740 at 125% is about 1475x925),
+  then check the pixel size of each PNG before uploading.
 - Existing pages that make good Store screenshots: Backup (light and dark), Schedule, Exclusions, History, Settings → Protection and network.
   Capture both a Japanese set (ja-JP listing) and an English set (en-US listing).
 - Store logo (1:1, 300x300): `packaging/store/StoreListingIcon300.png`.

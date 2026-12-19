@@ -1,11 +1,20 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using FilesBackup.Models;
 using FilesBackup.Services;
+using BootTrigger = Microsoft.Win32.TaskScheduler.BootTrigger;
+using DailyTrigger = Microsoft.Win32.TaskScheduler.DailyTrigger;
+using LogonTrigger = Microsoft.Win32.TaskScheduler.LogonTrigger;
+using TaskLogonType = Microsoft.Win32.TaskScheduler.TaskLogonType;
+using TaskRunLevel = Microsoft.Win32.TaskScheduler.TaskRunLevel;
+using TaskService = Microsoft.Win32.TaskScheduler.TaskService;
 
 namespace EngineTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _failures;
     private static string _root = "";
@@ -47,6 +56,8 @@ internal static class Program
             ("同時実行ロック", RunLockWorks),
             ("並列数の自動決定・使えない名前の分類・進捗の予定量", AutoParallelAndClassification),
             ("アプリ設定の保存", AppSettingsRoundTrip),
+            ("言語の決定（L.Init）", LanguageInit),
+            ("Store 用の画像の大きさ", StoreImageSizes),
             ("世代管理：上書き・ミラー削除の前の版を残す", VersionsKept),
             ("名前の変換：NAS で使えない名前", SafeNames),
             ("接続できないコピー先は延期", UnreachableDestinationPostponed),
@@ -57,11 +68,31 @@ internal static class Program
             ("複合拡張子の除外・名前変換の衝突回避と件数カウント", IgnoreAndSafeNamesFixes),
             ("速さの上限・定期検証・使用中のファイル", SpeedScrubAndLocked),
             ("暗号化アーカイブ", EncryptedArchive),
+            ("設定の保存でアーカイブ指定・実行時刻が消えない（#21）", TaskSaveKeepsAllFields),
+            ("管理者運用モードの切り替えでパスワードを暗号化し直す（#29）", MachineModeSecretsMigration),
             ("失敗の通知の判定", Alerts),
+            ("失敗の通知：失敗後の停止・メールの再送・状態保存・排他", AlertStaleAndDelivery),
+            ("メール設定の検証（ポート 465・送信元・宛先・パスワード）", EmailValidation),
+            ("自動実行：終了コードと起動時の例外の記録", AutoRunExitCodeAndFailureRecord),
+            ("スケジュール：サインイン時・解除・別ユーザー", SchedulerLogonUnregisterAndOwner),
             ("復元", Restore),
             ("復元：パスの書き方の混在・失敗時の巻き戻し・退避の上書き・リンク", RestoreSafety),
             ("復元：読み込んだ設定と今の設定の照合", RestoreTargetGuard),
             ("英語の対応表", EnglishStrings),
+            ("ミラー：ドライブ直下のシステムフォルダだけなら空とみなす", MirrorEmptyDriveRoot),
+            ("ミラー：読めないフォルダの中は削除しない", MirrorUnreadableDir),
+            ("世代管理：和暦でも版の日時を西暦で付ける", VersionStampCalendar),
+            ("世代管理：隠し属性を付けられなくても古い版を整理する", PruneWhenHiddenFails),
+            ("コピー失敗・中止で既存のバックアップを壊さない", CopyFailureKeepsExisting),
+            ("前の版を上書きしない", VersionNotOverwritten),
+            ("隠し・システム属性のファイルの上書き", HiddenDestinationOverwrite),
+            ("速さの上限つきコピーの属性", LimiterAttributes),
+            ("名前付きミューテックスを同じユーザーで開き直せる", SharedMutexReopen),
+            ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
+            ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
+            ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
+            ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
+            ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
         };
 
         foreach (var (name, body) in tests)
@@ -559,6 +590,275 @@ internal static class Program
         Logger.SaveHistory(new List<BackupResult>());
     }
 
+    // ================= 失敗の通知・自動実行・スケジュールの修正（issue #31 / #32） =================
+
+    private static BackupResult AlertRun(DateTime when, string status, int errors = 0) => new()
+    {
+        Timestamp = when,
+        Trigger = "auto",
+        Errors = errors,
+        TaskResults = { new TaskResult { Source = "C:\\a", Destination = "Z:\\b", Status = status, Errors = errors } },
+    };
+
+    /// <summary>通知の状態と履歴を空にして、メールの設定を用意する</summary>
+    private static void ResetAlertEnvironment(AlertConfig config)
+    {
+        Logger.SaveHistory(new List<BackupResult>());
+        ConfigStore.SaveAlert(config);
+        string state = AppPaths.AlertStatePath;
+        if (Directory.Exists(state)) Directory.Delete(state, true);
+        if (File.Exists(state)) File.Delete(state);
+        AlertService.ResetSessionForTests();
+    }
+
+    private static AlertConfig MailConfig() => new()
+    {
+        NotifyOnFailure = true,
+        StaleAfterDays = 3,
+        EmailEnabled = true,
+        SmtpHost = "smtp.invalid",
+        MailFrom = "from@example.com",
+        MailTo = "to@example.com",
+    };
+
+    private static void AlertStaleAndDelivery()
+    {
+        var cfg = new AlertConfig { StaleAfterDays = 3 };
+        var now = new DateTime(2026, 12, 10, 12, 0, 0);
+
+        // 1. 直近が失敗のまま、その後まったく実行されない（スケジュール停止・PC の電源オフ）→ 期間を過ぎたら「成功していない」へ移る
+        var stoppedAfterFailure = new List<BackupResult> { AlertRun(now.AddDays(-6), "完了"), AlertRun(now.AddDays(-5), "エラー", 1) };
+        var stopped = AlertService.Evaluate(stoppedAfterFailure, cfg, now);
+        Check(stopped.Level == AlertService.Level.Problem && stopped.Stale && stopped.Title.Contains("6 日間") && stopped.Detail.Contains("最後の実行"),
+            "直近が失敗のまま実行が止まって期間を過ぎたら、「成功していない」の通知に移る");
+        var recentFailure = new List<BackupResult> { AlertRun(now.AddDays(-4), "完了"), AlertRun(now.AddDays(-1), "エラー", 1) };
+        var recent = AlertService.Evaluate(recentFailure, cfg, now);
+        Check(recent.Level == AlertService.Level.Problem && !recent.Stale, "失敗から期間内なら、従来どおり失敗として知らせる");
+        var failingEveryDay = new List<BackupResult> { AlertRun(now.AddDays(-9), "完了"), AlertRun(now.AddDays(-2), "エラー", 1), AlertRun(now.AddHours(-3), "エラー", 1) };
+        Check(!AlertService.Evaluate(failingEveryDay, cfg, now).Stale, "失敗しながら実行が続いている間は、回ごとの失敗の通知に任せる（日次の再通知にしない）");
+        Check(AlertService.Evaluate(stoppedAfterFailure, new AlertConfig { StaleAfterDays = 0 }, now).Stale == false, "期間を「知らせない」にすれば、失敗のままでも日次の通知にしない");
+
+        var originalSender = AlertService.EmailSender;
+        try
+        {
+            int sent = 0;
+            bool failSend = true;
+            AlertService.EmailSender = (c, s, b) => { sent++; if (failSend) throw new IOException("network is down"); };
+            var lockWait = TimeSpan.FromSeconds(3);
+
+            // 2. 送れなかったメールは「送信済み」にならず、間隔をあけて再送する。Windows の通知は 1 回だけ
+            ResetAlertEnvironment(MailConfig());
+            var t0 = DateTime.Now;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var first = AlertService.CheckAndRecord(true, t0, lockWait);
+            var state = ConfigStore.LoadAlertState();
+            Check(first != null && sent == 1, "メールの送信に失敗しても、Windows の通知は出し、メールは 1 回試す");
+            Check(state.LastAlertedRun != null && state.LastEmailedRun == null && state.LastEmailFailure != null,
+                "送れなかったメールは送信済みにしない（通知済みとは別に記録する）");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(10), lockWait) == null && sent == 1,
+                "送信に失敗した直後は再送を試さず、Windows の通知も繰り返さない");
+            failSend = false;
+            var retried = AlertService.CheckAndRecord(true, t0.AddMinutes(31), lockWait);
+            state = ConfigStore.LoadAlertState();
+            Check(sent == 2 && retried == null && state.LastEmailedRun != null && state.LastEmailFailure == null,
+                "間隔をあけると再送し、送れたら送信済みにする（通知は繰り返さない）");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(60), lockWait) == null && sent == 2, "送信済みの失敗は、それ以上送らない");
+
+            // 3. 状態ファイルに書けないときは、メールを送らない（10 分ごとの送り続けを防ぐ）
+            ResetAlertEnvironment(MailConfig());
+            Directory.CreateDirectory(AppPaths.AlertStatePath);   // ファイルの場所をフォルダにして、書き込みを失敗させる
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var unsaved = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(unsaved != null && sent == 0, "通知の状態を保存できないときは、メールを送らない");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(10), lockWait) == null && AlertService.CheckAndRecord(true, t0.AddHours(2), lockWait) == null && sent == 0,
+                "状態を保存できなくても、同じ通知を繰り返さない");
+            Directory.Delete(AppPaths.AlertStatePath, true);
+
+            // 4. 別のプロセスが状態を更新中なら、この回は何もしない（二重送信しない）。空けば通知する
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            using var held = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var holder = new Thread(() =>
+            {
+                using var m = SharedMutex.Open(AlertService.StateLockName);
+                m.WaitOne();
+                held.Set();
+                release.Wait();
+                m.ReleaseMutex();
+            });
+            holder.Start();
+            held.Wait();
+            var blocked = AlertService.CheckAndRecord(true, t0, TimeSpan.FromMilliseconds(200));
+            release.Set();
+            holder.Join();
+            Check(blocked == null && sent == 0, "別のプロセスが状態を更新中なら、通知もメールも送らない");
+            var afterRelease = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(afterRelease != null && sent == 1, "排他が空けば、通知してメールを送る");
+
+            // 5. 以前の版の状態（通知とメールを区別していない）は送信済みとして引き継ぎ、更新直後に同じメールを再送しない
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var runTime = Logger.LoadHistory()[^1].Timestamp;
+            ConfigStore.SaveAlertState(new AlertState { LastAlertedRun = runTime });
+            Check(AlertService.CheckAndRecord(true, t0, lockWait) == null && sent == 0, "以前の版で通知済みの失敗は、メールも送信済みとみなす");
+
+            // 6. 止まったままの失敗は、日次の「成功していない」を毎日知らせ直し、メールも毎日送る
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddDays(-5), "エラー", 1));
+            var day1 = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(day1 != null && day1.Stale && sent == 1, "失敗のまま止まっていれば、「成功していない」を通知してメールを送る");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(30), lockWait) == null && sent == 1, "同じ日には繰り返さない");
+            var day2 = AlertService.CheckAndRecord(true, t0.AddDays(1), lockWait);
+            Check(day2 != null && day2.Stale && sent == 2, "翌日にも知らせ直す（メールも送る）");
+        }
+        finally
+        {
+            AlertService.EmailSender = originalSender;
+            string state = AppPaths.AlertStatePath;
+            if (Directory.Exists(state)) Directory.Delete(state, true);
+            Logger.SaveHistory(new List<BackupResult>());
+            AlertService.ResetSessionForTests();
+        }
+    }
+
+    private static void EmailValidation()
+    {
+        AlertConfig C(Action<AlertConfig>? edit = null)
+        {
+            var c = new AlertConfig
+            {
+                SmtpHost = "smtp.invalid", SmtpPort = 587, SmtpUser = "user@example.com",
+                MailFrom = "from@example.com", MailTo = "to@example.com",
+            };
+            edit?.Invoke(c);
+            return c;
+        }
+        bool Rejects(AlertConfig c, string messagePart)
+        {
+            try { using var m = AlertService.BuildMessage(c, "s", "b"); return false; }
+            catch (InvalidOperationException ex) { return ex.Message.Contains(messagePart); }
+        }
+        bool Builds(AlertConfig c)
+        {
+            try { using var m = AlertService.BuildMessage(c, "s", "b"); return true; }
+            catch { return false; }
+        }
+
+        Check(Builds(C()), "正しい設定ならメールを組み立てられる");
+        Check(Rejects(C(c => c.SmtpPort = 465), "465"), "ポート 465（最初から TLS）は、タイムアウトを待たずに非対応と分かるエラーにする");
+        Check(Rejects(C(c => c.SmtpPort = 0), "ポート番号") && Rejects(C(c => c.SmtpPort = 70000), "ポート番号"), "範囲外のポート番号を拒否する");
+        Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = ""; }), "送信元"), "認証なしで送信元も空なら、送信元の設定を求める");
+        Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = "AKIAIOSFODNN7EXAMPLE"; }), "メールアドレスの形式"),
+            "ユーザー名がメールアドレスでなく送信元が空なら、分かるエラーにする（SES の IAM キーなど）");
+        Check(Builds(C(c => c.SmtpUser = "AKIAIOSFODNN7EXAMPLE")), "ユーザー名がメールアドレスでなくても、送信元があれば送れる");
+        Check(Builds(C(c => c.SmtpUser = "")), "認証なしの SMTP リレーは、送信元があれば送れる");
+        Check(Rejects(C(c => c.MailTo = "not an address"), "宛先"), "宛先がメールアドレスでなければ拒否する");
+        Check(Rejects(C(c => c.MailTo = " , ; "), "宛先"), "宛先が区切りだけなら拒否する");
+        Check(Builds(C(c => c.MailTo = "a@example.com; b@example.com, c@example.com")), "宛先は、カンマ・セミコロン区切りで複数指定できる");
+
+        bool sendRejected;
+        try { AlertService.SendEmail(C(c => c.SmtpPort = 465), "s", "b"); sendRejected = false; }
+        catch (InvalidOperationException) { sendRejected = true; }
+        Check(sendRejected, "SendEmail は、ポート 465 では接続を試みずに InvalidOperationException にする");
+
+        // パスワード：保存してあるのに復号できないなら、空のパスワードで認証せず、原因が分かるエラーにする
+        bool undecryptable;
+        try { AlertService.ResolvePassword(C(c => c.SmtpPasswordProtected = "bm90LWEtZHBhcGktYmxvYg==")); undecryptable = false; }
+        catch (InvalidOperationException ex) { undecryptable = ex.Message.Contains("復号"); }
+        Check(undecryptable, "復号できないパスワードは、空のパスワードで認証を試みずエラーにする");
+        Check(AlertService.ResolvePassword(C(c => c.SmtpPasswordProtected = Secrets.Protect("pw-123"))) == "pw-123", "保存したパスワードは復号して使う");
+        Check(AlertService.ResolvePassword(C()) == "", "パスワードを保存していなければ空のまま（エラーにしない）");
+        Check(AlertService.ResolvePassword(C(c => { c.SmtpUser = ""; c.SmtpPasswordProtected = "bm90LWEtZHBhcGktYmxvYg=="; })) == "", "認証しない設定では、パスワードの復号を求めない");
+    }
+
+    private static void AutoRunExitCodeAndFailureRecord()
+    {
+        BackupResult R(params string[] statuses)
+        {
+            var r = new BackupResult { Timestamp = DateTime.Now };
+            foreach (var s in statuses) r.TaskResults.Add(new TaskResult { Status = s });
+            return r;
+        }
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "スキップ")) == 0, "成功・スキップだけなら終了コード 0");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了（エラーあり）")) == 0, "ファイル単位のエラーだけなら 0（失敗の通知の既定と同じ。再試行しない）");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "延期")) == 1, "延期があれば 1");
+        Check(AutoRunPolicy.ExitCodeFor(R("エラー")) == 1, "エラーがあれば 1（タスク スケジューラの再試行が働く）");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "容量不足")) == 1, "容量不足があれば 1");
+
+        // 起動時の例外：履歴に残らないと、失敗の確認が前回の成功を見て「正常」と判断する
+        ResetAlertEnvironment(new AlertConfig { NotifyOnFailure = true, StaleAfterDays = 3 });
+        try
+        {
+            Logger.AppendHistory(AlertRun(DateTime.Now.AddHours(-2), "完了"));
+            Check(AlertService.CheckAndRecord(false) == null, "（前提）前回が成功なら、通知しない");
+
+            var ex = new InvalidDataException("tasks.json is not valid");
+            Check(AutoRunPolicy.TryRecordFailure(ex, DateTime.Now), "起動時の例外を履歴に記録できる");
+            var notice = AlertService.CheckAndRecord(false);
+            Check(notice != null && notice.Body.Contains("tasks.json is not valid"), "記録した失敗は、失敗の通知（メール含む）の対象になる");
+            Check(AlertService.IsFailed(AutoRunPolicy.CreateFailureRecord(ex, DateTime.Now), new AlertConfig()), "起動時の失敗の記録は、失敗とみなされる");
+        }
+        finally
+        {
+            Logger.SaveHistory(new List<BackupResult>());
+            ResetAlertEnvironment(new AlertConfig());
+        }
+    }
+
+    private static void SchedulerLogonUnregisterAndOwner()
+    {
+        string me = WindowsIdentity.GetCurrent().Name;
+        string? sid = WindowsIdentity.GetCurrent().User?.Value;
+
+        // 別のユーザーの判定（タスク名は PC で共通）
+        Check(SchedulerService.IsSameUser(me, me, sid), "同じユーザー名なら同じユーザー");
+        Check(SchedulerService.IsSameUser(me.ToUpperInvariant(), me, sid), "大文字小文字は区別しない");
+        Check(SchedulerService.IsSameUser(me.Split('\\')[^1], me, sid), "ドメインなしの名前でも同じユーザー");
+        Check(sid != null && SchedulerService.IsSameUser(sid, me, sid), "SID で登録されていても同じユーザー");
+        Check(SchedulerService.IsSameUser(null, me, sid) && SchedulerService.IsSameUser("", me, sid), "登録ユーザーが空なら判別できないので同じ扱い");
+        Check(!SchedulerService.IsSameUser(@"OTHERPC\bob", @"MYPC\alice", "S-1-5-21-1"), "アカウント名が違えば別のユーザー");
+        Check(!SchedulerService.IsSameUser(@"OTHERPC\alice", @"MYPC\alice", "S-1-5-21-1"), "ドメイン（PC 名）が違えば別のユーザー");
+        Check(!SchedulerService.IsSameUser("S-1-5-21-2", @"MYPC\alice", "S-1-5-21-1"), "別の SID は別のユーザー");
+
+        // 「起動時」はサインイン時のトリガーにする（BootTrigger は登録に管理者権限が必要で、サインイン前には開始できない）
+        string exe = Environment.ProcessPath ?? "FilesBackup.exe";
+        var onStart = new ScheduleConfig { Frequency = "起動時", RunWithHighestPrivileges = false, AcPowerOnly = false };
+        using (var ts = new TaskService())
+        {
+            var def = SchedulerService.BuildDefinition(ts, onStart, exe);
+            var logon = def.Triggers.OfType<LogonTrigger>().ToList();
+            Check(logon.Count == 1 && logon[0].UserId == me && !def.Triggers.OfType<BootTrigger>().Any(), "「起動時」は、このユーザーのサインイン時のトリガーで登録する（BootTrigger は使わない）");
+            Check(def.Principal.LogonType == TaskLogonType.InteractiveToken && def.Principal.RunLevel == TaskRunLevel.LUA, "標準権限・サインイン中のユーザーで実行する");
+            var daily = SchedulerService.BuildDefinition(ts, new ScheduleConfig { Frequency = "毎日", Time = new TimeSpan(3, 0, 0) }, exe);
+            Check(daily.Triggers.OfType<DailyTrigger>().Count() == 1, "毎日は従来どおり DailyTrigger");
+        }
+
+        // 登録した自動実行を、アプリから解除（削除）できる。実際のタスク名には触れず、使い捨ての名前で確かめる
+        string name = "FilesBackupTest_" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            SchedulerService.Register(onStart, exe, taskName: name);
+            var status = SchedulerService.GetStatus(name);
+            Check(status.Exists && status.Error == null && status.OtherUserOwner == null, "タスクを登録できる（自分のタスクは別のユーザー扱いにならない）");
+
+            SchedulerService.Register(onStart, exe, taskName: name);   // 自分のタスクの上書きは確認なしで通る
+            Check(SchedulerService.GetStatus(name).Exists, "自分が登録したタスクは、そのまま上書きできる");
+
+            Check(SchedulerService.Unregister(name), "解除するとタスクを削除する");
+            Check(!SchedulerService.GetStatus(name).Exists, "解除後は未登録になる");
+            Check(!SchedulerService.Unregister(name), "未登録のときの解除は何もしない（false）");
+        }
+        finally
+        {
+            try { SchedulerService.Unregister(name); } catch { }
+        }
+    }
+
     private static void Restore()
     {
         string src = D("rs_src"), dst = D("rs_dst");
@@ -730,6 +1030,340 @@ internal static class Program
         Check(!RestoreService.SnapshotBelongsTo(other, dst), "別の設定のコピー先の時点は、そのコピー先の時点ではない");
         Check(!RestoreService.SnapshotBelongsTo(dst + "2", dst), "名前の前方が同じだけのフォルダは別のコピー先");
         Check(!RestoreService.SnapshotBelongsTo("", dst), "空のパスは対象外");
+    }
+
+    // ================= データ消失の修正（#22 #23 #24 #28） =================
+
+    private static void MirrorEmptyDriveRoot()
+    {
+        // 空のドライブにも Windows が作るフォルダだけがある状態を、subst で作ったドライブ直下で再現する
+        string root = D("drv_root");
+        foreach (var name in new[] { "System Volume Information", "$RECYCLE.BIN" })
+        {
+            string dir = Path.Combine(root, name);
+            F(Path.Combine(dir, "sys.dat"), "system");
+            File.SetAttributes(dir, FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System);
+        }
+        string dst = D("drv_dst");
+        string photo = F(Path.Combine(dst, "photo.jpg"), "precious");
+        string doc = F(Path.Combine(dst, "docs", "a.txt"), "precious");
+
+        char letter = UnusedDriveLetter();
+        if (!Subst(letter, root))
+        {
+            Console.WriteLine("SKIP  ドライブ直下の再現（subst が使えない）");
+            return;
+        }
+        try
+        {
+            string srcRoot = $"{letter}:\\";
+            var opt = new BackupOptions { MirrorMode = true, KeepVersions = false, UseShadowCopy = false };
+            var r1 = M(new[] { (srcRoot, dst) }, options: opt).ExecuteAllWithResult();
+            Check(File.Exists(photo) && File.Exists(doc) && r1.FilesDeleted == 0 && r1.Errors >= 1,
+                $"ドライブ直下にシステムのフォルダしかなければ削除しない（削除 {r1.FilesDeleted} 件, エラー {r1.Errors} 件）");
+
+            // 除外設定に当たるファイルしかない場合も、コピー元は空とみなす
+            F(Path.Combine(root, "cache.tmp"), "t");
+            var r2 = M(new[] { (srcRoot, dst) }, new IgnoreConfig { Extensions = { ".tmp" } }, opt).ExecuteAllWithResult();
+            Check(File.Exists(photo) && File.Exists(doc) && r2.FilesDeleted == 0,
+                $"除外したファイルしかなければ削除しない（削除 {r2.FilesDeleted} 件）");
+
+            // 実際にファイルがあれば、ミラーは今までどおり削除する
+            F(Path.Combine(root, "real.txt"), "r");
+            var r3 = M(new[] { (srcRoot, dst) }, options: opt).ExecuteAllWithResult();
+            Check(!File.Exists(photo) && File.Exists(Path.Combine(dst, "real.txt")) &&
+                  !Directory.Exists(Path.Combine(dst, "System Volume Information")),
+                $"コピーするファイルがあればミラー削除する（削除 {r3.FilesDeleted} 件）");
+        }
+        finally
+        {
+            Subst(letter, null);
+        }
+    }
+
+    private static void MirrorUnreadableDir()
+    {
+        string src = D("ur_src"), dst = D("ur_dst");
+        F(Path.Combine(src, "keep.txt"), "k");
+        string locked = Path.Combine(src, "locked");
+        F(Path.Combine(locked, "inner.txt"), "i");
+        var opt = new BackupOptions { MirrorMode = true, KeepVersions = false, UseShadowCopy = false };
+        M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        string extra = F(Path.Combine(dst, "locked", "only_in_backup.txt"), "b");
+
+        AddDeny(locked, FileSystemRights.ListDirectory);
+        try
+        {
+            var r = M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+            Check(File.Exists(Path.Combine(dst, "locked", "inner.txt")) && File.Exists(extra) && r.FilesDeleted == 0 &&
+                  r.TaskResults[0].Message.Contains("読み取れないフォルダ 1 件"),
+                $"読めないコピー元フォルダに対応するコピー先は削除しない（削除 {r.FilesDeleted} 件）");
+        }
+        finally
+        {
+            RemoveDeny(locked, FileSystemRights.ListDirectory);
+        }
+    }
+
+    private static void VersionStampCalendar()
+    {
+        string src = D("cal_src"), dst = D("cal_dst");
+        F(Path.Combine(src, "a.txt"), "v1", DateTime.UtcNow.AddHours(-2));
+        var opt = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, UseShadowCopy = false };
+        M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        F(Path.Combine(src, "a.txt"), "v2-new", DateTime.UtcNow);
+
+        var saved = CultureInfo.CurrentCulture;
+        var japanese = (CultureInfo)CultureInfo.GetCultureInfo("ja-JP").Clone();
+        japanese.DateTimeFormat.Calendar = new JapaneseCalendar();
+        Check(DateTime.Now.ToString("yyyy", japanese) != DateTime.Now.ToString("yyyy", CultureInfo.InvariantCulture),
+            $"和暦では年が西暦と違う（{DateTime.Now.ToString("yyyy", japanese)}）");
+        try
+        {
+            CultureInfo.CurrentCulture = japanese;
+            M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = saved;
+        }
+
+        string vroot = Path.Combine(dst, BackupManager.VersionsFolderName);
+        var stamps = Directory.Exists(vroot) ? Directory.GetDirectories(vroot).Select(Path.GetFileName).ToList() : new List<string?>();
+        Check(stamps.Count == 1 && stamps[0]!.StartsWith(DateTime.Now.ToString("yyyy-", CultureInfo.InvariantCulture)) &&
+              File.ReadAllText(Path.Combine(vroot, stamps[0]!, "a.txt")) == "v1",
+            $"和暦でも前の版を西暦の日時で残し、すぐに消さない（{string.Join(", ", stamps)}）");
+        Check(RestoreService.ListSnapshots(dst).Count == 2, "和暦で作った前の版も復元の一覧に出る");
+    }
+
+    private static void PruneWhenHiddenFails()
+    {
+        string src = D("ph_src"), dst = D("ph_dst");
+        F(Path.Combine(src, "a.txt"), "x");
+        string vroot = Path.Combine(dst, BackupManager.VersionsFolderName);
+        string old = Path.Combine(vroot, "2000-01-01_000000");
+        F(Path.Combine(old, "old.txt"), "old");
+
+        AddDeny(vroot, FileSystemRights.WriteAttributes);
+        try
+        {
+            bool denied;
+            try { File.SetAttributes(vroot, FileAttributes.Directory | FileAttributes.Hidden); denied = false; }
+            catch (UnauthorizedAccessException) { denied = true; }
+            if (!denied)
+            {
+                File.SetAttributes(vroot, FileAttributes.Directory);
+                Console.WriteLine("SKIP  隠し属性の失敗を再現できない");
+                return;
+            }
+
+            var r = M(new[] { (src, dst) }, options: new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, UseShadowCopy = false })
+                .ExecuteAllWithResult();
+            Check(!Directory.Exists(old) && File.Exists(Path.Combine(dst, "a.txt")),
+                "版フォルダを隠しにできなくても、保持期間を過ぎた版を削除する");
+        }
+        finally
+        {
+            RemoveDeny(vroot, FileSystemRights.WriteAttributes);
+        }
+    }
+
+    private static void CopyFailureKeepsExisting()
+    {
+        var data = new byte[4 << 20];
+        new Random(2).NextBytes(data);
+        foreach (bool keepVersions in new[] { false, true })
+        {
+            string src = D($"cf_src_{keepVersions}"), dst = D($"cf_dst_{keepVersions}");
+            File.WriteAllBytes(Path.Combine(src, "big.bin"), data);
+            string existing = F(Path.Combine(dst, "big.bin"), "old-good-backup", DateTime.UtcNow.AddDays(-1));
+
+            // 速さの上限で 4 秒かかるコピーを、途中で中止する
+            using var cts = new CancellationTokenSource();
+            var m = M(new[] { (src, dst) }, options: new BackupOptions
+            {
+                KeepVersions = keepVersions, MaxBytesPerSecond = 1 << 20, MaxDegreeOfParallelism = 1, UseShadowCopy = false,
+            });
+            var task = Task.Run(() => m.ExecuteAllWithResult(cts.Token));
+            Thread.Sleep(1200);
+            cts.Cancel();
+            var r = task.Result;
+
+            var leftovers = Directory.GetFiles(dst, "*", SearchOption.AllDirectories)
+                .Where(f => !f.Equals(existing, StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(r.Cancelled && File.Exists(existing) && File.ReadAllText(existing) == "old-good-backup",
+                $"コピー中に中止しても既存のバックアップはそのまま（世代管理 {(keepVersions ? "オン" : "オフ")}）");
+            Check(leftovers.Count == 0, $"作りかけのファイルを残さない（{string.Join(", ", leftovers.Select(Path.GetFileName))}）");
+        }
+    }
+
+    private static void VersionNotOverwritten()
+    {
+        var move = typeof(BackupManager).GetMethod("MoveToVersions", BindingFlags.NonPublic | BindingFlags.Static)!;
+        string dir = D("vn");
+        string current = F(Path.Combine(dir, "cur.txt"), "broken-partial");
+        string version = F(Path.Combine(dir, "ver", "cur.txt"), "good-previous");
+        bool moved = (bool)move.Invoke(null, new object[] { current, version })!;
+        Check(!moved && File.ReadAllText(version) == "good-previous" && File.Exists(current),
+            "既にある前の版を上書きしない（再接続後のやり直しで前の版を壊さない）");
+    }
+
+    private static void HiddenDestinationOverwrite()
+    {
+        foreach (long limit in new[] { 0L, 64L << 20 })
+        {
+            string src = D($"hd_src_{limit}"), dst = D($"hd_dst_{limit}");
+            F(Path.Combine(src, "h.txt"), "new-content", DateTime.UtcNow);
+            string target = F(Path.Combine(dst, "h.txt"), "old", DateTime.UtcNow.AddDays(-1));
+            File.SetAttributes(target, FileAttributes.Hidden | FileAttributes.System);
+            var r = M(new[] { (src, dst) }, options: new BackupOptions { KeepVersions = false, MaxBytesPerSecond = limit, UseShadowCopy = false })
+                .ExecuteAllWithResult();
+            Check(r.Errors == 0 && File.ReadAllText(target) == "new-content",
+                $"隠し・システム属性のコピー先を上書きできる（速さの上限 {(limit > 0 ? "あり" : "なし")}, エラー {r.Errors} 件）");
+        }
+
+        string snap = D("hr_snap"), restoreTo = D("hr_target");
+        F(Path.Combine(snap, "r.txt"), "from-backup");
+        string current = F(Path.Combine(restoreTo, "r.txt"), "current");
+        File.SetAttributes(current, FileAttributes.Hidden | FileAttributes.System);
+        var outcome = RestoreService.Restore(new[] { Path.Combine(snap, "r.txt") }, snap, restoreTo, keepExisting: false, CancellationToken.None);
+        Check(outcome.Errors == 0 && File.ReadAllText(current) == "from-backup", "復元で隠し・システム属性のファイルを上書きできる");
+    }
+
+    private static void LimiterAttributes()
+    {
+        string s = D("la_src"), d = D("la_dst");
+        string offline = F(Path.Combine(s, "o.txt"), "data");
+        File.SetAttributes(offline, FileAttributes.Offline | FileAttributes.Archive);
+        string hidden = F(Path.Combine(s, "h.txt"), "data");
+        File.SetAttributes(hidden, FileAttributes.Hidden | FileAttributes.ReadOnly);
+
+        var limiter = new RateLimiter(64L << 20);
+        limiter.Copy(offline, Path.Combine(d, "o.txt"), CancellationToken.None);
+        limiter.Copy(hidden, Path.Combine(d, "h.txt"), CancellationToken.None);
+
+        if ((File.GetAttributes(offline) & FileAttributes.Offline) != 0)
+        {
+            var a = File.GetAttributes(Path.Combine(d, "o.txt"));
+            Check(File.ReadAllText(Path.Combine(d, "o.txt")) == "data" && !BackupManager.IsOnlineOnly(a),
+                $"オフライン属性はコピー先に写さない（{a}）");
+        }
+        else
+        {
+            Console.WriteLine("SKIP  オフライン属性を付けられない");
+        }
+        var h = File.GetAttributes(Path.Combine(d, "h.txt"));
+        Check((h & FileAttributes.Hidden) != 0 && (h & FileAttributes.ReadOnly) != 0, $"隠し・読み取り専用は写す（{h}）");
+    }
+
+    private static void SharedMutexReopen()
+    {
+        foreach (string prefix in new[] { "", @"Global\" })
+        {
+            string name = prefix + "FilesBackupTest_" + Guid.NewGuid().ToString("N");
+            Exception? error = null;
+            bool excluded = false;
+            try
+            {
+                using var first = SharedMutex.Open(name);
+                using var second = SharedMutex.Open(name);
+                if (first.WaitOne(0))
+                {
+                    excluded = !Task.Run(() =>
+                    {
+                        using var other = SharedMutex.Open(name);
+                        bool got = other.WaitOne(0);
+                        if (got) other.ReleaseMutex();
+                        return got;
+                    }).Result;
+                    first.ReleaseMutex();
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex is AggregateException ae ? ae.InnerException : ex;
+            }
+            Check(error == null, $"既にあるミューテックスを標準権限でも開き直せる（{(prefix == "" ? "セッション内" : "Global")}: {error?.GetType().Name}）");
+            Check(excluded, $"別のスレッドからは取得できない（{(prefix == "" ? "セッション内" : "Global")}）");
+        }
+        Check(SharedMutex.ScopedName("Lock").StartsWith(@"Global\Lock_") && SharedMutex.ScopedName("Lock") == SharedMutex.ScopedName("Lock"),
+            "ロックの名前はデータフォルダごとに Global の名前にする");
+    }
+
+    private static void RunLockSameThread()
+    {
+        using (var held = RunLock.TryAcquire())
+        {
+            Check(held.Acquired, "ロックを取得");
+            Check(RunLock.IsBackupRunning(), "同じスレッドから確かめても実行中");
+            using var second = RunLock.TryAcquire();
+            Check(!second.Acquired, "同じスレッドからもう一度は取得できない");
+        }
+        Check(!RunLock.IsBackupRunning(), "解放後は実行中でない");
+        using var again = RunLock.TryAcquire();
+        Check(again.Acquired, "解放後はもう一度取得できる");
+    }
+
+    private static void HistoryNotWiped()
+    {
+        var saved = Logger.LoadHistory();
+        BackupResult Entry(int i) => new() { Timestamp = DateTime.Now.AddMinutes(i - 10), Trigger = "manual" };
+        try
+        {
+            // 1. ウイルス対策ソフトなどが一時的に開いていて読めない
+            Logger.SaveHistory(Enumerable.Range(0, 3).Select(Entry).ToList());
+            var holder = new FileStream(AppPaths.HistoryPath, FileMode.Open, FileAccess.Read, FileShare.Delete);
+            var release = Task.Run(() => { Thread.Sleep(500); holder.Dispose(); });
+            Logger.AppendHistory(Entry(3));
+            release.Wait();
+            int count = Logger.LoadHistory().Count;
+            Check(count == 4, $"一時的に読めなくても、過去の履歴を消さずに追記する（{count} 件）");
+
+            // 2. 壊れた履歴は消さずに別名で残し、新しく記録する
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            Logger.AppendHistory(Entry(4));
+            var aside = Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*");
+            Check(aside.Length == 1 && File.ReadAllText(aside[0]).Contains("broken json"), "壊れた履歴は別名で残す");
+            Check(Logger.LoadHistory().Count == 1, "壊れた履歴の代わりに新しく記録する");
+            foreach (var f in aside) File.Delete(f);
+        }
+        finally
+        {
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static bool Subst(char letter, string? target)
+    {
+        var p = Process.Start(new ProcessStartInfo("subst.exe", target == null ? $"{letter}: /D" : $"{letter}: \"{target}\"")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        p.WaitForExit();
+        return p.ExitCode == 0;
+    }
+
+    private static FileSystemAccessRule DenyRule(FileSystemRights rights) =>
+        new(WindowsIdentity.GetCurrent().User!, rights, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Deny);
+
+    private static void AddDeny(string dir, FileSystemRights rights)
+    {
+        var info = new DirectoryInfo(dir);
+        var security = info.GetAccessControl();
+        security.AddAccessRule(DenyRule(rights));
+        info.SetAccessControl(security);
+    }
+
+    private static void RemoveDeny(string dir, FileSystemRights rights)
+    {
+        var info = new DirectoryInfo(dir);
+        var security = info.GetAccessControl();
+        security.RemoveAccessRule(DenyRule(rights));
+        info.SetAccessControl(security);
     }
 
     private static void Junction(string link, string target)
@@ -1133,6 +1767,13 @@ internal static class Program
 
     private static void History()
     {
+        // 先に実行したテストの結果に頼らず、この中で履歴を書いて確かめる
+        Logger.AppendHistory(new BackupResult
+        {
+            Timestamp = DateTime.Now,
+            Trigger = "manual",
+            TaskResults = new() { new TaskResult { Source = "src", Destination = "dst", Status = "完了" } },
+        });
         var history = Logger.LoadHistory();
         Check(history.Count > 0 && history.Last().Trigger == "manual" && history.Last().TaskResults.Count > 0, "実行結果を履歴に記録");
 
@@ -1203,14 +1844,85 @@ internal static class Program
     private static void AppSettingsRoundTrip()
     {
         var defaults = ConfigStore.LoadAppSettings();
-        Check(defaults.StartWithWindows && defaults.AutoCheckUpdates, "既定は常駐・自動確認とも有効");
+        Check(defaults.StartWithWindows && defaults.Language == "auto", "既定は常駐・言語は自動");
 
-        ConfigStore.SaveAppSettings(new AppSettings { StartWithWindows = false, SkippedVersion = "9.9.9", LastUpdateCheck = new DateTime(2026, 11, 26) });
+        ConfigStore.SaveAppSettings(new AppSettings { StartWithWindows = false, Language = "en" });
         var loaded = ConfigStore.LoadAppSettings();
-        Check(!loaded.StartWithWindows && loaded.SkippedVersion == "9.9.9" && loaded.LastUpdateCheck == new DateTime(2026, 11, 26),
-            "保存した内容を読み込める");
+        Check(!loaded.StartWithWindows && loaded.Language == "en", "保存した内容を読み込める");
         Check(StartupRegistration.CommandFor(@"C:\Program Files\FilesBackup\FilesBackup.exe")
               == "\"C:\\Program Files\\FilesBackup\\FilesBackup.exe\" --tray", "自動起動のコマンド（トレイで起動）");
+    }
+
+    private static void LanguageInit()
+    {
+        try
+        {
+            L.Init("en");
+            Check(L.IsEnglish, "\"en\" は英語");
+            L.Init("ja");
+            Check(!L.IsEnglish, "\"ja\" は日本語");
+
+            var saved = System.Globalization.CultureInfo.CurrentUICulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("en-US");
+                L.Init("auto");
+                Check(L.IsEnglish, "\"auto\" は Windows の表示言語が日本語以外なら英語");
+                System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("ja-JP");
+                L.Init(null);
+                Check(!L.IsEnglish, "未設定は Windows の表示言語が日本語なら日本語");
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = saved;
+            }
+        }
+        finally
+        {
+            L.Set(english: false);
+        }
+    }
+
+    /// <summary>packaging\Images の PNG の大きさが、Store の規格（基準の大きさ × 倍率、小数は四捨五入で切り上げ）と一致する</summary>
+    private static void StoreImageSizes()
+    {
+        string? dir = null;
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null && dir == null; d = d.Parent)
+        {
+            string candidate = Path.Combine(d.FullName, "packaging", "Images");
+            if (Directory.Exists(candidate)) dir = candidate;
+        }
+        if (dir == null) { Check(false, "packaging/Images が見つからない"); return; }
+
+        var baseSizes = new Dictionary<string, (int W, int H)>
+        {
+            ["Square44x44Logo"] = (44, 44),
+            ["Square150x150Logo"] = (150, 150),
+            ["Wide310x150Logo"] = (310, 150),
+            ["SmallTile"] = (71, 71),
+            ["LargeTile"] = (310, 310),
+            ["StoreLogo"] = (50, 50),
+        };
+        var pattern = new System.Text.RegularExpressions.Regex(@"^(?<name>\w+)\.scale-(?<scale>\d+)\.png$");
+        int checkedCount = 0;
+        var wrong = new List<string>();
+        foreach (var file in Directory.GetFiles(dir, "*.scale-*.png"))
+        {
+            var m = pattern.Match(Path.GetFileName(file));
+            if (!m.Success || !baseSizes.TryGetValue(m.Groups["name"].Value, out var b)) continue;
+            int scale = int.Parse(m.Groups["scale"].Value);
+            int Px(int v) => (int)Math.Round(v * scale / 100.0, MidpointRounding.AwayFromZero);
+
+            // PNG の IHDR（先頭 8 バイトの署名の後ろ）から大きさを読む
+            using var fs = File.OpenRead(file);
+            var header = new byte[24];
+            fs.ReadExactly(header, 0, 24);
+            int w = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+            int h = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+            checkedCount++;
+            if (w != Px(b.W) || h != Px(b.H)) wrong.Add($"{Path.GetFileName(file)} は {w}x{h}（規格 {Px(b.W)}x{Px(b.H)}）");
+        }
+        Check(checkedCount >= 30 && wrong.Count == 0, $"スケールごとの画像が規格の大きさ（{checkedCount} 枚。{string.Join(" / ", wrong)}）");
     }
 
     private static void RunLockWorks()
@@ -1228,6 +1940,121 @@ internal static class Program
             Check(!acquiredOnWorker, "別のスレッドからは取得できない（復元・アーカイブはバックアップと重ならない）");
         }
         Check(!Task.Run(RunLock.IsBackupRunning).Result, "解放後は実行中でない");
+    }
+
+    // ---- #21: 設定を保存すると「暗号化 ZIP でも保存する」が消える ----
+    private static void TaskSaveKeepsAllFields()
+    {
+        var time = new TimeSpan(3, 30, 0);
+        var tasks = new List<BackupTask>
+        {
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = true, ScheduledTime = time },
+            new() { Source = @"C:\b", Destination = @"D:\b" },
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = false },   // 重複は後のものを除く
+            new() { Source = "", Destination = @"D:\c", Archive = true },            // 空は除く
+            new() { Source = @"C:\d", Destination = @"C:\D", Archive = true },      // コピー元=コピー先は除く
+        };
+
+        var cleaned = ConfigStore.CleanTasks(tasks);
+        Check(cleaned.Count == 2, $"空・重複・同一パスを除く（{cleaned.Count} 件）");
+        Check(cleaned[0].Archive && !cleaned[1].Archive, "Archive を引き継ぐ（保存で false に戻らない）");
+        Check(cleaned[0].ScheduledTime == time && cleaned[1].ScheduledTime == null, "ScheduledTime を引き継ぐ");
+        Check(!ReferenceEquals(cleaned[0], tasks[0]), "元の一覧とは別のオブジェクトにする");
+
+        // 実際に保存して読み直しても残る（他の設定を編集して保存しても、Archive: true の設定は消えない）
+        var backup = ConfigStore.LoadTasks();
+        try
+        {
+            ConfigStore.SaveTasks(cleaned);
+            var loaded = ConfigStore.LoadTasks();
+            Check(loaded.Count == 2 && loaded[0].Archive && loaded[0].ScheduledTime == time && !loaded[1].Archive,
+                "保存して読み直しても Archive と ScheduledTime が残る");
+            loaded[1].Destination = @"D:\b2";   // 別の設定を編集して保存する
+            ConfigStore.SaveTasks(ConfigStore.CleanTasks(loaded));
+            Check(ConfigStore.LoadTasks()[0].Archive, "別の設定を編集して保存しても、他の設定の Archive は false にならない");
+        }
+        finally
+        {
+            ConfigStore.SaveTasks(backup);
+        }
+
+        // 項目を増やしたときの取りこぼし防止：Clone は書き込める全プロパティを複製する
+        var src = new BackupTask();
+        foreach (var prop in typeof(BackupTask).GetProperties().Where(p => p.CanWrite))
+        {
+            object value = prop.PropertyType == typeof(string) ? "x"
+                : prop.PropertyType == typeof(bool) ? true
+                : prop.PropertyType == typeof(TimeSpan?) ? (object)time
+                : throw new NotSupportedException($"BackupTask.{prop.Name} の型（{prop.PropertyType.Name}）のテストを追加してください");
+            prop.SetValue(src, value);
+        }
+        var clone = src.Clone();
+        var diff = typeof(BackupTask).GetProperties().Where(p => p.CanWrite && !Equals(p.GetValue(src), p.GetValue(clone))).Select(p => p.Name).ToList();
+        Check(diff.Count == 0 && !ReferenceEquals(src, clone), $"Clone は全プロパティを複製する（差分: {string.Join(", ", diff)}）");
+    }
+
+    // ---- #29: 管理者運用モードの切り替えで、DPAPI のパスワードを切り替え後のスコープで暗号化し直す ----
+
+    // DPAPI の暗号文には暗号化したスコープが記録されている（先頭から 40 バイト目のフラグの 0x4 が LocalMachine）
+    private static bool IsMachineScoped(string protectedText)
+    {
+        var blob = Convert.FromBase64String(protectedText);
+        return (BitConverter.ToUInt32(blob, 40) & 0x4) != 0;
+    }
+
+    private static void MachineModeSecretsMigration()
+    {
+        string dir = D("secret_mig");
+        string alertPath = Path.Combine(dir, "alert_config.json");
+        string archivePath = Path.Combine(dir, "archive_config.json");
+        var user = System.Security.Cryptography.DataProtectionScope.CurrentUser;
+        var machine = System.Security.Cryptography.DataProtectionScope.LocalMachine;
+
+        string userSmtp = Secrets.Protect("smtp-pass", user);
+        string userArc = Secrets.Protect("arc-pass", user);
+        Check(!IsMachineScoped(userSmtp) && IsMachineScoped(Secrets.Protect("x", machine)), "（前提）暗号文からスコープを判定できる");
+
+        // 通常 → 管理者運用モード（CurrentUser → LocalMachine）
+        ConfigStore.Write(alertPath, new AlertConfig { EmailEnabled = true, SmtpHost = "smtp.example.test", SmtpPort = 2525, SmtpUser = "u", SmtpPasswordProtected = userSmtp, MailTo = "to@example.test" });
+        ConfigStore.Write(archivePath, new ArchiveConfig { Enabled = true, Folder = @"D:\arc", IntervalDays = 3, Keep = 9, PasswordProtected = userArc });
+        var lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        var a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        var z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0, $"復号できるパスワードは再入力不要（{string.Join(" / ", lost)}）");
+        Check(IsMachineScoped(a.SmtpPasswordProtected) && IsMachineScoped(z.PasswordProtected), "切り替え後のスコープ（LocalMachine）で暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "パスワードの中身は変わらない");
+        Check(a.EmailEnabled && a.SmtpHost == "smtp.example.test" && a.SmtpPort == 2525 && a.SmtpUser == "u" && a.MailTo == "to@example.test" &&
+              z.Enabled && z.Folder == @"D:\arc" && z.IntervalDays == 3 && z.Keep == 9, "パスワード以外の設定は変えない");
+
+        // 管理者運用モード → 通常（LocalMachine → CurrentUser）。LocalMachine のまま残さない
+        lost = SecretsMigration.ReprotectConfigDir(dir, user);
+        a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0 && !IsMachineScoped(a.SmtpPasswordProtected) && !IsMachineScoped(z.PasswordProtected), "通常へ戻すときはユーザー単位（CurrentUser）に暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "戻したあともパスワードの中身は同じ");
+
+        // 復号できないパスワード（別のユーザー・別の PC で作られたなど）は、使えない暗号文を残さず、再入力が必要な項目として返す
+        string garbage = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 });
+        ConfigStore.Write(alertPath, new AlertConfig { SmtpPasswordProtected = garbage });
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = userArc });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("通知メールの SMTP パスワード") && ConfigStore.Read<AlertConfig>(alertPath)!.SmtpPasswordProtected == "",
+            "復号できない項目は空にして再入力を求める");
+        Check(IsMachineScoped(ConfigStore.Read<ArchiveConfig>(archivePath)!.PasswordProtected), "復号できる項目は、他の項目が失敗しても移行する");
+
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = "!!not-base64!!" });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("暗号化アーカイブのパスワード"), "暗号化アーカイブ側の復号失敗も報告する");
+
+        // パスワード未設定・ファイルなし・壊れたファイル
+        string empty = D("secret_mig_empty");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && !File.Exists(Path.Combine(empty, "alert_config.json")), "設定ファイルが無ければ何もしない（作らない）");
+        ConfigStore.Write(Path.Combine(empty, "alert_config.json"), new AlertConfig());
+        ConfigStore.Write(Path.Combine(empty, "archive_config.json"), new ArchiveConfig());
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && ConfigStore.Read<AlertConfig>(Path.Combine(empty, "alert_config.json"))!.SmtpPasswordProtected == "",
+            "パスワード未設定なら再入力は求めない");
+        File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0, "壊れた設定ファイルでも例外にならない");
     }
 
     private static void EnglishStrings()

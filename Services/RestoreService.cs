@@ -134,8 +134,10 @@ namespace FilesBackup.Services
                         }
                         else
                         {
+                            // 読み取り専用・隠し・システム属性のファイルは、そのままでは上書きできない
+                            const FileAttributes blocking = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;
                             var attrs = File.GetAttributes(dest);
-                            if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(dest, attrs & ~FileAttributes.ReadOnly);
+                            if ((attrs & blocking) != 0) File.SetAttributes(dest, attrs & ~blocking);
                         }
                     }
 

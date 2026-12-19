@@ -1,4 +1,5 @@
-﻿using System.Text.Encodings.Web;
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using FilesBackup.Models;
 
@@ -9,7 +10,9 @@ namespace FilesBackup.Services
         private const int LogRetentionDays = 30;        // ログの保持日数
         private const int MaxHistoryEntries = 100;      // 履歴の最大件数
         private const int MaxErrorMessagesPerEntry = 100; // 1回分の履歴に残すエラー数（多すぎると履歴が肥大化する）
-        private const string HistoryMutexName = "FilesBackupHistoryLock";
+        // 管理者運用モードでは、別のセッションのプロセスとも共有する（データフォルダごとの名前）
+        private static string? _historyMutexName;
+        private static string HistoryMutexName => _historyMutexName ??= SharedMutex.ScopedName("FilesBackupHistoryLock");
 
         private static readonly object _lock = new();
 
@@ -28,7 +31,7 @@ namespace FilesBackup.Services
 
         /// <summary>日付が変わっても当日のファイルへ書く</summary>
         public static string GetLogPath() =>
-            Path.Combine(AppPaths.LogDir, $"backup_{DateTime.Now:yyyy-MM-dd}.log");
+            Path.Combine(AppPaths.LogDir, $"backup_{DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log");
 
         private static void Write(string level, string message)
         {
@@ -45,7 +48,7 @@ namespace FilesBackup.Services
                 {
                     return;
                 }
-                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}" + Environment.NewLine;
+                var line = $"[{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}] [{level}] {message}" + Environment.NewLine;
 
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
@@ -84,24 +87,62 @@ namespace FilesBackup.Services
         }
 
         /// <summary>履歴を読む（自動実行が書き込んでいる途中のファイルを読まないよう、書き込みと同じロックを取る）</summary>
+        /// <remarks>表示・集計用。読めなければ空の一覧を返す（履歴ファイルは書き換えない）</remarks>
         public static List<BackupResult> LoadHistory()
         {
             List<BackupResult> result = new();
-            WithHistoryLock(() => result = LoadHistoryCore());
+            WithHistoryLock(write: false, () => result = TryLoadHistoryCore(out var loaded) == HistoryRead.Failed ? new() : loaded);
             return result;
         }
 
-        private static List<BackupResult> LoadHistoryCore()
+        private enum HistoryRead { Loaded, Missing, Corrupt, Failed }
+
+        /// <summary>
+        /// 履歴ファイルを読む。ファイルが無い（Missing）・壊れている（Corrupt）・一時的に読めない（Failed）を区別する。
+        /// ウイルス対策ソフトの検査などで一時的に開けないことがあるため、少し待って読み直す
+        /// </summary>
+        private static HistoryRead TryLoadHistoryCore(out List<BackupResult> history)
         {
-            try
+            history = new();
+            for (int attempt = 0; ; attempt++)
             {
-                if (!File.Exists(AppPaths.HistoryPath)) return new();
-                return JsonSerializer.Deserialize<List<BackupResult>>(File.ReadAllText(AppPaths.HistoryPath)) ?? new();
+                try
+                {
+                    if (!File.Exists(AppPaths.HistoryPath)) return HistoryRead.Missing;
+                    string json = File.ReadAllText(AppPaths.HistoryPath);
+                    history = JsonSerializer.Deserialize<List<BackupResult>>(json) ?? new();
+                    return HistoryRead.Loaded;
+                }
+                catch (JsonException) when (attempt < 2)
+                {
+                    // 古いバージョンのプロセスが書き込んでいる途中だった場合に備え、少し待って読み直す
+                    Thread.Sleep(200);
+                }
+                catch (JsonException)
+                {
+                    return HistoryRead.Corrupt;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < HistoryReadAttempts - 1)
+                {
+                    Thread.Sleep(100 * (attempt + 1));
+                }
+                catch
+                {
+                    return HistoryRead.Failed;
+                }
             }
-            catch { return new(); }
         }
 
-        private static void WithHistoryLock(Action action)
+        private const int HistoryReadAttempts = 6;   // 合計 1.5 秒ほど待つ
+        private static readonly TimeSpan ReadLockTimeout = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan WriteLockTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// 他のプロセスと共有するロックを取って action を実行する（実行した場合 true）。
+        /// 書き込み（write）は、ロックを取れなければ実行しない（他のプロセスとの競合で履歴を壊さないため）。
+        /// 読み込みは、ロックを取れなくても実行する
+        /// </summary>
+        private static bool WithHistoryLock(bool write, Action action)
         {
             lock (_lock)
             {
@@ -109,18 +150,25 @@ namespace FilesBackup.Services
                 bool acquired = false;
                 try
                 {
-                    mutex = SharedMutex.Open(HistoryMutexName);
-                    try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
-                    catch (AbandonedMutexException) { acquired = true; }
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    // 別権限のプロセスが保持中の場合も、可能な範囲で続行する
-                }
+                    try
+                    {
+                        mutex = SharedMutex.Open(HistoryMutexName);
+                        try { acquired = mutex.WaitOne(write ? WriteLockTimeout : ReadLockTimeout); }
+                        catch (AbandonedMutexException) { acquired = true; }
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        // 別権限のプロセスが既定のセキュリティで作ったロックは開けない（その間は書き込まない）
+                    }
 
-                try
-                {
+                    if (!acquired && write)
+                    {
+                        Warn(L.T("履歴のロックを取得できませんでした（別のプロセスが使用中）。今回は履歴を更新しません"));
+                        return false;
+                    }
+
                     action();
+                    return true;
                 }
                 finally
                 {
@@ -135,7 +183,7 @@ namespace FilesBackup.Services
 
         public static void SaveHistory(List<BackupResult> history)
         {
-            WithHistoryLock(() => SaveHistoryCore(history));
+            WithHistoryLock(write: true, () => SaveHistoryCore(history));
         }
 
         private static void SaveHistoryCore(List<BackupResult> history)
@@ -173,7 +221,10 @@ namespace FilesBackup.Services
                     }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Warn(L.F("履歴を保存できませんでした: {0}", ex.Message));
+            }
         }
 
         /// <summary>
@@ -189,9 +240,16 @@ namespace FilesBackup.Services
                 if (!file.Exists || file.Length < thresholdBytes) return false;
 
                 long before = file.Length;
-                var history = LoadHistory();
-                if (history.Count == 0) return false;
-                SaveHistory(history);
+                bool compacted = false;
+
+                // 読み込みと保存の間に他のプロセスが追記しても消えないよう、1つのロックの中で行う
+                WithHistoryLock(write: true, () =>
+                {
+                    if (TryLoadHistoryCore(out var history) != HistoryRead.Loaded || history.Count == 0) return;
+                    SaveHistoryCore(history);
+                    compacted = true;
+                });
+                if (!compacted) return false;
 
                 file.Refresh();
                 Info(L.F("履歴ファイルを整理しました: {0:N0} MB → {1:N0} KB", before / 1024 / 1024, file.Length / 1024));
@@ -205,9 +263,33 @@ namespace FilesBackup.Services
 
         public static void AppendHistory(BackupResult result)
         {
-            WithHistoryLock(() =>
+            WithHistoryLock(write: true, () =>
             {
-                var history = LoadHistoryCore();
+                switch (TryLoadHistoryCore(out var history))
+                {
+                    case HistoryRead.Failed:
+                        // 一時的に読めない。空の履歴で上書きすると過去の履歴がすべて消えるので、今回は記録しない
+                        Warn(L.T("履歴ファイルを読み込めないため、今回の結果を履歴に記録しませんでした"));
+                        return;
+
+                    case HistoryRead.Corrupt:
+                        // 壊れた履歴は消さずに別名で残し、新しく記録する
+                        string aside = Path.Combine(Path.GetDirectoryName(AppPaths.HistoryPath)!,
+                            $"history.corrupt-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.json");
+                        try
+                        {
+                            File.Move(AppPaths.HistoryPath, aside, overwrite: false);
+                            Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
+                        }
+                        catch (Exception ex)
+                        {
+                            Warn(L.F("壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}", ex.Message));
+                            return;
+                        }
+                        history = new();
+                        break;
+                }
+
                 history.Add(result);
                 SaveHistoryCore(history);
             });

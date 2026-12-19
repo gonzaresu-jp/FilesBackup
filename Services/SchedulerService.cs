@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using FilesBackup.Models;
 using Microsoft.Win32.TaskScheduler;
 
@@ -8,11 +9,34 @@ namespace FilesBackup.Services
     {
         public const string TaskName = "FilesBackupAutoTask";
 
-        public static void Register(ScheduleConfig config, string exePath)
+        /// <summary>別のユーザーが登録した同名のタスクがある（上書きすると、そのユーザーの自動実行が止まる）</summary>
+        public sealed class TaskOwnedByOtherUserException : InvalidOperationException
+        {
+            public string Owner { get; }
+            public TaskOwnedByOtherUserException(string owner)
+                : base(L.F("別のユーザー（{0}）が登録したタスクがあります", owner)) => Owner = owner;
+        }
+
+        /// <param name="taskName">登録するタスクの名前（既定のままにする。テストが実際のタスクに触れないようにするための引数）</param>
+        public static void Register(ScheduleConfig config, string exePath, bool overwriteOtherUsersTask = false, string taskName = TaskName)
         {
             using var ts = new TaskService();
 
+            // タスク名は PC で共通。別のユーザーが登録したタスクを、知らないうちに上書きしない
+            if (!overwriteOtherUsersTask)
+            {
+                string? owner = FindOtherUserOwner(ts, taskName);
+                if (owner != null)
+                    throw new TaskOwnedByOtherUserException(owner);
+            }
+
             // 失敗時に既存の正常なタスクまで消してしまわないよう、先に新しい定義を完全に組み立ててから上書き登録する
+            ts.RootFolder.RegisterTaskDefinition(taskName, BuildDefinition(ts, config, exePath));
+        }
+
+        /// <summary>タスクの定義を組み立てる（登録はしない）</summary>
+        internal static TaskDefinition BuildDefinition(TaskService ts, ScheduleConfig config, string exePath)
+        {
             TaskDefinition td = ts.NewTask();
             td.RegistrationInfo.Description = L.T("FilesBackup 定期バックアップタスク");
 
@@ -51,7 +75,11 @@ namespace FilesBackup.Services
                     break;
 
                 case "起動時":
-                    td.Triggers.Add(new BootTrigger());
+                    // 保存済みの設定名は互換のため「起動時」のまま。実際は、このユーザーのサインイン時に実行する。
+                    // BootTrigger は登録に管理者権限が必要で、タスクも「ユーザーがサインインしているときだけ実行」なので
+                    // サインイン前の OS 起動時には開始できない（設定・ログはユーザーごとの場所にあるため、サインイン前に動かす意味も無い）
+                    td.Principal.LogonType = TaskLogonType.InteractiveToken;
+                    td.Triggers.Add(new LogonTrigger { UserId = CurrentUserName() });
                     break;
 
                 default:
@@ -59,7 +87,7 @@ namespace FilesBackup.Services
             }
 
             td.Actions.Add(new ExecAction(exePath, "auto", null));
-            ts.RootFolder.RegisterTaskDefinition(TaskName, td);
+            return td;
         }
 
         /// <summary>
@@ -70,6 +98,68 @@ namespace FilesBackup.Services
         {
             DateTime today = now.Date + time;
             return today <= now ? today.AddDays(1) : today;
+        }
+
+        private static string CurrentUserName()
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            return id.Name;
+        }
+
+        /// <summary>
+        /// 登録済みのタスクが別のユーザーのものならそのユーザー名を返す（無い・自分のもの・判別できないときは null）。
+        /// 定義を読めないほど権限が違う場合は "?" を返す。
+        /// </summary>
+        private static string? FindOtherUserOwner(TaskService ts, string taskName = TaskName)
+        {
+            var task = ts.FindTask(taskName);
+            if (task == null) return null;
+
+            string? owner;
+            try { owner = task.Definition.Principal.UserId; }
+            catch (UnauthorizedAccessException) { return "?"; }
+
+            using var id = WindowsIdentity.GetCurrent();
+            return IsSameUser(owner, id.Name, id.User?.Value) ? null : owner;
+        }
+
+        /// <summary>
+        /// タスクに登録されているユーザー（DOMAIN\name・name・SID のいずれか）が、現在のユーザーと同じか。
+        /// 登録ユーザーが空など判別できないときは、同じとみなす（従来どおり上書きできる）。
+        /// </summary>
+        public static bool IsSameUser(string? taskUser, string currentName, string? currentSid)
+        {
+            if (string.IsNullOrWhiteSpace(taskUser)) return true;
+            taskUser = taskUser.Trim();
+            if (string.Equals(taskUser, currentName, StringComparison.OrdinalIgnoreCase)) return true;
+            if (currentSid != null && string.Equals(taskUser, currentSid, StringComparison.OrdinalIgnoreCase)) return true;
+
+            // ドメイン（PC 名）の表記ゆれ（"user" と "PC\user"）は、アカウント名だけで比べる。ドメインが違えば別ユーザー
+            string taskAccount = AccountPart(taskUser, out string? taskDomain);
+            string currentAccount = AccountPart(currentName, out string? currentDomain);
+            if (!string.Equals(taskAccount, currentAccount, StringComparison.OrdinalIgnoreCase)) return false;
+            return taskDomain == null || currentDomain == null ||
+                   string.Equals(taskDomain, currentDomain, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string AccountPart(string user, out string? domain)
+        {
+            int slash = user.IndexOf('\\');
+            if (slash < 0) { domain = null; return user; }
+            domain = user[..slash];
+            return user[(slash + 1)..];
+        }
+
+        /// <summary>
+        /// 自動実行のタスクを削除する（スケジュールを解除する）。タスクが無ければ false。
+        /// 登録したユーザー・場所は問わない。確認はアプリ側で行う。
+        /// </summary>
+        public static bool Unregister(string taskName = TaskName)
+        {
+            using var ts = new TaskService();
+            if (ts.FindTask(taskName) == null) return false;
+            ts.RootFolder.DeleteTask(taskName, exceptionOnNotExists: false);
+            return true;
         }
 
         /// <summary>
@@ -87,14 +177,14 @@ namespace FilesBackup.Services
                 ts.RootFolder.DeleteTask(TaskName, exceptionOnNotExists: false);
         }
 
-        public record TaskStatusInfo(bool Exists, DateTime? NextRun, DateTime? LastRun, string RunLevel, string ExecutablePath, string? Error = null);
+        public record TaskStatusInfo(bool Exists, DateTime? NextRun, DateTime? LastRun, string RunLevel, string ExecutablePath, string? Error = null, string? OtherUserOwner = null);
 
-        public static TaskStatusInfo GetStatus()
+        public static TaskStatusInfo GetStatus(string taskName = TaskName)
         {
             try
             {
                 using var ts = new TaskService();
-                var task = ts.FindTask(TaskName);
+                var task = ts.FindTask(taskName);
                 if (task == null)
                     return new TaskStatusInfo(false, null, null, "", "");
 
@@ -103,7 +193,9 @@ namespace FilesBackup.Services
                 // 訳さずに持ち、表示するときに L.T で訳す（言語を切り替えた後も、前の言語のまま残らないように）
                 string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? "最高特権" : "標準権限";
                 string exe = task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path ?? "";
-                return new TaskStatusInfo(true, next, last, level, exe);
+                string? owner = null;
+                try { owner = FindOtherUserOwner(ts, taskName); } catch { }
+                return new TaskStatusInfo(true, next, last, level, exe, OtherUserOwner: owner);
             }
             catch (Exception ex)
             {

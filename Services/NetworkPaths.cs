@@ -30,7 +30,18 @@ namespace FilesBackup.Services
         // 認証が通らないときのエラー
         private static readonly HashSet<int> AuthErrors = new() { 5, 86, 1244, 1326, 1327, 1330, 1331, 1385, 1907, 2242 };
 
-        public static bool IsUnc(string path) => path.StartsWith(@"\\", StringComparison.Ordinal);
+        /// <summary>
+        /// ネットワーク上のパス（\\server\share、\\?\UNC\server\share）か。
+        /// 拡張長のローカルパス（\\?\C:\…、\\.\C:\…）やボリュームのパス（\\?\Volume{…}\）はネットワークではない
+        /// </summary>
+        public static bool IsUnc(string path)
+        {
+            if (!path.StartsWith(@"\\", StringComparison.Ordinal))
+                return false;
+            if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+                return path.AsSpan(4).StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
 
         /// <summary>今のユーザーで見えている割り当て（無ければ null）</summary>
         public static string? GetLiveMapping(char letter)

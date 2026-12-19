@@ -43,7 +43,7 @@ namespace FilesBackup.Services
             d["実行頻度"] = "Frequency";
             d["毎日"] = "Daily";
             d["毎週"] = "Weekly";
-            d["PC の起動時"] = "At PC startup";
+            d["サインイン時"] = "At sign-in";
             d["登録状況"] = "Registration";
             d["次回"] = "Next";
             d["前回"] = "Last";
