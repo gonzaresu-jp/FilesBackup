@@ -1080,15 +1080,7 @@ namespace FilesBackup
         private bool SaveTasks(bool showMessage)
         {
             // 空の設定・重複・コピー元とコピー先が同じものは保存しない
-            var cleaned = new List<BackupTask>();
-            foreach (var t in _tasks)
-            {
-                if (string.IsNullOrWhiteSpace(t.Source) || string.IsNullOrWhiteSpace(t.Destination)) continue;
-                if (string.Equals(t.Source, t.Destination, StringComparison.OrdinalIgnoreCase)) continue;
-                if (cleaned.Any(c => c.Source.Equals(t.Source, StringComparison.OrdinalIgnoreCase) &&
-                                     c.Destination.Equals(t.Destination, StringComparison.OrdinalIgnoreCase))) continue;
-                cleaned.Add(new BackupTask { Source = t.Source, Destination = t.Destination });
-            }
+            var cleaned = ConfigStore.CleanTasks(_tasks);
 
             var errors = BackupManager.FindConfigErrors(cleaned);
             if (errors.Count > 0)
@@ -1113,6 +1105,7 @@ namespace FilesBackup
             _tasksDirty = false;
             bannerUnsaved.Visible = false;
             btnTaskSave.Highlighted = false;
+            UpdateArchiveTargets();   // 「暗号化アーカイブ」の対象の表示を、保存した内容に合わせる
 
             if (_page == "backup")
             {
@@ -2570,10 +2563,10 @@ namespace FilesBackup
                 return;
             }
 
+            List<string> needReentry;
             try
             {
-                if (tglMachine.Checked) AppPaths.EnableMachineMode();
-                else AppPaths.DisableMachineMode();
+                needReentry = tglMachine.Checked ? AppPaths.EnableMachineMode() : AppPaths.DisableMachineMode();
             }
             catch (Exception ex)
             {
@@ -2581,6 +2574,11 @@ namespace FilesBackup
                 ShowError(L.T("切り替えに失敗しました"), ex);
                 return;
             }
+
+            // 暗号化し直せなかった（別のユーザーが作ったなど）パスワードは空にしてあるので、再入力してもらう
+            if (needReentry.Count > 0)
+                MessageBox.Show(L.F("次のパスワードは引き継げませんでした。再起動後に「設定」で入力し直してください。\n\n{0}", string.Join("\n", needReentry)),
+                    L.T("管理者運用モード"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
             RestartApp(elevated: false);
         }
@@ -2767,6 +2765,8 @@ namespace FilesBackup
 
             try
             {
+                // 注意: elevated: false でも、管理者として動いているプロセスから起動した子プロセスは
+                // 昇格したトークンを引き継ぐため、標準権限には戻らない（標準権限のプロセスから呼んだときだけ標準権限になる）
                 var psi = new ProcessStartInfo(PackageInfo.LaunchPath, Program.RestartArg) { UseShellExecute = true };
                 if (elevated) psi.Verb = "runas";
                 Process.Start(psi);
