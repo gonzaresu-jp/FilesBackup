@@ -48,13 +48,15 @@ FilesBackup は、Windows PC のフォルダを定期的にバックアップす
 フォルダを定期的に差分バックアップ。NAS・世代管理・復元・失敗の通知に対応した、シンプルな Windows 用バックアップ アプリです。
 ```
 
-### このバージョンの新機能 (What's new in this version) — 3.0.0
+### このバージョンの新機能 (What's new in this version) — 3.0.1
 
 ```
-Microsoft Store での配布を始めました。
-・アップデートは Microsoft Store から自動で配信されます
-・.NET ランタイムを含めたので、別にインストールする必要はありません（x64 / ARM64 対応）
-・GitHub で配布していた版の設定・履歴は、初回起動時に自動で引き継ぎます。スケジュールを使っていた場合は、「スケジュールを保存」をもう一度押してください
+不具合の修正と、スケジュール・通知の改善です。
+・スケジュールの「PC の起動時」を「サインイン時」に改めました。以前の版で「PC の起動時」を使っていた場合は、「スケジュールを保存」をもう一度押してください
+・スケジュール画面に「スケジュールを解除」を追加しました
+・失敗の通知メールを送れなかったときは、あとで送り直すようにしました
+・コピーの途中で失敗・中止しても、既存のバックアップや前の版が壊れないようにしました
+・ミラーモード、暗号化アーカイブ、復元、除外設定などの不具合を修正しました
 ```
 
 ### 製品の機能 (Product features, up to 7, each ≤ 200 chars)
@@ -116,13 +118,15 @@ Note: don't rely on a single tool for important data. Mirror mode deletes files 
 Scheduled incremental folder backups for Windows, with NAS support, versioning and restore, and failure notifications.
 ```
 
-### What's new in this version — 3.0.0
+### What's new in this version — 3.0.1
 
 ```
-FilesBackup is now available from the Microsoft Store.
-- Updates are delivered automatically through the Microsoft Store
-- The .NET runtime is included, so nothing else needs to be installed (x64 and ARM64)
-- Settings and history from the GitHub version are carried over on first start. If you used a schedule, click "Save schedule" again
+Bug fixes and improvements to schedules and notifications.
+- The "At PC startup" schedule is now "At sign-in". If you used "At PC startup" in an earlier version, click "Save schedule" again
+- Added "Remove schedule" to the Schedule page
+- Failure notification emails that could not be sent are now retried later
+- A failed or cancelled copy no longer damages existing backups or previous versions
+- Fixed issues in mirror mode, encrypted archives, restore, exclusions and more
 ```
 
 ### Product features (up to 7, each ≤ 200 chars)
