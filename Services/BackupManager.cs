@@ -713,7 +713,10 @@ namespace FilesBackup.Services
             var mirrorDirs = new List<string>();
             bool stoppedForSpace = false;
             bool aborted = false;   // 途中で接続が切れた
-            int rootEntries = 0;
+            // ミラーの安全策で「コピー元が空か」を判定する件数（#22）。除外設定・常に除外されるもの
+            // （System Volume Information・$RECYCLE.BIN など）に当たるファイルは数えない。
+            // 読めなかったフォルダの中は数えない（そのフォルダに対応するコピー先はもともと削除しない）
+            int sourceFiles = 0;
 
             // 世代管理：上書き・削除する前のファイルを移す先（この実行の日時のフォルダ）
             string? versionDir = Options.KeepVersions && !dryRun
@@ -818,14 +821,6 @@ namespace FilesBackup.Services
                         continue;   // 読めなかったフォルダは、ミラーでも削除対象にしない
                     }
 
-                    // ミラーの安全策で「コピー元が空か」を判定する件数。空のドライブにも Windows が作る
-                    // System Volume Information・$RECYCLE.BIN など、除外されてコピーしないものは数えない
-                    if (isRoot)
-                    {
-                        var probe = new Counters();
-                        rootEntries = files.Count(f => !IsFileExcluded(f, probe)) + dirs.Count(d => !IsDirExcluded(d, probe, log: false));
-                    }
-
                     // コピー先の同じフォルダを一度だけ読む（ファイルごとに問い合わせない）
                     Dictionary<string, FileInfo>? dstFiles = null;
                     DirectoryInfo[]? dstDirs = null;
@@ -889,6 +884,7 @@ namespace FilesBackup.Services
                             c.Skipped++;
                             continue;
                         }
+                        sourceFiles++;
 
                         // オンラインのみのファイルは、読むとダウンロードが始まるので既定ではスキップする
                         if (!Options.DownloadOnlineOnlyFiles && IsOnlineOnly(file.Attributes))
@@ -1091,10 +1087,12 @@ namespace FilesBackup.Services
                 // ---- ミラー削除（コピーが最後まで成功した場合のみ）----
                 if (mirror && !stoppedForSpace && !aborted)
                 {
-                    if (rootEntries == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
+                    // コピー対象のファイルが1件も無ければ削除しない（空フォルダだけのコピー元も含む）。
+                    // 意図的に空のフォルダをミラーしたい場合も、削除が行われないだけで安全側に倒す
+                    if (sourceFiles == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
                     {
-                        Logger.Warn(L.F("コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}", src));
-                        RecordError(L.F("コピー元が空のためミラー削除を中止: {0}", src));
+                        Logger.Warn(L.F("コピー元にコピー対象のファイルが無いため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}", src));
+                        RecordError(L.F("コピー元にコピー対象のファイルが無いためミラー削除を中止: {0}", src));
                         c.Errors++;
                     }
                     else

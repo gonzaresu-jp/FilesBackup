@@ -265,7 +265,7 @@ namespace FilesBackup
                 c.Dispose();
             }
             _views.Clear();
-            _unsavedInputChecks.Clear();
+            _unsavedInput.Clear();
 
             BackColor = Theme.Side;
             ForeColor = Theme.Text;
@@ -325,7 +325,7 @@ namespace FilesBackup
         {
             if (!_uiBuilt || IsBusy || Visible || _screenshotDir != null) return;
             // 「通知」「暗号化アーカイブ」に保存していない入力（SMTP の設定・パスワードなど）があれば、消さないよう画面を残す
-            if (HasUnsavedInput()) return;
+            if (_unsavedInput.HasUnsavedInput) return;
 
             CaptureScheduleUi();
             SuspendLayout();
@@ -335,7 +335,7 @@ namespace FilesBackup
                 c.Dispose();
             }
             _views.Clear();
-            _unsavedInputChecks.Clear();
+            _unsavedInput.Clear();
             _uiBuilt = false;
             ResumeLayout(false);
 
@@ -343,17 +343,16 @@ namespace FilesBackup
         }
 
         /// <summary>画面にある、保存していない入力の確認（「通知」「暗号化アーカイブ」の画面が登録する）</summary>
-        private readonly List<Func<bool>> _unsavedInputChecks = new();
+        private readonly UnsavedInputGuard _unsavedInput = new();
 
-        private bool HasUnsavedInput()
-        {
-            foreach (var check in _unsavedInputChecks)
-            {
-                try { if (check()) return true; }
-                catch (ObjectDisposedException) { }
-            }
-            return false;
-        }
+        /// <summary>
+        /// テーマ・言語の切り替えは画面を作り直すため、保存していない入力（「通知」「暗号化アーカイブ」）は消える。
+        /// その場合は確認し、切り替えてよければ true（入力が無ければ確認しない）
+        /// </summary>
+        private bool ConfirmDiscardUnsavedInput() =>
+            _unsavedInput.ConfirmDiscard(() =>
+                MessageBox.Show(L.T("「通知」または「暗号化アーカイブ」に保存していない入力があります。テーマや言語を切り替えると、入力した内容は消えます。切り替えますか？"),
+                    L.T("確認"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
 
         private void AddView(string key, Control view)
         {
@@ -759,8 +758,10 @@ namespace FilesBackup
 
         private void ToggleTheme()
         {
-            if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。")))
+            if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。")) ||
+                !ConfirmDiscardUnsavedInput())
             {
+                // 実行中、または保存していない入力を残すために中止した場合は、
                 // 「設定」→「一般」のダークモードのスイッチを、今の表示に戻す
                 if (tglDark != null && !tglDark.IsDisposed && tglDark.Checked != Theme.IsDark) tglDark.Checked = Theme.IsDark;
                 return;
@@ -2454,6 +2455,13 @@ namespace FilesBackup
                 if (cmbLanguage.SelectedIndex < 0 || languageValues[cmbLanguage.SelectedIndex] == _appSettings.Language) return;
                 // 実行中は切り替えない。選択を元に戻し、設定も保存しない（次回の起動で言語が変わらないように）
                 if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。")))
+                {
+                    int current = Array.IndexOf(languageValues, _appSettings.Language);
+                    cmbLanguage.SelectedIndex = current >= 0 ? current : 0;
+                    return;
+                }
+                // 保存していない入力が消えるのを止めた場合も、選択を元に戻し、設定も保存しない
+                if (!ConfirmDiscardUnsavedInput())
                 {
                     int current = Array.IndexOf(languageValues, _appSettings.Language);
                     cmbLanguage.SelectedIndex = current >= 0 ? current : 0;

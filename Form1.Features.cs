@@ -187,7 +187,7 @@ namespace FilesBackup
             (string Host, string Port, bool Ssl, string User, string From, string To) MailInputs() =>
                 (inHost.Value.Trim(), inPort.Value.Trim(), tglSsl.Checked, inUser.Value.Trim(), inFrom.Value.Trim(), inTo.Value.Trim());
             (string, string, bool, string, string, string)? mailBaseline = null;
-            _unsavedInputChecks.Add(() =>
+            _unsavedInput.Register(() =>
                 !inHost.IsDisposed && mailBaseline is { } b && (inPass.Value.Length > 0 || !b.Equals(MailInputs())));
 
             bool Save(bool showMessage)
@@ -327,7 +327,7 @@ namespace FilesBackup
             (bool Enabled, string Folder, int Interval, int Keep) ArchiveInputs() =>
                 (tglEnabled.Checked, inFolder.Value.Trim(), cmbInterval.SelectedIndex, cmbKeep.SelectedIndex);
             (bool, string, int, int)? archiveBaseline = null;
-            _unsavedInputChecks.Add(() =>
+            _unsavedInput.Register(() =>
                 !inFolder.IsDisposed && archiveBaseline is { } b &&
                 (inPass.Value.Length > 0 || inPass2.Value.Length > 0 || !b.Equals(ArchiveInputs())));
 

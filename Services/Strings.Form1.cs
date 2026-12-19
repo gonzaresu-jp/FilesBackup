@@ -73,6 +73,7 @@ namespace FilesBackup.Services
 
             d["バックアップまたはアップデートの実行中は表示を切り替えられません。"] = "You can't switch the appearance while a backup or update is running.";
             d["確認"] = "Confirm";
+            d["「通知」または「暗号化アーカイブ」に保存していない入力があります。テーマや言語を切り替えると、入力した内容は消えます。切り替えますか？"] = "There are unsaved entries in Notifications or Encrypted archive. Changing the theme or language will discard them. Change anyway?";
 
             // 概要
             d["設定を上から順に実行します。左の一覧から設定を選ぶと編集できます。"] = "Runs the jobs from top to bottom. Select a job on the left to edit it.";

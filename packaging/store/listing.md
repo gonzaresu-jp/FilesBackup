@@ -18,7 +18,7 @@ Text to paste into the Store listing in Partner Center.
 ### 説明 (Description)
 
 ```
-FilesBackup は、Windows PC のフォルダを定期的にバックアップするためのアプリです。コピー元からコピー先へ、新しいファイル・更新されたファイルだけをコピーする差分バックアップで、毎日・毎週・起動時に自動で実行できます。
+FilesBackup は、Windows PC のフォルダを定期的にバックアップするためのアプリです。コピー元からコピー先へ、新しいファイル・更新されたファイルだけをコピーする差分バックアップで、毎日・毎週・サインイン時に自動で実行できます。
 
 コピー先のファイルはそのまま開けるので、特別なソフトがなくても中身を確認できます。
 
@@ -61,7 +61,7 @@ FilesBackup は、Windows PC のフォルダを定期的にバックアップす
 
 ### 製品の機能 (Product features, up to 7, each ≤ 200 chars)
 
-1. `新しいファイル・更新されたファイルだけをコピーする差分バックアップを、毎日・毎週・起動時に自動で実行`
+1. `新しいファイル・更新されたファイルだけをコピーする差分バックアップを、毎日・毎週・サインイン時に自動で実行`
 2. `上書き・削除する前のファイルを世代として残し、ファイルやフォルダ単位で元の場所や別のフォルダに復元`
 3. `コピー元に無いファイルをコピー先から消すミラーモード（安全のための確認つき）`
 4. `NAS とネットワークドライブに対応。接続を待って再開し、NAS で使えない名前も変換して保存`
@@ -88,7 +88,7 @@ NAS
 ### Description
 
 ```
-FilesBackup backs up folders on your Windows PC on a schedule. It copies only new and changed files from a source to a destination (incremental backup), and can run automatically every day, every week or at startup.
+FilesBackup backs up folders on your Windows PC on a schedule. It copies only new and changed files from a source to a destination (incremental backup), and can run automatically every day, every week or at sign-in.
 
 Backed-up files are plain files you can open without special software.
 
@@ -131,7 +131,7 @@ Bug fixes and improvements to schedules and notifications.
 
 ### Product features (up to 7, each ≤ 200 chars)
 
-1. `Incremental backups that copy only new and changed files, run automatically every day, every week or at startup`
+1. `Incremental backups that copy only new and changed files, run automatically every day, every week or at sign-in`
 2. `Keeps previous versions before overwriting or deleting, and restores files or folders to the original or another location`
 3. `Mirror mode that removes files no longer in the source, with safety checks`
 4. `Works with NAS and network drives: waits for the connection, resumes after drops, and renames files a NAS can't store`
