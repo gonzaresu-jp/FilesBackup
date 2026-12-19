@@ -27,13 +27,29 @@ namespace FilesBackup.Models
         public string MailTo { get; set; } = "";
     }
 
-    /// <summary>通知済みの状態（同じ失敗を何度も知らせないため）。ログのフォルダに保存する</summary>
+    /// <summary>
+    /// 通知済みの状態（同じ失敗を何度も知らせないため）。ログのフォルダに保存する。
+    /// Windows の通知とメールは別々に記録する（メールが送れなかったときに、通知済みとして失われないように）。
+    /// </summary>
     public class AlertState
     {
-        /// <summary>知らせた失敗の回（履歴の日時）</summary>
+        /// <summary>状態ファイルの形式。0 は通知とメールを区別していなかった以前の版</summary>
+        public const int CurrentVersion = 1;
+        public int StateVersion { get; set; }
+
+        /// <summary>Windows の通知で知らせた失敗の回（履歴の日時）</summary>
         public DateTime? LastAlertedRun { get; set; }
 
-        /// <summary>「しばらく成功していない」を最後に知らせた日</summary>
+        /// <summary>「しばらく成功していない」を Windows の通知で最後に知らせた日</summary>
         public DateTime? LastStaleAlert { get; set; }
+
+        /// <summary>メールを送れた失敗の回（履歴の日時）</summary>
+        public DateTime? LastEmailedRun { get; set; }
+
+        /// <summary>「しばらく成功していない」のメールを最後に送れた日</summary>
+        public DateTime? LastStaleEmail { get; set; }
+
+        /// <summary>メールの送信に最後に失敗した日時（しばらく間をあけて再送するため）。送れたら消す</summary>
+        public DateTime? LastEmailFailure { get; set; }
     }
 }

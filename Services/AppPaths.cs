@@ -1,4 +1,5 @@
 ﻿using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 
 namespace FilesBackup.Services
@@ -150,8 +151,10 @@ namespace FilesBackup.Services
         /// <summary>
         /// 管理者運用モードにする（管理者権限が必要）。
         /// 今のユーザーの設定と履歴を %ProgramData% にコピーし、ログと履歴は標準権限の自動実行からも書けるようにする。
+        /// 設定内のパスワード（DPAPI）は、この PC 共通（LocalMachine）で暗号化し直す。
+        /// 戻り値は、復号できず再入力が必要なパスワード（表示用の名前）。
         /// </summary>
-        public static void EnableMachineMode()
+        public static List<string> EnableMachineMode()
         {
             string machineConfig = Path.Combine(MachineDataDir, "Config");
             string machineLogs = Path.Combine(MachineDataDir, "Logs");
@@ -169,6 +172,10 @@ namespace FilesBackup.Services
                 if (File.Exists(from))
                     File.Copy(from, Path.Combine(machineConfig, name), overwrite: true);
             }
+
+            // 通知メール・暗号化アーカイブのパスワードは、ユーザー単位（CurrentUser）の暗号化のままだと
+            // 自動実行など別のアカウントから復号できないので、コピーした側を PC 単位（LocalMachine）に作り直す
+            var needReentry = SecretsMigration.ReprotectConfigDir(machineConfig, DataProtectionScope.LocalMachine);
 
             string userHistory = Path.Combine(UserDataDir, "history.json");
             if (!File.Exists(machineHistory))
@@ -191,6 +198,7 @@ namespace FilesBackup.Services
             AllowUsersToModifyFile(machineHistory);
 
             File.WriteAllText(MachineModeFlagPath, L.T("FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"));
+            return needReentry;
         }
 
         private static readonly SecurityIdentifier UsersSid = new(WellKnownSidType.BuiltinUsersSid, null);
@@ -216,8 +224,12 @@ namespace FilesBackup.Services
                           UsersSid.Equals(r.IdentityReference) &&
                           (r.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify);
 
-        /// <summary>管理者運用モードをやめる（管理者権限が必要）。共通の設定を今のユーザーの保存先にコピーして戻す。</summary>
-        public static void DisableMachineMode()
+        /// <summary>
+        /// 管理者運用モードをやめる（管理者権限が必要）。共通の設定を今のユーザーの保存先にコピーして戻す。
+        /// 設定内のパスワード（DPAPI）は、今のユーザー（CurrentUser）で暗号化し直す。
+        /// 戻り値は、復号できず再入力が必要なパスワード（表示用の名前）。
+        /// </summary>
+        public static List<string> DisableMachineMode()
         {
             string machineConfig = Path.Combine(MachineDataDir, "Config");
             string userConfig = Path.Combine(UserDataDir, "Config");
@@ -230,7 +242,11 @@ namespace FilesBackup.Services
                     File.Copy(from, Path.Combine(userConfig, name), overwrite: true);
             }
 
+            // PC 単位（LocalMachine）のままだと、この PC の誰でも復号できてしまうので、ユーザー単位に作り直す
+            var needReentry = SecretsMigration.ReprotectConfigDir(userConfig, DataProtectionScope.CurrentUser);
+
             File.Delete(MachineModeFlagPath);
+            return needReentry;
         }
     }
 }

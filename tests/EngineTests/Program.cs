@@ -5,10 +5,16 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using FilesBackup.Models;
 using FilesBackup.Services;
+using BootTrigger = Microsoft.Win32.TaskScheduler.BootTrigger;
+using DailyTrigger = Microsoft.Win32.TaskScheduler.DailyTrigger;
+using LogonTrigger = Microsoft.Win32.TaskScheduler.LogonTrigger;
+using TaskLogonType = Microsoft.Win32.TaskScheduler.TaskLogonType;
+using TaskRunLevel = Microsoft.Win32.TaskScheduler.TaskRunLevel;
+using TaskService = Microsoft.Win32.TaskScheduler.TaskService;
 
 namespace EngineTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _failures;
     private static string _root = "";
@@ -62,7 +68,13 @@ internal static class Program
             ("複合拡張子の除外・名前変換の衝突回避と件数カウント", IgnoreAndSafeNamesFixes),
             ("速さの上限・定期検証・使用中のファイル", SpeedScrubAndLocked),
             ("暗号化アーカイブ", EncryptedArchive),
+            ("設定の保存でアーカイブ指定・実行時刻が消えない（#21）", TaskSaveKeepsAllFields),
+            ("管理者運用モードの切り替えでパスワードを暗号化し直す（#29）", MachineModeSecretsMigration),
             ("失敗の通知の判定", Alerts),
+            ("失敗の通知：失敗後の停止・メールの再送・状態保存・排他", AlertStaleAndDelivery),
+            ("メール設定の検証（ポート 465・送信元・宛先・パスワード）", EmailValidation),
+            ("自動実行：終了コードと起動時の例外の記録", AutoRunExitCodeAndFailureRecord),
+            ("スケジュール：サインイン時・解除・別ユーザー", SchedulerLogonUnregisterAndOwner),
             ("復元", Restore),
             ("英語の対応表", EnglishStrings),
             ("ミラー：ドライブ直下のシステムフォルダだけなら空とみなす", MirrorEmptyDriveRoot),
@@ -78,6 +90,9 @@ internal static class Program
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
             ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
             ("履歴：上書きできない壊れた履歴の控えを実行のたびに増やさない", HistoryCorruptAsideNotPiledUp),
+            ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
+            ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
+            ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
         };
 
         foreach (var (name, body) in tests)
@@ -573,6 +588,275 @@ internal static class Program
         Check(AlertService.CheckAndRecord(sendEmail: false) != null, "新しい失敗は改めて知らせる");
         Check(AlertService.BuildBody(h).Contains("最後に成功"), "メールの本文に最後に成功した日時を書く");
         Logger.SaveHistory(new List<BackupResult>());
+    }
+
+    // ================= 失敗の通知・自動実行・スケジュールの修正（issue #31 / #32） =================
+
+    private static BackupResult AlertRun(DateTime when, string status, int errors = 0) => new()
+    {
+        Timestamp = when,
+        Trigger = "auto",
+        Errors = errors,
+        TaskResults = { new TaskResult { Source = "C:\\a", Destination = "Z:\\b", Status = status, Errors = errors } },
+    };
+
+    /// <summary>通知の状態と履歴を空にして、メールの設定を用意する</summary>
+    private static void ResetAlertEnvironment(AlertConfig config)
+    {
+        Logger.SaveHistory(new List<BackupResult>());
+        ConfigStore.SaveAlert(config);
+        string state = AppPaths.AlertStatePath;
+        if (Directory.Exists(state)) Directory.Delete(state, true);
+        if (File.Exists(state)) File.Delete(state);
+        AlertService.ResetSessionForTests();
+    }
+
+    private static AlertConfig MailConfig() => new()
+    {
+        NotifyOnFailure = true,
+        StaleAfterDays = 3,
+        EmailEnabled = true,
+        SmtpHost = "smtp.invalid",
+        MailFrom = "from@example.com",
+        MailTo = "to@example.com",
+    };
+
+    private static void AlertStaleAndDelivery()
+    {
+        var cfg = new AlertConfig { StaleAfterDays = 3 };
+        var now = new DateTime(2026, 12, 10, 12, 0, 0);
+
+        // 1. 直近が失敗のまま、その後まったく実行されない（スケジュール停止・PC の電源オフ）→ 期間を過ぎたら「成功していない」へ移る
+        var stoppedAfterFailure = new List<BackupResult> { AlertRun(now.AddDays(-6), "完了"), AlertRun(now.AddDays(-5), "エラー", 1) };
+        var stopped = AlertService.Evaluate(stoppedAfterFailure, cfg, now);
+        Check(stopped.Level == AlertService.Level.Problem && stopped.Stale && stopped.Title.Contains("6 日間") && stopped.Detail.Contains("最後の実行"),
+            "直近が失敗のまま実行が止まって期間を過ぎたら、「成功していない」の通知に移る");
+        var recentFailure = new List<BackupResult> { AlertRun(now.AddDays(-4), "完了"), AlertRun(now.AddDays(-1), "エラー", 1) };
+        var recent = AlertService.Evaluate(recentFailure, cfg, now);
+        Check(recent.Level == AlertService.Level.Problem && !recent.Stale, "失敗から期間内なら、従来どおり失敗として知らせる");
+        var failingEveryDay = new List<BackupResult> { AlertRun(now.AddDays(-9), "完了"), AlertRun(now.AddDays(-2), "エラー", 1), AlertRun(now.AddHours(-3), "エラー", 1) };
+        Check(!AlertService.Evaluate(failingEveryDay, cfg, now).Stale, "失敗しながら実行が続いている間は、回ごとの失敗の通知に任せる（日次の再通知にしない）");
+        Check(AlertService.Evaluate(stoppedAfterFailure, new AlertConfig { StaleAfterDays = 0 }, now).Stale == false, "期間を「知らせない」にすれば、失敗のままでも日次の通知にしない");
+
+        var originalSender = AlertService.EmailSender;
+        try
+        {
+            int sent = 0;
+            bool failSend = true;
+            AlertService.EmailSender = (c, s, b) => { sent++; if (failSend) throw new IOException("network is down"); };
+            var lockWait = TimeSpan.FromSeconds(3);
+
+            // 2. 送れなかったメールは「送信済み」にならず、間隔をあけて再送する。Windows の通知は 1 回だけ
+            ResetAlertEnvironment(MailConfig());
+            var t0 = DateTime.Now;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var first = AlertService.CheckAndRecord(true, t0, lockWait);
+            var state = ConfigStore.LoadAlertState();
+            Check(first != null && sent == 1, "メールの送信に失敗しても、Windows の通知は出し、メールは 1 回試す");
+            Check(state.LastAlertedRun != null && state.LastEmailedRun == null && state.LastEmailFailure != null,
+                "送れなかったメールは送信済みにしない（通知済みとは別に記録する）");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(10), lockWait) == null && sent == 1,
+                "送信に失敗した直後は再送を試さず、Windows の通知も繰り返さない");
+            failSend = false;
+            var retried = AlertService.CheckAndRecord(true, t0.AddMinutes(31), lockWait);
+            state = ConfigStore.LoadAlertState();
+            Check(sent == 2 && retried == null && state.LastEmailedRun != null && state.LastEmailFailure == null,
+                "間隔をあけると再送し、送れたら送信済みにする（通知は繰り返さない）");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(60), lockWait) == null && sent == 2, "送信済みの失敗は、それ以上送らない");
+
+            // 3. 状態ファイルに書けないときは、メールを送らない（10 分ごとの送り続けを防ぐ）
+            ResetAlertEnvironment(MailConfig());
+            Directory.CreateDirectory(AppPaths.AlertStatePath);   // ファイルの場所をフォルダにして、書き込みを失敗させる
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var unsaved = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(unsaved != null && sent == 0, "通知の状態を保存できないときは、メールを送らない");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(10), lockWait) == null && AlertService.CheckAndRecord(true, t0.AddHours(2), lockWait) == null && sent == 0,
+                "状態を保存できなくても、同じ通知を繰り返さない");
+            Directory.Delete(AppPaths.AlertStatePath, true);
+
+            // 4. 別のプロセスが状態を更新中なら、この回は何もしない（二重送信しない）。空けば通知する
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            using var held = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var holder = new Thread(() =>
+            {
+                using var m = SharedMutex.Open(AlertService.StateLockName);
+                m.WaitOne();
+                held.Set();
+                release.Wait();
+                m.ReleaseMutex();
+            });
+            holder.Start();
+            held.Wait();
+            var blocked = AlertService.CheckAndRecord(true, t0, TimeSpan.FromMilliseconds(200));
+            release.Set();
+            holder.Join();
+            Check(blocked == null && sent == 0, "別のプロセスが状態を更新中なら、通知もメールも送らない");
+            var afterRelease = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(afterRelease != null && sent == 1, "排他が空けば、通知してメールを送る");
+
+            // 5. 以前の版の状態（通知とメールを区別していない）は送信済みとして引き継ぎ、更新直後に同じメールを再送しない
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddMinutes(-1), "エラー", 1));
+            var runTime = Logger.LoadHistory()[^1].Timestamp;
+            ConfigStore.SaveAlertState(new AlertState { LastAlertedRun = runTime });
+            Check(AlertService.CheckAndRecord(true, t0, lockWait) == null && sent == 0, "以前の版で通知済みの失敗は、メールも送信済みとみなす");
+
+            // 6. 止まったままの失敗は、日次の「成功していない」を毎日知らせ直し、メールも毎日送る
+            ResetAlertEnvironment(MailConfig());
+            sent = 0;
+            Logger.AppendHistory(AlertRun(t0.AddDays(-5), "エラー", 1));
+            var day1 = AlertService.CheckAndRecord(true, t0, lockWait);
+            Check(day1 != null && day1.Stale && sent == 1, "失敗のまま止まっていれば、「成功していない」を通知してメールを送る");
+            Check(AlertService.CheckAndRecord(true, t0.AddMinutes(30), lockWait) == null && sent == 1, "同じ日には繰り返さない");
+            var day2 = AlertService.CheckAndRecord(true, t0.AddDays(1), lockWait);
+            Check(day2 != null && day2.Stale && sent == 2, "翌日にも知らせ直す（メールも送る）");
+        }
+        finally
+        {
+            AlertService.EmailSender = originalSender;
+            string state = AppPaths.AlertStatePath;
+            if (Directory.Exists(state)) Directory.Delete(state, true);
+            Logger.SaveHistory(new List<BackupResult>());
+            AlertService.ResetSessionForTests();
+        }
+    }
+
+    private static void EmailValidation()
+    {
+        AlertConfig C(Action<AlertConfig>? edit = null)
+        {
+            var c = new AlertConfig
+            {
+                SmtpHost = "smtp.invalid", SmtpPort = 587, SmtpUser = "user@example.com",
+                MailFrom = "from@example.com", MailTo = "to@example.com",
+            };
+            edit?.Invoke(c);
+            return c;
+        }
+        bool Rejects(AlertConfig c, string messagePart)
+        {
+            try { using var m = AlertService.BuildMessage(c, "s", "b"); return false; }
+            catch (InvalidOperationException ex) { return ex.Message.Contains(messagePart); }
+        }
+        bool Builds(AlertConfig c)
+        {
+            try { using var m = AlertService.BuildMessage(c, "s", "b"); return true; }
+            catch { return false; }
+        }
+
+        Check(Builds(C()), "正しい設定ならメールを組み立てられる");
+        Check(Rejects(C(c => c.SmtpPort = 465), "465"), "ポート 465（最初から TLS）は、タイムアウトを待たずに非対応と分かるエラーにする");
+        Check(Rejects(C(c => c.SmtpPort = 0), "ポート番号") && Rejects(C(c => c.SmtpPort = 70000), "ポート番号"), "範囲外のポート番号を拒否する");
+        Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = ""; }), "送信元"), "認証なしで送信元も空なら、送信元の設定を求める");
+        Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = "AKIAIOSFODNN7EXAMPLE"; }), "メールアドレスの形式"),
+            "ユーザー名がメールアドレスでなく送信元が空なら、分かるエラーにする（SES の IAM キーなど）");
+        Check(Builds(C(c => c.SmtpUser = "AKIAIOSFODNN7EXAMPLE")), "ユーザー名がメールアドレスでなくても、送信元があれば送れる");
+        Check(Builds(C(c => c.SmtpUser = "")), "認証なしの SMTP リレーは、送信元があれば送れる");
+        Check(Rejects(C(c => c.MailTo = "not an address"), "宛先"), "宛先がメールアドレスでなければ拒否する");
+        Check(Rejects(C(c => c.MailTo = " , ; "), "宛先"), "宛先が区切りだけなら拒否する");
+        Check(Builds(C(c => c.MailTo = "a@example.com; b@example.com, c@example.com")), "宛先は、カンマ・セミコロン区切りで複数指定できる");
+
+        bool sendRejected;
+        try { AlertService.SendEmail(C(c => c.SmtpPort = 465), "s", "b"); sendRejected = false; }
+        catch (InvalidOperationException) { sendRejected = true; }
+        Check(sendRejected, "SendEmail は、ポート 465 では接続を試みずに InvalidOperationException にする");
+
+        // パスワード：保存してあるのに復号できないなら、空のパスワードで認証せず、原因が分かるエラーにする
+        bool undecryptable;
+        try { AlertService.ResolvePassword(C(c => c.SmtpPasswordProtected = "bm90LWEtZHBhcGktYmxvYg==")); undecryptable = false; }
+        catch (InvalidOperationException ex) { undecryptable = ex.Message.Contains("復号"); }
+        Check(undecryptable, "復号できないパスワードは、空のパスワードで認証を試みずエラーにする");
+        Check(AlertService.ResolvePassword(C(c => c.SmtpPasswordProtected = Secrets.Protect("pw-123"))) == "pw-123", "保存したパスワードは復号して使う");
+        Check(AlertService.ResolvePassword(C()) == "", "パスワードを保存していなければ空のまま（エラーにしない）");
+        Check(AlertService.ResolvePassword(C(c => { c.SmtpUser = ""; c.SmtpPasswordProtected = "bm90LWEtZHBhcGktYmxvYg=="; })) == "", "認証しない設定では、パスワードの復号を求めない");
+    }
+
+    private static void AutoRunExitCodeAndFailureRecord()
+    {
+        BackupResult R(params string[] statuses)
+        {
+            var r = new BackupResult { Timestamp = DateTime.Now };
+            foreach (var s in statuses) r.TaskResults.Add(new TaskResult { Status = s });
+            return r;
+        }
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "スキップ")) == 0, "成功・スキップだけなら終了コード 0");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了（エラーあり）")) == 0, "ファイル単位のエラーだけなら 0（失敗の通知の既定と同じ。再試行しない）");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "延期")) == 1, "延期があれば 1");
+        Check(AutoRunPolicy.ExitCodeFor(R("エラー")) == 1, "エラーがあれば 1（タスク スケジューラの再試行が働く）");
+        Check(AutoRunPolicy.ExitCodeFor(R("完了", "容量不足")) == 1, "容量不足があれば 1");
+
+        // 起動時の例外：履歴に残らないと、失敗の確認が前回の成功を見て「正常」と判断する
+        ResetAlertEnvironment(new AlertConfig { NotifyOnFailure = true, StaleAfterDays = 3 });
+        try
+        {
+            Logger.AppendHistory(AlertRun(DateTime.Now.AddHours(-2), "完了"));
+            Check(AlertService.CheckAndRecord(false) == null, "（前提）前回が成功なら、通知しない");
+
+            var ex = new InvalidDataException("tasks.json is not valid");
+            Check(AutoRunPolicy.TryRecordFailure(ex, DateTime.Now), "起動時の例外を履歴に記録できる");
+            var notice = AlertService.CheckAndRecord(false);
+            Check(notice != null && notice.Body.Contains("tasks.json is not valid"), "記録した失敗は、失敗の通知（メール含む）の対象になる");
+            Check(AlertService.IsFailed(AutoRunPolicy.CreateFailureRecord(ex, DateTime.Now), new AlertConfig()), "起動時の失敗の記録は、失敗とみなされる");
+        }
+        finally
+        {
+            Logger.SaveHistory(new List<BackupResult>());
+            ResetAlertEnvironment(new AlertConfig());
+        }
+    }
+
+    private static void SchedulerLogonUnregisterAndOwner()
+    {
+        string me = WindowsIdentity.GetCurrent().Name;
+        string? sid = WindowsIdentity.GetCurrent().User?.Value;
+
+        // 別のユーザーの判定（タスク名は PC で共通）
+        Check(SchedulerService.IsSameUser(me, me, sid), "同じユーザー名なら同じユーザー");
+        Check(SchedulerService.IsSameUser(me.ToUpperInvariant(), me, sid), "大文字小文字は区別しない");
+        Check(SchedulerService.IsSameUser(me.Split('\\')[^1], me, sid), "ドメインなしの名前でも同じユーザー");
+        Check(sid != null && SchedulerService.IsSameUser(sid, me, sid), "SID で登録されていても同じユーザー");
+        Check(SchedulerService.IsSameUser(null, me, sid) && SchedulerService.IsSameUser("", me, sid), "登録ユーザーが空なら判別できないので同じ扱い");
+        Check(!SchedulerService.IsSameUser(@"OTHERPC\bob", @"MYPC\alice", "S-1-5-21-1"), "アカウント名が違えば別のユーザー");
+        Check(!SchedulerService.IsSameUser(@"OTHERPC\alice", @"MYPC\alice", "S-1-5-21-1"), "ドメイン（PC 名）が違えば別のユーザー");
+        Check(!SchedulerService.IsSameUser("S-1-5-21-2", @"MYPC\alice", "S-1-5-21-1"), "別の SID は別のユーザー");
+
+        // 「起動時」はサインイン時のトリガーにする（BootTrigger は登録に管理者権限が必要で、サインイン前には開始できない）
+        string exe = Environment.ProcessPath ?? "FilesBackup.exe";
+        var onStart = new ScheduleConfig { Frequency = "起動時", RunWithHighestPrivileges = false, AcPowerOnly = false };
+        using (var ts = new TaskService())
+        {
+            var def = SchedulerService.BuildDefinition(ts, onStart, exe);
+            var logon = def.Triggers.OfType<LogonTrigger>().ToList();
+            Check(logon.Count == 1 && logon[0].UserId == me && !def.Triggers.OfType<BootTrigger>().Any(), "「起動時」は、このユーザーのサインイン時のトリガーで登録する（BootTrigger は使わない）");
+            Check(def.Principal.LogonType == TaskLogonType.InteractiveToken && def.Principal.RunLevel == TaskRunLevel.LUA, "標準権限・サインイン中のユーザーで実行する");
+            var daily = SchedulerService.BuildDefinition(ts, new ScheduleConfig { Frequency = "毎日", Time = new TimeSpan(3, 0, 0) }, exe);
+            Check(daily.Triggers.OfType<DailyTrigger>().Count() == 1, "毎日は従来どおり DailyTrigger");
+        }
+
+        // 登録した自動実行を、アプリから解除（削除）できる。実際のタスク名には触れず、使い捨ての名前で確かめる
+        string name = "FilesBackupTest_" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            SchedulerService.Register(onStart, exe, taskName: name);
+            var status = SchedulerService.GetStatus(name);
+            Check(status.Exists && status.Error == null && status.OtherUserOwner == null, "タスクを登録できる（自分のタスクは別のユーザー扱いにならない）");
+
+            SchedulerService.Register(onStart, exe, taskName: name);   // 自分のタスクの上書きは確認なしで通る
+            Check(SchedulerService.GetStatus(name).Exists, "自分が登録したタスクは、そのまま上書きできる");
+
+            Check(SchedulerService.Unregister(name), "解除するとタスクを削除する");
+            Check(!SchedulerService.GetStatus(name).Exists, "解除後は未登録になる");
+            Check(!SchedulerService.Unregister(name), "未登録のときの解除は何もしない（false）");
+        }
+        finally
+        {
+            try { SchedulerService.Unregister(name); } catch { }
+        }
     }
 
     private static void Restore()
@@ -1602,6 +1886,121 @@ internal static class Program
             Check(runningSeenFromOtherThread, "他から見て実行中");
         }
         Check(!Task.Run(RunLock.IsBackupRunning).Result, "解放後は実行中でない");
+    }
+
+    // ---- #21: 設定を保存すると「暗号化 ZIP でも保存する」が消える ----
+    private static void TaskSaveKeepsAllFields()
+    {
+        var time = new TimeSpan(3, 30, 0);
+        var tasks = new List<BackupTask>
+        {
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = true, ScheduledTime = time },
+            new() { Source = @"C:\b", Destination = @"D:\b" },
+            new() { Source = @"C:\a", Destination = @"D:\a", Archive = false },   // 重複は後のものを除く
+            new() { Source = "", Destination = @"D:\c", Archive = true },            // 空は除く
+            new() { Source = @"C:\d", Destination = @"C:\D", Archive = true },      // コピー元=コピー先は除く
+        };
+
+        var cleaned = ConfigStore.CleanTasks(tasks);
+        Check(cleaned.Count == 2, $"空・重複・同一パスを除く（{cleaned.Count} 件）");
+        Check(cleaned[0].Archive && !cleaned[1].Archive, "Archive を引き継ぐ（保存で false に戻らない）");
+        Check(cleaned[0].ScheduledTime == time && cleaned[1].ScheduledTime == null, "ScheduledTime を引き継ぐ");
+        Check(!ReferenceEquals(cleaned[0], tasks[0]), "元の一覧とは別のオブジェクトにする");
+
+        // 実際に保存して読み直しても残る（他の設定を編集して保存しても、Archive: true の設定は消えない）
+        var backup = ConfigStore.LoadTasks();
+        try
+        {
+            ConfigStore.SaveTasks(cleaned);
+            var loaded = ConfigStore.LoadTasks();
+            Check(loaded.Count == 2 && loaded[0].Archive && loaded[0].ScheduledTime == time && !loaded[1].Archive,
+                "保存して読み直しても Archive と ScheduledTime が残る");
+            loaded[1].Destination = @"D:\b2";   // 別の設定を編集して保存する
+            ConfigStore.SaveTasks(ConfigStore.CleanTasks(loaded));
+            Check(ConfigStore.LoadTasks()[0].Archive, "別の設定を編集して保存しても、他の設定の Archive は false にならない");
+        }
+        finally
+        {
+            ConfigStore.SaveTasks(backup);
+        }
+
+        // 項目を増やしたときの取りこぼし防止：Clone は書き込める全プロパティを複製する
+        var src = new BackupTask();
+        foreach (var prop in typeof(BackupTask).GetProperties().Where(p => p.CanWrite))
+        {
+            object value = prop.PropertyType == typeof(string) ? "x"
+                : prop.PropertyType == typeof(bool) ? true
+                : prop.PropertyType == typeof(TimeSpan?) ? (object)time
+                : throw new NotSupportedException($"BackupTask.{prop.Name} の型（{prop.PropertyType.Name}）のテストを追加してください");
+            prop.SetValue(src, value);
+        }
+        var clone = src.Clone();
+        var diff = typeof(BackupTask).GetProperties().Where(p => p.CanWrite && !Equals(p.GetValue(src), p.GetValue(clone))).Select(p => p.Name).ToList();
+        Check(diff.Count == 0 && !ReferenceEquals(src, clone), $"Clone は全プロパティを複製する（差分: {string.Join(", ", diff)}）");
+    }
+
+    // ---- #29: 管理者運用モードの切り替えで、DPAPI のパスワードを切り替え後のスコープで暗号化し直す ----
+
+    // DPAPI の暗号文には暗号化したスコープが記録されている（先頭から 40 バイト目のフラグの 0x4 が LocalMachine）
+    private static bool IsMachineScoped(string protectedText)
+    {
+        var blob = Convert.FromBase64String(protectedText);
+        return (BitConverter.ToUInt32(blob, 40) & 0x4) != 0;
+    }
+
+    private static void MachineModeSecretsMigration()
+    {
+        string dir = D("secret_mig");
+        string alertPath = Path.Combine(dir, "alert_config.json");
+        string archivePath = Path.Combine(dir, "archive_config.json");
+        var user = System.Security.Cryptography.DataProtectionScope.CurrentUser;
+        var machine = System.Security.Cryptography.DataProtectionScope.LocalMachine;
+
+        string userSmtp = Secrets.Protect("smtp-pass", user);
+        string userArc = Secrets.Protect("arc-pass", user);
+        Check(!IsMachineScoped(userSmtp) && IsMachineScoped(Secrets.Protect("x", machine)), "（前提）暗号文からスコープを判定できる");
+
+        // 通常 → 管理者運用モード（CurrentUser → LocalMachine）
+        ConfigStore.Write(alertPath, new AlertConfig { EmailEnabled = true, SmtpHost = "smtp.example.test", SmtpPort = 2525, SmtpUser = "u", SmtpPasswordProtected = userSmtp, MailTo = "to@example.test" });
+        ConfigStore.Write(archivePath, new ArchiveConfig { Enabled = true, Folder = @"D:\arc", IntervalDays = 3, Keep = 9, PasswordProtected = userArc });
+        var lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        var a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        var z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0, $"復号できるパスワードは再入力不要（{string.Join(" / ", lost)}）");
+        Check(IsMachineScoped(a.SmtpPasswordProtected) && IsMachineScoped(z.PasswordProtected), "切り替え後のスコープ（LocalMachine）で暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "パスワードの中身は変わらない");
+        Check(a.EmailEnabled && a.SmtpHost == "smtp.example.test" && a.SmtpPort == 2525 && a.SmtpUser == "u" && a.MailTo == "to@example.test" &&
+              z.Enabled && z.Folder == @"D:\arc" && z.IntervalDays == 3 && z.Keep == 9, "パスワード以外の設定は変えない");
+
+        // 管理者運用モード → 通常（LocalMachine → CurrentUser）。LocalMachine のまま残さない
+        lost = SecretsMigration.ReprotectConfigDir(dir, user);
+        a = ConfigStore.Read<AlertConfig>(alertPath)!;
+        z = ConfigStore.Read<ArchiveConfig>(archivePath)!;
+        Check(lost.Count == 0 && !IsMachineScoped(a.SmtpPasswordProtected) && !IsMachineScoped(z.PasswordProtected), "通常へ戻すときはユーザー単位（CurrentUser）に暗号化し直す");
+        Check(Secrets.Unprotect(a.SmtpPasswordProtected) == "smtp-pass" && Secrets.Unprotect(z.PasswordProtected) == "arc-pass", "戻したあともパスワードの中身は同じ");
+
+        // 復号できないパスワード（別のユーザー・別の PC で作られたなど）は、使えない暗号文を残さず、再入力が必要な項目として返す
+        string garbage = Convert.ToBase64String(new byte[] { 1, 2, 3, 4 });
+        ConfigStore.Write(alertPath, new AlertConfig { SmtpPasswordProtected = garbage });
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = userArc });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("通知メールの SMTP パスワード") && ConfigStore.Read<AlertConfig>(alertPath)!.SmtpPasswordProtected == "",
+            "復号できない項目は空にして再入力を求める");
+        Check(IsMachineScoped(ConfigStore.Read<ArchiveConfig>(archivePath)!.PasswordProtected), "復号できる項目は、他の項目が失敗しても移行する");
+
+        ConfigStore.Write(archivePath, new ArchiveConfig { PasswordProtected = "!!not-base64!!" });
+        lost = SecretsMigration.ReprotectConfigDir(dir, machine);
+        Check(lost.Count == 1 && lost[0] == L.T("暗号化アーカイブのパスワード"), "暗号化アーカイブ側の復号失敗も報告する");
+
+        // パスワード未設定・ファイルなし・壊れたファイル
+        string empty = D("secret_mig_empty");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && !File.Exists(Path.Combine(empty, "alert_config.json")), "設定ファイルが無ければ何もしない（作らない）");
+        ConfigStore.Write(Path.Combine(empty, "alert_config.json"), new AlertConfig());
+        ConfigStore.Write(Path.Combine(empty, "archive_config.json"), new ArchiveConfig());
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0 && ConfigStore.Read<AlertConfig>(Path.Combine(empty, "alert_config.json"))!.SmtpPasswordProtected == "",
+            "パスワード未設定なら再入力は求めない");
+        File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
+        Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0, "壊れた設定ファイルでも例外にならない");
     }
 
     private static void EnglishStrings()

@@ -57,7 +57,7 @@ namespace FilesBackup.Services
             d["スケジュールを保存"] = "Save schedule";
             d["登録状況"] = "Registration status";
             d["毎週、選んだ曜日に実行します"] = "Runs every week on the selected days";
-            d["PC の起動時に実行します"] = "Runs when the PC starts";
+            d["サインイン時に実行します"] = "Runs when you sign in";
             d["毎日、決まった時刻に実行します"] = "Runs every day at a set time";
             d["曜日を1つ以上選んでください。"] = "Select at least one day.";
             d["入力エラー"] = "Invalid input";
@@ -68,6 +68,19 @@ namespace FilesBackup.Services
             d["（「最高特権で実行する」がオンの場合や、以前のバージョンが管理者として登録したタスクを置き換える場合）\n\n"] = "(This happens when \"Run with highest privileges\" is on, or when replacing a task that an earlier version registered as administrator.)\n\n";
             d["管理者権限が必要です"] = "Administrator rights required";
             d["スケジュールの保存に失敗しました"] = "Failed to save the schedule";
+            d["スケジュールを解除"] = "Remove schedule";
+            d["スケジュールを解除しました。"] = "The schedule was removed.";
+            d["スケジュールを解除できませんでした"] = "Could not remove the schedule";
+            d["タスク スケジューラには登録されていません。"] = "Not registered with Task Scheduler.";
+            d["タスク スケジューラの自動実行（FilesBackupAutoTask）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。"] = "This deletes the automatic run (FilesBackupAutoTask) from Task Scheduler.\nYour time and other settings are kept, so you can register it again with \"Save schedule\".";
+            d["※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。"] = "* This task was registered by another user ({0}). Deleting it also stops that user's automatic backups.";
+            d["※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします"] = "* This task was registered by another user ({0}). Saving will overwrite it";
+            d["タスクの削除に管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを解除」をもう一度押してください。"] = "Deleting the task requires administrator rights. Restart the app as administrator?\nAfter restarting, click \"Remove schedule\" again.";
+            d["この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？"] = "This PC has an automatic backup task registered by another user ({0}).\nOverwriting it stops that user's automatic backups.\n\nOverwrite and register?";
+            d["別のユーザーのタスクがあります"] = "A task from another user exists";
+            d["スケジュールを登録できません"] = "Cannot register the schedule";
+            d["アプリ実行エイリアスが見つかりません。\nWindows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてから、もう一度お試しください。\n（別のアカウントで管理者として昇格して開いている場合は、普段のアカウントでアプリを開いて操作してください）"] = "The app execution alias was not found.\nTurn on FilesBackup in Windows Settings → Apps → Advanced app settings → App execution aliases, then try again.\n(If you opened the app elevated with a different administrator account, open it with your usual account instead.)";
+            d["※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"] = "* The app execution alias was not found. Turn on FilesBackup in Windows Settings → Apps → Advanced app settings → App execution aliases";
             d["タスクの状態を取得できませんでした（{0}）"] = "Could not get the task status ({0})";
             d["タスク スケジューラに未登録です。「スケジュールを保存」で登録されます。"] = "Not registered with Task Scheduler. Click \"Save schedule\" to register.";
             d["登録済み（{0}）　次回: {1}　前回: {2}"] = "Registered ({0})   Next: {1}   Last: {2}";
@@ -76,7 +89,7 @@ namespace FilesBackup.Services
             d["※ 登録されている実行ファイルが、いま開いているものと異なります: {0}"] = "* The registered executable differs from the one currently running: {0}";
             d["最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）"] = "Last backup: {0:yyyy/MM/dd HH:mm} ({1}, {2:N0} copied, {3:N0} errors)";
             d["毎週 {0} {1}"] = "Weekly {0} {1}";
-            d["PC の起動時"] = "At PC startup";
+            d["サインイン時"] = "At sign-in";
             d["毎日 {0}"] = "Daily {0}";
 
             // ---- 除外設定 ----
@@ -238,6 +251,10 @@ namespace FilesBackup.Services
             d["管理者として実行しています"] = "Running as administrator";
             d["標準ユーザーとして実行しています"] = "Running as a standard user";
             d["管理者として再起動"] = "Restart as administrator";
+            d["次のパスワードは引き継げませんでした。再起動後に「設定」で入力し直してください。\n\n{0}"] = "The following passwords could not be carried over. After the restart, enter them again in Settings.\n\n{0}";
+            d["通知メールの SMTP パスワード"] = "SMTP password for notification email";
+            d["暗号化アーカイブのパスワード"] = "Password for encrypted archives";
+            d["設定を読み込めませんでした（パスワードの移行をスキップします）: {0}"] = "Could not read the settings (skipping password migration): {0}";
             d["管理者権限が必要なフォルダのバックアップ、最高特権でのスケジュール登録、管理者運用モードの切り替えに使います"] = "Needed to back up folders that require administrator rights, register a schedule with highest privileges, and switch admin-managed mode";
             d["バージョン情報"] = "About";
             d["バージョン {0}"] = "Version {0}";
