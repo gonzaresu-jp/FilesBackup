@@ -7,13 +7,10 @@ FilesBackup の主な変更を記録します。形式は
 
 ## [Unreleased]
 
+## [3.0.1]
+
 ### 追加
 
-- MIT ライセンス（`LICENSE`）を明記
-- push / Pull Request でビルドと EngineTests を実行する CI
-- Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
-  Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
-- Ko-fi への寄付導線（Sponsor ボタン）
 - スケジュール画面に「スケジュールを解除」を追加（タスク スケジューラのタスクを削除する。時刻などの設定は残る）。README のアンインストール手順どおりに操作できるようにした
 - 別のユーザーが登録した同名のタスクがある PC でスケジュールを保存するときは、上書きの確認を出す
 
@@ -52,9 +49,6 @@ FilesBackup の主な変更を記録します。形式は
 - 除外のワイルドカードで、`Cache/**` や `build/*.o` のような `/` を含む相対のパターンが一致しなかった問題、パターンによって照合が極端に遅くなる問題を修正。ワイルドカード欄の `.env` などのドットファイル名や相対パスが、拡張子やパスに変わってしまう問題を修正（#33）
 - リンクを辿る設定で、ファイルのシンボリックリンクを毎回コピーし直していた問題を修正（#33）
 - 設定のインポートで、スケジュールの不正な値（曜日・時刻・頻度）を検証するようにした。通知・暗号化アーカイブの設定を一時的に読めなかったとき、保存で既存のパスワードを消さないようにした（#33）
-
-### 修正
-
 - バックアップ設定を保存すると、「暗号化 ZIP でも保存する」（`Archive`）と実行時刻（`ScheduledTime`）が消えていた問題（#21）。保存後に「暗号化アーカイブ」の対象の表示も更新する
 - 管理者運用モードを切り替えても、通知メールの SMTP パスワード・暗号化アーカイブのパスワードが切り替え前のスコープ（ユーザー単位 / PC 単位）の暗号化のままだった問題（#29）。切り替え時に新しいスコープで暗号化し直す。復号できないパスワードは空にして、再入力を求める
 - 復元：バックアップ設定を並べ替え・削除・編集した後に復元画面に戻ると、前に読み込んだ一覧のまま別の設定のコピー元へ「元の場所に戻す」ことがあった問題。設定が変わったら一覧を読み込み直し、戻す直前にも設定とコピー先を照らし合わせる。保存していない編集がある設定は「元の場所に戻す」を使えない（「別のフォルダに戻す」は使える）
@@ -69,6 +63,14 @@ FilesBackup の主な変更を記録します。形式は
 - 英語表示で、除外設定の「Choose file」の隣のボタンが「Browse」になる問題、設定の編集画面のカード見出しが「Folder」になる問題、言語を切り替えた後もスケジュールの権限やトレイの警告が前の言語のまま残る問題
 
 ## [3.0.0] - 2026-12-14
+
+### 追加
+
+- MIT ライセンス（`LICENSE`）を明記
+- push / Pull Request でビルドと EngineTests を実行する CI
+- Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
+  Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
+- Ko-fi への寄付導線（Sponsor ボタン）
 
 ### 変更
 
@@ -193,7 +195,8 @@ FilesBackup の主な変更を記録します。形式は
 
 - 初回公開。フォルダの差分コピー、タスク スケジューラへの登録、除外設定
 
-[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.6.0...v3.0.0
 [2.6.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.4.1...v2.5.0
