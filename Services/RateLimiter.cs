@@ -37,11 +37,22 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// 速さを抑えながらコピーする（File.Copy と同じく、属性と日時も写す）。失敗したら作りかけのファイルを消す。
-        /// dst には新しい一時ファイルを指定すること（既存のファイルを直接開いて書き換えない）
+        /// dst には新しい一時ファイルを指定すること（既存のファイルを直接開いて書き換えない）。
+        /// running を渡すと、リセットされている（一時停止中の）間はコピーの途中でも待つ
         /// </summary>
-        public void Copy(string src, string dst, CancellationToken ct)
+        public void Copy(string src, string dst, CancellationToken ct, ManualResetEventSlim? running = null)
         {
             var info = new FileInfo(src);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                // シンボリックリンクは、File.Copy と同じくリンク先の日時・属性を写す（リンク自体の日時ではなく）
+                try
+                {
+                    if (info.LinkTarget != null && info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target && target.Exists)
+                        info = target;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
             bool created = false;   // コピー元を開けなかった場合は、コピー先の既存のファイルに触らない
             try
             {
@@ -54,6 +65,7 @@ namespace FilesBackup.Services
                     int read;
                     while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
                     {
+                        running?.Wait(ct);   // 一時停止中はここで待つ
                         Consume(read, ct);
                         output.Write(buffer, 0, read);
                     }

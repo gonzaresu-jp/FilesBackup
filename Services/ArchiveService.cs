@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using FilesBackup.Models;
 using ICSharpCode.SharpZipLib.Zip;
@@ -16,16 +17,32 @@ namespace FilesBackup.Services
 
         public record ArchiveOutcome(string Source, string? ZipPath, int Files, long Bytes, int Errors, string Message);
 
-        /// <summary>コピー元のパスから、ZIP の名前に使うラベルを作る（D:\Work\資料 → D_Work_資料）</summary>
+        /// <summary>
+        /// コピー元のパスから、ZIP の名前に使うラベルを作る（D:\Work\資料 → D_Work_資料~1a2b3c4d）。
+        /// 末尾の ~xxxxxxxx はコピー元のパスから作る識別子。記号を _ に置き換えたり長い名前を縮めたりしても、
+        /// 別のコピー元（D:\Work\A_B と D:\Work\A B など）が同じ名前にならず、互いの ZIP を上書き・削除しない
+        /// </summary>
         public static string LabelFor(string source)
         {
+            string key = SourceKey(source);
             var sb = new StringBuilder();
-            foreach (char ch in source.TrimEnd('\\', '/'))
+            foreach (char ch in source.Trim().TrimEnd('\\', '/'))
                 sb.Append(char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_');
             string label = sb.ToString().Trim('_');
             while (label.Contains("__")) label = label.Replace("__", "_");
             if (label.Length > 80) label = label[..80];
-            return label.Length == 0 ? "root" : label;
+            if (label.Length == 0) label = "root";
+            string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..8].ToLowerInvariant();
+            return label + "~" + id;
+        }
+
+        /// <summary>同じコピー元かを比べるための形（フルパス・末尾の区切りなし・大文字）</summary>
+        public static string SourceKey(string source)
+        {
+            string s = source.Trim();
+            try { s = Path.GetFullPath(s); } catch { }
+            s = s.TrimEnd('\\', '/');
+            return s.ToUpperInvariant();
         }
 
         /// <summary>このコピー元の ZIP を、新しい順に返す</summary>
@@ -56,7 +73,8 @@ namespace FilesBackup.Services
         /// </summary>
         public static ArchiveOutcome Create(string source, string folder, string password, DateTime now,
                                             Func<FileInfo, bool> includeFile, Func<DirectoryInfo, bool> includeDir,
-                                            CancellationToken ct, Action<string>? status = null, RateLimiter? limiter = null)
+                                            CancellationToken ct, Action<string>? status = null, RateLimiter? limiter = null,
+                                            Action<CancellationToken>? waitWhilePaused = null)
         {
             if (string.IsNullOrEmpty(password))
                 return new ArchiveOutcome(source, null, 0, 0, 1, L.T("暗号化アーカイブのパスワードが設定されていない（または、この PC・ユーザーでは読めない）ため作成しませんでした"));
@@ -66,7 +84,19 @@ namespace FilesBackup.Services
                 return new ArchiveOutcome(source, null, 0, 0, 1, L.F("コピー元が見つかりません: {0}", src));
 
             string outDir = Path.GetFullPath(NetworkPaths.Resolve(folder));
+
+            // 保存先がコピー元の中にあると、前に作った ZIP を次の ZIP に取り込み続けて大きくなっていくため作らない
+            // （保存先、またはコピー元までの途中のフォルダが除外されていれば、ZIP は取り込まれないので作る）
+            bool inside = BackupManager.IsSameOrInside(outDir, src);
+            bool created = inside && !Directory.Exists(outDir);
             Directory.CreateDirectory(outDir);
+            if (inside && !IsOutsideTraversal(outDir, src, includeDir))
+            {
+                if (created)
+                    try { Directory.Delete(outDir); } catch { }
+                return new ArchiveOutcome(source, null, 0, 0, 1,
+                    L.F("暗号化アーカイブの保存先がコピー元の中にあるため作成しませんでした（保存先をコピー元の外にするか、除外してください）: {0}", outDir));
+            }
             string zipPath = Path.Combine(outDir, $"{FilePrefix}{LabelFor(source)}_{now.ToString(StampFormat, CultureInfo.InvariantCulture)}.zip");
             string partial = zipPath + ".partial";
 
@@ -103,43 +133,79 @@ namespace FilesBackup.Services
 
                         foreach (var sub in subDirs)
                         {
-                            if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;   // リンクは辿らない
+                            // リンク（ジャンクション・シンボリックリンク）は辿らない。OneDrive などのクラウドのフォルダは
+                            // リパースポイントでもリンクではないので含める
+                            if (BackupManager.IsLink(sub)) continue;
                             if (includeDir(sub)) stack.Push(sub);
                         }
 
                         foreach (var file in dirFiles)
                         {
                             ct.ThrowIfCancellationRequested();
+                            waitWhilePaused?.Invoke(ct);   // 一時停止中はここで待つ
                             if (!includeFile(file)) continue;
                             string rel = Path.GetRelativePath(src, file.FullName).Replace('\\', '/');
+
+                            // 開けないファイル（使用中・権限なし）は、ZIP に何も書かずにスキップする
+                            FileStream input;
                             try
                             {
-                                using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
-                                var entry = new ZipEntry(ZipEntry.CleanName(rel))
-                                {
-                                    DateTime = file.LastWriteTime,
-                                    Size = file.Length,
-                                    AESKeySize = 256,
-                                    IsUnicodeText = true,
-                                };
-                                zip.PutNextEntry(entry);
-                                int read;
-                                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
-                                {
-                                    limiter?.Consume(read, ct);
-                                    zip.Write(buffer, 0, read);
-                                }
-                                zip.CloseEntry();
-                                files++;
-                                bytes += file.Length;
-                                if (files % 200 == 0) status?.Invoke(L.F("暗号化アーカイブを作成中: {0:N0} 件", files));
+                                input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
                             }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                             {
                                 errors++;
                                 if (errors <= 50)
                                     Logger.Warn(L.F("暗号化アーカイブ: 読み取れないファイルをスキップ: {0} - {1}", file.FullName, ex.Message));
+                                continue;
                             }
+
+                            long written = 0;
+                            Exception? readError = null;
+                            using (input)
+                            {
+                                // 大きさは前もって決めない（一覧を取った後や読んでいる間に大きさが変わっても、読んだ分をそのまま記録する。
+                                // リンクを辿る設定のシンボリックリンクは、一覧の大きさが 0 になるため）
+                                var entry = new ZipEntry(ZipEntry.CleanName(rel))
+                                {
+                                    DateTime = file.LastWriteTime,
+                                    AESKeySize = 256,
+                                    IsUnicodeText = true,
+                                };
+                                zip.PutNextEntry(entry);
+                                while (true)
+                                {
+                                    int read;
+                                    try
+                                    {
+                                        read = input.Read(buffer, 0, buffer.Length);
+                                    }
+                                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                                    {
+                                        readError = ex;   // 読み取りのエラー：このファイルの項目を閉じて続ける
+                                        break;
+                                    }
+                                    if (read == 0) break;
+                                    limiter?.Consume(read, ct);
+                                    // 書き込み（保存先）のエラーは、容量不足・NAS の切断などなので、アーカイブ全体を中止する
+                                    zip.Write(buffer, 0, read);
+                                    written += read;
+                                }
+                                // 読み取りに失敗しても項目は必ず閉じる（閉じずに次へ進むと ZIP 全体が壊れる）
+                                zip.CloseEntry();
+                            }
+
+                            if (readError != null)
+                            {
+                                errors++;
+                                if (errors <= 50)
+                                    Logger.Warn(L.F("暗号化アーカイブ: 読み取りの途中で失敗しました（ZIP 内のこのファイルは不完全です）: {0} - {1}", file.FullName, readError.Message));
+                                continue;
+                            }
+
+                            files++;
+                            bytes += written;
+                            if (files % 200 == 0) status?.Invoke(L.F("暗号化アーカイブを作成中: {0:N0} 件", files));
                         }
                     }
                     zip.Finish();
@@ -158,6 +224,20 @@ namespace FilesBackup.Services
                          (errors > 0 ? L.F(" / 読み取れないファイル {0:N0} 件", errors) : "");
             Logger.Info(msg);
             return new ArchiveOutcome(source, zipPath, files, bytes, errors, msg);
+        }
+
+        /// <summary>コピー元の中のフォルダ dir が、走査で辿られないか（dir 自身か、コピー元までの途中のフォルダが除外・リンク）</summary>
+        private static bool IsOutsideTraversal(string dir, string src, Func<DirectoryInfo, bool> includeDir)
+        {
+            string root = src.TrimEnd('\\', '/');
+            for (var d = new DirectoryInfo(dir); d != null; d = d.Parent)
+            {
+                if (d.FullName.TrimEnd('\\', '/').Length <= root.Length)
+                    return false;   // コピー元まで来た（コピー元自体は対象外にできない）
+                if (BackupManager.IsLink(d) || !includeDir(d))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>残す世代数を超えた古い ZIP を削除する</summary>

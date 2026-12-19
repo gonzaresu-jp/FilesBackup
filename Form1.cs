@@ -2017,8 +2017,9 @@ namespace FilesBackup
             };
         }
 
-        /// <summary>曜日の短い名前（英語では Sun・Mon …）</summary>
+        /// <summary>曜日の短い名前（英語では Sun・Mon …）。手で書き換えた設定などの範囲外の値は "?"</summary>
         private static string DayName(DayOfWeek d) =>
+            !Enum.IsDefined(d) ? "?" :
             L.IsEnglish ? System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.AbbreviatedDayNames[(int)d] : "日月火水木金土"[(int)d].ToString();
 
         private static string FormatDate(DateTime? value) => value?.ToString("yyyy/MM/dd HH:mm") ?? "—";

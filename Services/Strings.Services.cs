@@ -48,6 +48,9 @@
             d["暗号化アーカイブを作成: {0}（{1:N0} 件, {2}）"] = "Created encrypted archive: {0} ({1:N0} files, {2})";
             d[" / 読み取れないファイル {0:N0} 件"] = " / {0:N0} unreadable files";
             d["古い暗号化アーカイブを削除できませんでした: {0} - {1}"] = "Could not delete old encrypted archive: {0} - {1}";
+            d["暗号化アーカイブの保存先がコピー元の中にあるため作成しませんでした（保存先をコピー元の外にするか、除外してください）: {0}"] = "Encrypted archive not created: the archive folder is inside the source (choose a folder outside the source, or exclude it): {0}";
+            d["暗号化アーカイブ: 読み取りの途中で失敗しました（ZIP 内のこのファイルは不完全です）: {0} - {1}"] = "Encrypted archive: reading failed partway (this file is incomplete in the ZIP): {0} - {1}";
+            d["暗号化アーカイブを作りません（コピー元が除外設定に含まれています）: {0}"] = "Encrypted archive not created (the source is excluded by the exclusion settings): {0}";
 
             // BackupManager: validation
             d["設定ファイルが見つかりません"] = "Settings file not found";
@@ -170,6 +173,14 @@
             d["削除失敗 {0}: {1}"] = "Delete failed {0}: {1}";
             d["削除失敗: {0}"] = "Delete failed: {0}";
             d["ジャンクション/シンボリックリンクをスキップ: {0}"] = "Skipped junction/symbolic link: {0}";
+            d["リンク先のファイルが見つかりません: {0}"] = "The link target file was not found: {0}";
+            d["コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"] = "Cannot copy the file because the destination has a folder with the same name (keeping previous versions is off, so it is not moved automatically): {0}";
+            d["コピー先に同じ名前のファイルがあるため、フォルダをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"] = "Cannot copy the folder because the destination has a file with the same name (keeping previous versions is off, so it is not moved automatically): {0}";
+            d["コピー元でファイルとフォルダが入れ替わったため、コピー先の古い方を前の版として保存: {0}"] = "A file and a folder swapped places in the source; kept the old destination item as a previous version: {0}";
+            d["コピー先に同じ名前のフォルダ（リンクまたは除外の対象）があるため、ファイルをコピーできません: {0}"] = "Cannot copy the file because the destination has a folder with the same name that is a link or excluded: {0}";
+            d["コピー先に同じ名前のファイル（リンクまたは除外の対象）があるため、フォルダをコピーできません: {0}"] = "Cannot copy the folder because the destination has a file with the same name that is a link or excluded: {0}";
+            d["コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（ミラーモードではないため、コピー先のフォルダは自動では動かしません）: {0}"] = "Cannot copy the file because the destination has a folder with the same name (not in mirror mode, so the destination folder is not moved automatically): {0}";
+            d["ファイルとフォルダが入れ替わった項目を、前の版に移せませんでした: {0} - {1}"] = "Could not move the item whose file/folder type changed to the previous versions: {0} - {1}";
             d["不明"] = "Unknown";
 
             // ConfigStore
@@ -177,6 +188,12 @@
             d["対応していない形式のバージョンです（SchemaVersion: {0}）。"] = "Unsupported format version (SchemaVersion: {0}).";
             d["バックアップ設定に空の項目があります。"] = "The backup settings contain an empty entry.";
             d["危険な設定が含まれているため読み込めません。"] = "Cannot load the file because it contains unsafe settings.";
+            d["スケジュールの設定が正しくないため読み込めません。"] = "Cannot load the file because the schedule settings are invalid.";
+            d["実行頻度が正しくありません: {0}"] = "Invalid frequency: {0}";
+            d["時刻が正しくありません: {0}"] = "Invalid time: {0}";
+            d["曜日が正しくありません: {0}"] = "Invalid day of the week: {0}";
+            d["毎週の実行に曜日がありません"] = "No day of the week is set for the weekly run";
+            d["設定ファイルを読み込めませんでした: {0} - {1}"] = "Could not read the settings file: {0} - {1}";
 
             // DriveProbe / Logger / NetworkPaths
             d["ネットワーク"] = "Network";
