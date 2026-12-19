@@ -201,7 +201,12 @@ namespace FilesBackup.UI
 
             void Save(Bitmap bmp, string name)
             {
-                using (bmp) bmp.Save(Path.Combine(dir, name), System.Drawing.Imaging.ImageFormat.Png);
+                using (bmp)
+                {
+                    var path = Path.Combine(dir, name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
             }
 
             // タイル（濃い背景いっぱいにロゴ）
@@ -218,7 +223,7 @@ namespace FilesBackup.UI
 
             foreach (int scale in scales)
             {
-                int Px(int v) => (int)Math.Round(v * scale / 100.0);
+                int Px(int v) => (int)Math.Round(v * scale / 100.0, MidpointRounding.AwayFromZero);
                 Save(RenderAppIcon(Px(44)), $"Square44x44Logo.scale-{scale}.png");
                 Save(Tile(Px(150), Px(150), 0.42f), $"Square150x150Logo.scale-{scale}.png");
                 Save(Tile(Px(310), Px(150), 0.42f), $"Wide310x150Logo.scale-{scale}.png");

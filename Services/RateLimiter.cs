@@ -37,6 +37,7 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// 速さを抑えながらコピーする（File.Copy と同じく、属性と日時も写す）。失敗したら作りかけのファイルを消す。
+        /// dst には新しい一時ファイルを指定すること（既存のファイルを直接開いて書き換えない）。
         /// running を渡すと、リセットされている（一時停止中の）間はコピーの途中でも待つ
         /// </summary>
         public void Copy(string src, string dst, CancellationToken ct, ManualResetEventSlim? running = null)
@@ -70,15 +71,41 @@ namespace FilesBackup.Services
                     }
                     output.SetLength(output.Position);
                 }
-                File.SetCreationTimeUtc(dst, info.CreationTimeUtc);
-                File.SetLastWriteTimeUtc(dst, info.LastWriteTimeUtc);
-                File.SetAttributes(dst, info.Attributes & ~(FileAttributes.Compressed | FileAttributes.Encrypted | FileAttributes.SparseFile | FileAttributes.ReparsePoint));
             }
             catch
             {
                 if (created)
                     try { if (File.Exists(dst)) File.Delete(dst); } catch { }
                 throw;
+            }
+
+            // 中身は写し終えている。日時・属性を付けられなくても（NAS・FAT32/exFAT など）、コピーしたファイルは消さない
+            CopyMetadata(info, dst);
+        }
+
+        // コピー先に写す属性。オフライン（クラウドのみ）・ピン留めなど、その場所の状態を表す属性は写さない
+        private const FileAttributes PortableAttributes =
+            FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive | FileAttributes.NotContentIndexed;
+
+        private static void CopyMetadata(FileInfo info, string dst)
+        {
+            try { File.SetCreationTimeUtc(dst, info.CreationTimeUtc); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+
+            try { File.SetLastWriteTimeUtc(dst, info.LastWriteTimeUtc); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Logger.Warn(L.F("更新日時を設定できませんでした: {0} - {1}", dst, ex.Message));
+            }
+
+            try
+            {
+                var attrs = info.Attributes & PortableAttributes;
+                File.SetAttributes(dst, attrs == 0 ? FileAttributes.Normal : attrs);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Logger.Warn(L.F("属性を設定できませんでした: {0} - {1}", dst, ex.Message));
             }
         }
     }

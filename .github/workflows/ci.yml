@@ -35,9 +35,14 @@ jobs:
       - name: Test
         run: dotnet run --project tests/EngineTests -c Release
 
-      - name: Build Store package
+      - name: Build Store packages (x64, ARM64, bundle)
         shell: pwsh
         run: |
-          $msix = pwsh -NoProfile -File packaging/build-msix.ps1 -OutDir "$PWD/artifacts" | Select-Object -Last 1
+          foreach ($arch in 'x64', 'arm64') {
+            pwsh -NoProfile -File packaging/build-msix.ps1 -Arch $arch -OutDir "$PWD/artifacts"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          pwsh -NoProfile -File packaging/build-bundle.ps1 -InDir "$PWD/artifacts"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path $msix)) { throw "The .msix package was not created" }
+          $bundle = Get-ChildItem artifacts -Filter '*.msixbundle'
+          if ($bundle.Count -ne 1) { throw "Expected exactly one .msixbundle, found $($bundle.Count)" }
