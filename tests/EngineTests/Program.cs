@@ -77,6 +77,7 @@ internal static class Program
             ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
             ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
+            ("履歴：上書きできない壊れた履歴の控えを実行のたびに増やさない", HistoryCorruptAsideNotPiledUp),
         };
 
         foreach (var (name, body) in tests)
@@ -961,6 +962,42 @@ internal static class Program
         {
             Logger.KeepHistoryFileInPlace = false;
             try { File.Delete(AppPaths.HistoryPath); } catch { }
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static void HistoryCorruptAsideNotPiledUp()
+    {
+        var saved = Logger.LoadHistory();
+        Logger.KeepHistoryFileInPlace = true;   // 管理者運用モードと同じ書き方
+        try
+        {
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            // 読めるが上書きできない状態にする
+            File.SetAttributes(AppPaths.HistoryPath, File.GetAttributes(AppPaths.HistoryPath) | FileAttributes.ReadOnly);
+
+            for (int i = 0; i < 3; i++)
+            {
+                Logger.AppendHistory(new BackupResult { Timestamp = DateTime.Now, Trigger = "manual" });
+                if (i < 2) Thread.Sleep(1100);   // 控えの名前は秒単位なので、別の名前になるよう間を空ける
+            }
+            Check(Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*").Length == 0, "上書きできない壊れた履歴に繰り返し追記しても控えが増えない");
+            Check(File.ReadAllText(AppPaths.HistoryPath).Contains("broken json"), "上書きできない壊れた履歴はそのまま残す");
+        }
+        finally
+        {
+            Logger.KeepHistoryFileInPlace = false;
+            try
+            {
+                File.SetAttributes(AppPaths.HistoryPath, File.GetAttributes(AppPaths.HistoryPath) & ~FileAttributes.ReadOnly);
+                File.Delete(AppPaths.HistoryPath);
+            }
+            catch { }
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*"))
+            {
+                try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
+            }
             Logger.SaveHistory(saved);
         }
     }

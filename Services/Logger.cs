@@ -194,7 +194,7 @@ namespace FilesBackup.Services
             WithHistoryLock(write: true, () => SaveHistoryCore(history));
         }
 
-        private static void SaveHistoryCore(List<BackupResult> history)
+        private static bool SaveHistoryCore(List<BackupResult> history)
         {
             try
             {
@@ -237,10 +237,12 @@ namespace FilesBackup.Services
                         try { if (File.Exists(temp)) File.Delete(temp); } catch { }
                     }
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 Warn(L.F("履歴を保存できませんでした: {0}", ex.Message));
+                return false;
             }
         }
 
@@ -297,18 +299,30 @@ namespace FilesBackup.Services
                         {
                             // 管理者運用モードでは、ファイルに付けた書き込み許可を保つため、控えをコピーしてその場で上書きする
                             if (KeepHistoryFileInPlace)
+                            {
+                                // 上書きできない履歴の控えを実行のたびに作らないよう、先に書き込み用に開けるか確かめる（中身は変えない）
+                                using (new FileStream(AppPaths.HistoryPath, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
                                 File.Copy(AppPaths.HistoryPath, aside, overwrite: false);
+                            }
                             else
                                 File.Move(AppPaths.HistoryPath, aside, overwrite: false);
-                            Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
                         }
                         catch (Exception ex)
                         {
                             Warn(L.F("壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}", ex.Message));
                             return;
                         }
-                        history = new();
-                        break;
+
+                        if (SaveHistoryCore(new() { result }))
+                        {
+                            Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
+                        }
+                        else if (KeepHistoryFileInPlace)
+                        {
+                            // 壊れた履歴がそのまま残っているので、次の実行でまた控えを作る。控えが増え続けないよう消しておく
+                            try { File.SetAttributes(aside, FileAttributes.Normal); File.Delete(aside); } catch { }
+                        }
+                        return;
                 }
 
                 history.Add(result);
