@@ -24,6 +24,9 @@ namespace FilesBackup.Services
         /// </summary>
         internal static bool KeepHistoryFileInPlace = AppPaths.IsMachineMode;
 
+        /// <summary>管理者運用モードで履歴ファイルをその場で上書きする処理（テストで書き込み途中の失敗を再現するために差し替える）</summary>
+        internal static Action<string, string> WriteHistoryInPlace = File.WriteAllText;
+
         private static readonly JsonSerializerOptions HistoryJsonOptions = new()
         {
             WriteIndented = true,
@@ -212,7 +215,7 @@ namespace FilesBackup.Services
                 if (KeepHistoryFileInPlace)
                 {
                     // 管理者運用モードでは、置き換えるとファイルに付けた書き込み許可が消えるため、そのまま上書きする
-                    File.WriteAllText(AppPaths.HistoryPath, json);
+                    WriteHistoryInPlace(AppPaths.HistoryPath, json);
                     // ファイルが無くて新しく作った場合（以前の版で許可が消えた場合も）は、標準権限でも書けるよう許可を付け直す
                     try
                     {
@@ -280,6 +283,32 @@ namespace FilesBackup.Services
             }
         }
 
+        /// <summary>2つのファイルの長さと中身が同じか（読めない・無い場合は false）</summary>
+        private static bool HasSameContent(string path1, string path2)
+        {
+            try
+            {
+                using var a = new FileStream(path1, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var b = new FileStream(path2, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (a.Length != b.Length) return false;
+
+                var bufA = new byte[81920];
+                var bufB = new byte[81920];
+                while (true)
+                {
+                    int n = a.ReadAtLeast(bufA, bufA.Length, throwOnEndOfStream: false);
+                    int m = b.ReadAtLeast(bufB, bufB.Length, throwOnEndOfStream: false);
+                    if (n != m) return false;
+                    if (n == 0) return true;
+                    if (!bufA.AsSpan(0, n).SequenceEqual(bufB.AsSpan(0, m))) return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static void AppendHistory(BackupResult result)
         {
             WithHistoryLock(write: true, () =>
@@ -317,9 +346,10 @@ namespace FilesBackup.Services
                         {
                             Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
                         }
-                        else if (KeepHistoryFileInPlace)
+                        else if (KeepHistoryFileInPlace && HasSameContent(AppPaths.HistoryPath, aside))
                         {
-                            // 壊れた履歴がそのまま残っているので、次の実行でまた控えを作る。控えが増え続けないよう消しておく
+                            // 壊れた履歴がそのまま残っているので、次の実行でまた控えを作る。控えが増え続けないよう消しておく。
+                            // 書き込みの途中で失敗して履歴ファイルが変わった（切り詰められた）場合は、元の内容が控えにしか無いので残す
                             try { File.SetAttributes(aside, FileAttributes.Normal); File.Delete(aside); } catch { }
                         }
                         return;
