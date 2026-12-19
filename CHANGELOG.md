@@ -11,11 +11,6 @@ FilesBackup の主な変更を記録します。形式は
 
 ### 追加
 
-- MIT ライセンス（`LICENSE`）を明記
-- push / Pull Request でビルドと EngineTests を実行する CI
-- Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
-  Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
-- Ko-fi への寄付導線（Sponsor ボタン）
 - スケジュール画面に「スケジュールを解除」を追加（タスク スケジューラのタスクを削除する。時刻などの設定は残る）。README のアンインストール手順どおりに操作できるようにした
 - 別のユーザーが登録した同名のタスクがある PC でスケジュールを保存するときは、上書きの確認を出す
 
@@ -68,6 +63,14 @@ FilesBackup の主な変更を記録します。形式は
 - 英語表示で、除外設定の「Choose file」の隣のボタンが「Browse」になる問題、設定の編集画面のカード見出しが「Folder」になる問題、言語を切り替えた後もスケジュールの権限やトレイの警告が前の言語のまま残る問題
 
 ## [3.0.0] - 2026-12-14
+
+### 追加
+
+- MIT ライセンス（`LICENSE`）を明記
+- push / Pull Request でビルドと EngineTests を実行する CI
+- Dependabot（GitHub Actions / NuGet）、セキュリティワークフロー、
+  Issue / Pull Request テンプレート、CONTRIBUTING / SECURITY
+- Ko-fi への寄付導線（Sponsor ボタン）
 
 ### 変更
 
