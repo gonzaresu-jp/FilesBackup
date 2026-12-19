@@ -88,6 +88,8 @@ internal static partial class Program
             ("名前付きミューテックスを同じユーザーで開き直せる", SharedMutexReopen),
             ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
+            ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
+            ("履歴：上書きできない壊れた履歴の控えを実行のたびに増やさない", HistoryCorruptAsideNotPiledUp),
             ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
@@ -1188,6 +1190,98 @@ internal static partial class Program
         }
         finally
         {
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static void HistoryKeepsUsersAccess()
+    {
+        var saved = Logger.LoadHistory();
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        // 同じファイルのまま上書きしたことを確かめる目印（EnableMachineMode が付ける許可とは別の許可）
+        var marker = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        BackupResult Entry(int i) => new() { Timestamp = DateTime.Now.AddMinutes(i - 10), Trigger = "manual" };
+        List<FileSystemAccessRule> ExplicitRules() => new FileInfo(AppPaths.HistoryPath).GetAccessControl()
+            .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().ToList();
+        bool Has(SecurityIdentifier sid, FileSystemRights rights) => ExplicitRules().Any(r =>
+            r.AccessControlType == AccessControlType.Allow && sid.Equals(r.IdentityReference) && (r.FileSystemRights & rights) == rights);
+
+        Logger.KeepHistoryFileInPlace = true;   // 管理者運用モードと同じ書き方
+        try
+        {
+            // 1. 壊れた履歴を作り直しても、EnableMachineMode が付けた許可が残る
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            var info = new FileInfo(AppPaths.HistoryPath);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(marker, FileSystemRights.ReadData, AccessControlType.Allow));
+            info.SetAccessControl(security);
+
+            Logger.AppendHistory(Entry(0));
+            var aside = Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*");
+            Check(aside.Length == 1 && File.ReadAllText(aside[0]).Contains("broken json"), "管理者運用モードでも壊れた履歴は別名で残す");
+            Check(Logger.LoadHistory().Count == 1, "管理者運用モードでも壊れた履歴の代わりに新しく記録する");
+            Check(Has(users, FileSystemRights.Modify), "作り直した履歴ファイルに Users の変更の許可が残る");
+            Check(Has(marker, FileSystemRights.ReadData), "履歴ファイルを置き換えずにその場で上書きする");
+            Logger.AppendHistory(Entry(1));
+            Check(Logger.LoadHistory().Count == 2, "作り直した後も続けて記録できる");
+
+            // 2. 履歴ファイルが無くて新しく作った場合も、標準権限から書けるよう許可を付ける
+            File.Delete(AppPaths.HistoryPath);
+            Logger.AppendHistory(Entry(2));
+            Check(Logger.LoadHistory().Count == 1 && Has(users, FileSystemRights.Modify), "新しく作った履歴ファイルにも Users の変更の許可を付ける");
+
+            // 3. 以前の版で許可が消えていても、次に書いたときに付け直す
+            security = new FileInfo(AppPaths.HistoryPath).GetAccessControl();
+            security.PurgeAccessRules(users);
+            new FileInfo(AppPaths.HistoryPath).SetAccessControl(security);
+            Check(!Has(users, FileSystemRights.Modify), "（準備）Users の許可を外した");
+            Logger.AppendHistory(Entry(3));
+            Check(Logger.LoadHistory().Count == 2 && Has(users, FileSystemRights.Modify), "許可が消えた履歴ファイルに書くと付け直す");
+            foreach (var f in aside) File.Delete(f);
+        }
+        finally
+        {
+            Logger.KeepHistoryFileInPlace = false;
+            try { File.Delete(AppPaths.HistoryPath); } catch { }
+            Logger.SaveHistory(saved);
+        }
+    }
+
+    private static void HistoryCorruptAsideNotPiledUp()
+    {
+        var saved = Logger.LoadHistory();
+        Logger.KeepHistoryFileInPlace = true;   // 管理者運用モードと同じ書き方
+        try
+        {
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*")) File.Delete(f);
+            File.WriteAllText(AppPaths.HistoryPath, "[{ \"broken json");
+            // 読めるが上書きできない状態にする
+            File.SetAttributes(AppPaths.HistoryPath, File.GetAttributes(AppPaths.HistoryPath) | FileAttributes.ReadOnly);
+
+            for (int i = 0; i < 3; i++)
+            {
+                Logger.AppendHistory(new BackupResult { Timestamp = DateTime.Now, Trigger = "manual" });
+                if (i < 2) Thread.Sleep(1100);   // 控えの名前は秒単位なので、別の名前になるよう間を空ける
+            }
+            Check(Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*").Length == 0, "上書きできない壊れた履歴に繰り返し追記しても控えが増えない");
+            Check(File.ReadAllText(AppPaths.HistoryPath).Contains("broken json"), "上書きできない壊れた履歴はそのまま残す");
+        }
+        finally
+        {
+            Logger.KeepHistoryFileInPlace = false;
+            try
+            {
+                File.SetAttributes(AppPaths.HistoryPath, File.GetAttributes(AppPaths.HistoryPath) & ~FileAttributes.ReadOnly);
+                File.Delete(AppPaths.HistoryPath);
+            }
+            catch { }
+            foreach (var f in Directory.GetFiles(AppPaths.DataDir, "history.corrupt-*"))
+            {
+                try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
+            }
             Logger.SaveHistory(saved);
         }
     }

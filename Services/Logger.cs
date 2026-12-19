@@ -16,6 +16,14 @@ namespace FilesBackup.Services
 
         private static readonly object _lock = new();
 
+        /// <summary>
+        /// 履歴ファイルを置き換えず、その場で書き換えるか（管理者運用モード）。
+        /// 管理者運用モードでは EnableMachineMode が履歴ファイルに「Users に変更を許可」を付けている。
+        /// 別のファイルに置き換えるとこの許可が消え、管理者権限のプロセスが書いた後は標準権限の自動実行・手動実行が
+        /// 履歴を書けなくなる（失敗の通知も出なくなる）ため。テストで切り替えられるようにしている
+        /// </summary>
+        internal static bool KeepHistoryFileInPlace = AppPaths.IsMachineMode;
+
         private static readonly JsonSerializerOptions HistoryJsonOptions = new()
         {
             WriteIndented = true,
@@ -186,7 +194,7 @@ namespace FilesBackup.Services
             WithHistoryLock(write: true, () => SaveHistoryCore(history));
         }
 
-        private static void SaveHistoryCore(List<BackupResult> history)
+        private static bool SaveHistoryCore(List<BackupResult> history)
         {
             try
             {
@@ -201,10 +209,19 @@ namespace FilesBackup.Services
                 }
 
                 string json = JsonSerializer.Serialize(history, HistoryJsonOptions);
-                if (AppPaths.IsMachineMode)
+                if (KeepHistoryFileInPlace)
                 {
                     // 管理者運用モードでは、置き換えるとファイルに付けた書き込み許可が消えるため、そのまま上書きする
                     File.WriteAllText(AppPaths.HistoryPath, json);
+                    // ファイルが無くて新しく作った場合（以前の版で許可が消えた場合も）は、標準権限でも書けるよう許可を付け直す
+                    try
+                    {
+                        AppPaths.AllowUsersToModifyFile(AppPaths.HistoryPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        Warn(L.F("履歴ファイルに標準ユーザーの書き込み許可を付けられませんでした: {0}", ex.Message));
+                    }
                 }
                 else
                 {
@@ -220,10 +237,12 @@ namespace FilesBackup.Services
                         try { if (File.Exists(temp)) File.Delete(temp); } catch { }
                     }
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 Warn(L.F("履歴を保存できませんでした: {0}", ex.Message));
+                return false;
             }
         }
 
@@ -278,16 +297,32 @@ namespace FilesBackup.Services
                             $"history.corrupt-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.json");
                         try
                         {
-                            File.Move(AppPaths.HistoryPath, aside, overwrite: false);
-                            Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
+                            // 管理者運用モードでは、ファイルに付けた書き込み許可を保つため、控えをコピーしてその場で上書きする
+                            if (KeepHistoryFileInPlace)
+                            {
+                                // 上書きできない履歴の控えを実行のたびに作らないよう、先に書き込み用に開けるか確かめる（中身は変えない）
+                                using (new FileStream(AppPaths.HistoryPath, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
+                                File.Copy(AppPaths.HistoryPath, aside, overwrite: false);
+                            }
+                            else
+                                File.Move(AppPaths.HistoryPath, aside, overwrite: false);
                         }
                         catch (Exception ex)
                         {
                             Warn(L.F("壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}", ex.Message));
                             return;
                         }
-                        history = new();
-                        break;
+
+                        if (SaveHistoryCore(new() { result }))
+                        {
+                            Warn(L.F("履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}", aside));
+                        }
+                        else if (KeepHistoryFileInPlace)
+                        {
+                            // 壊れた履歴がそのまま残っているので、次の実行でまた控えを作る。控えが増え続けないよう消しておく
+                            try { File.SetAttributes(aside, FileAttributes.Normal); File.Delete(aside); } catch { }
+                        }
+                        return;
                 }
 
                 history.Add(result);

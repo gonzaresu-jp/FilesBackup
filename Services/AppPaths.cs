@@ -190,19 +190,39 @@ namespace FilesBackup.Services
 
             // 設定とネットワークドライブの控えは管理者だけが変更できる（%ProgramData% の既定の権限のまま）。
             // ログと履歴は、標準権限で動く自動実行からも書き込めるようにする。
-            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
             var dirSecurity = new DirectoryInfo(machineLogs).GetAccessControl();
-            dirSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify,
+            dirSecurity.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.Modify,
                 InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
             new DirectoryInfo(machineLogs).SetAccessControl(dirSecurity);
 
-            var fileSecurity = new FileInfo(machineHistory).GetAccessControl();
-            fileSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, AccessControlType.Allow));
-            new FileInfo(machineHistory).SetAccessControl(fileSecurity);
+            AllowUsersToModifyFile(machineHistory);
 
             File.WriteAllText(MachineModeFlagPath, L.T("FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"));
             return needReentry;
         }
+
+        private static readonly SecurityIdentifier UsersSid = new(WellKnownSidType.BuiltinUsersSid, null);
+
+        /// <summary>
+        /// ファイルを標準ユーザー（Users）も変更できるようにする（管理者運用モードの履歴。EnableMachineMode と同じ許可）。
+        /// 既に許可されていれば何もしない。ファイルの所有者か管理者でなければ付けられない（例外になる）
+        /// </summary>
+        public static void AllowUsersToModifyFile(string path)
+        {
+            var info = new FileInfo(path);
+            var security = info.GetAccessControl();
+            if (UsersCanModify(security)) return;
+            security.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.Modify, AccessControlType.Allow));
+            info.SetAccessControl(security);
+        }
+
+        /// <summary>Users に変更の許可があるか（明示・継承のどちらでもよい）</summary>
+        public static bool UsersCanModify(FileSystemSecurity security) =>
+            security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .Any(r => r.AccessControlType == AccessControlType.Allow &&
+                          UsersSid.Equals(r.IdentityReference) &&
+                          (r.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify);
 
         /// <summary>
         /// 管理者運用モードをやめる（管理者権限が必要）。共通の設定を今のユーザーの保存先にコピーして戻す。
