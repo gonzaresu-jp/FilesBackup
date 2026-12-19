@@ -147,6 +147,10 @@
             d["保持期間を過ぎた版を削除: {0}"] = "Deleted version past the retention period: {0}";
             d["古い版を削除できませんでした: {0} - {1}"] = "Could not delete old version: {0} - {1}";
             d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
+            d["前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}"] = "Could not hide the previous versions folder: {0} - {1}";
+            d["コピー中の一時ファイルを削除できませんでした: {0} - {1}"] = "Could not delete the temporary file used for copying: {0} - {1}";
+            d["更新日時を設定できませんでした: {0} - {1}"] = "Could not set the modified time: {0} - {1}";
+            d["属性を設定できませんでした: {0} - {1}"] = "Could not set the attributes: {0} - {1}";
             d["コピー先フォルダを読み取れません（ミラー削除の対象外）: {0} - {1}"] = "Cannot read destination folder (excluded from mirror deletion): {0} - {1}";
             d["削除（ミラー・前の版として保存）: {0}"] = "Deleted (mirror, kept as previous version): {0}";
             d["削除（ミラー）: {0}"] = "Deleted (mirror): {0}";
@@ -164,6 +168,11 @@
             // DriveProbe / Logger / NetworkPaths
             d["ネットワーク"] = "Network";
             d["履歴ファイルを整理しました: {0:N0} MB → {1:N0} KB"] = "Trimmed the history file: {0:N0} MB → {1:N0} KB";
+            d["履歴のロックを取得できませんでした（別のプロセスが使用中）。今回は履歴を更新しません"] = "Could not lock the history (another process is using it). The history was not updated this time";
+            d["履歴を保存できませんでした: {0}"] = "Could not save the history: {0}";
+            d["履歴ファイルを読み込めないため、今回の結果を履歴に記録しませんでした"] = "Could not read the history file, so this result was not added to the history";
+            d["履歴ファイルが壊れていたため、別名で残して新しく記録します: {0}"] = "The history file was damaged; it was kept under another name and a new history was started: {0}";
+            d["壊れた履歴ファイルを別名で残せなかったため、今回の結果を履歴に記録しませんでした: {0}"] = "Could not keep the damaged history file under another name, so this result was not added to the history: {0}";
             d["パスが不正です"] = "Invalid path";
             d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
             d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";
