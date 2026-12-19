@@ -161,6 +161,41 @@ namespace FilesBackup
 
         private int S(int v) => (int)Math.Round(v * DeviceDpi / 96f);
 
+        /// <summary>バックアップ・復元・暗号化アーカイブのどれかを実行中か（同時に実行しない。画面の作り直し・終了・再起動も止める）</summary>
+        private bool IsBusy => _backupRunning || _startingBackup || _restoring || _archiving;
+
+        /// <summary>実行中なら知らせて true を返す。backupMessage はバックアップの実行中に出す文言</summary>
+        private bool BlockIfBusy(string backupMessage, MessageBoxIcon icon = MessageBoxIcon.Information)
+        {
+            if (_backupRunning || _startingBackup)
+                MessageBox.Show(backupMessage, L.T("確認"), MessageBoxButtons.OK, icon);
+            else if (_restoring || _archiving)
+                MessageBox.Show(L.T("復元または暗号化アーカイブの作成中です。終わってから、もう一度お試しください。"), L.T("確認"), MessageBoxButtons.OK, icon);
+            else
+                return false;
+            return true;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (!disposing) return;
+
+            _startupTimer.Dispose();
+            _trimTimer.Dispose();
+            _healthTimer.Dispose();
+            if (trayIcon != null)
+            {
+                var menu = trayIcon.ContextMenuStrip;
+                trayIcon.Visible = false;
+                trayIcon.Dispose();
+                menu?.Dispose();
+            }
+            _restoreCts?.Dispose();
+            _warnIcon?.Dispose();
+            _appIcon.Dispose();
+        }
+
         private static bool IsElevated
         {
             get
@@ -230,6 +265,7 @@ namespace FilesBackup
                 c.Dispose();
             }
             _views.Clear();
+            _unsavedInputChecks.Clear();
 
             BackColor = Theme.Side;
             ForeColor = Theme.Text;
@@ -287,7 +323,9 @@ namespace FilesBackup
         /// </summary>
         private void ReleaseUiIfIdle()
         {
-            if (!_uiBuilt || _backupRunning || _startingBackup || _restoring || _archiving || Visible || _screenshotDir != null) return;
+            if (!_uiBuilt || IsBusy || Visible || _screenshotDir != null) return;
+            // 「通知」「暗号化アーカイブ」に保存していない入力（SMTP の設定・パスワードなど）があれば、消さないよう画面を残す
+            if (HasUnsavedInput()) return;
 
             CaptureScheduleUi();
             SuspendLayout();
@@ -297,10 +335,24 @@ namespace FilesBackup
                 c.Dispose();
             }
             _views.Clear();
+            _unsavedInputChecks.Clear();
             _uiBuilt = false;
             ResumeLayout(false);
 
             MemoryTrimmer.Trim();
+        }
+
+        /// <summary>画面にある、保存していない入力の確認（「通知」「暗号化アーカイブ」の画面が登録する）</summary>
+        private readonly List<Func<bool>> _unsavedInputChecks = new();
+
+        private bool HasUnsavedInput()
+        {
+            foreach (var check in _unsavedInputChecks)
+            {
+                try { if (check()) return true; }
+                catch (ObjectDisposedException) { }
+            }
+            return false;
         }
 
         private void AddView(string key, Control view)
@@ -431,8 +483,11 @@ namespace FilesBackup
                 SubLabel = new ThemedLabel(ThemedLabel.Style.Muted) { Text = sub };
                 Controls.Add(TitleLabel);
                 Controls.Add(SubLabel);
-                Height = 72;
+                Height = ScaledHeight;
             }
+
+            // 見出しと説明が収まる高さ（96dpi で 72）。150%・200% でも説明が切れないよう、表示倍率に合わせる
+            private int ScaledHeight => (int)Math.Round(72 * DeviceDpi / 96f);
 
             protected override void OnLayout(LayoutEventArgs levent)
             {
@@ -440,6 +495,7 @@ namespace FilesBackup
                 float k = DeviceDpi / 96f;
                 TitleLabel.SetBounds(0, 0, Width, (int)(36 * k));
                 SubLabel.SetBounds(0, (int)(40 * k), Width, (int)(24 * k));
+                if (Height != ScaledHeight) Height = ScaledHeight;
             }
         }
 
@@ -459,7 +515,7 @@ namespace FilesBackup
             {
                 "backup" => "overview",
                 "history" => "all",
-                "restore" => _restoreTask >= 0 ? $"task:{_restoreTask}" : FirstRestoreKey(),
+                "restore" => _restoreTask >= 0 && _restoreTask < _tasks.Count ? $"task:{_restoreTask}" : FirstRestoreKey(),
                 "schedule" => _schedule.Frequency,
                 "ignore" => "all",
                 "settings" => "general",
@@ -500,9 +556,10 @@ namespace FilesBackup
                 {
                     _sideKey = sideKey ?? FirstRestoreKey();
                     ShowView("restore");
-                    if (_sideKey.StartsWith("task:") && int.TryParse(_sideKey[5..], out int restoreIndex) && restoreIndex < _tasks.Count)
+                    if (_sideKey.StartsWith("task:") && int.TryParse(_sideKey[5..], out int restoreIndex) && restoreIndex >= 0 && restoreIndex < _tasks.Count)
                     {
-                        if (restoreIndex != _restoreTask || lvRestore.Items.Count == 0)
+                        // 一覧を読み込んだ後に設定が変わっていれば（並べ替え・削除・編集）、読み込み直す
+                        if (restoreIndex != _restoreTask || _restoreTarget == null || !_restoreTarget.Matches(_tasks) || lvRestore.Items.Count == 0)
                             _ = LoadRestoreTaskAsync(restoreIndex);
                     }
                     else
@@ -702,9 +759,10 @@ namespace FilesBackup
 
         private void ToggleTheme()
         {
-            if (_backupRunning || _startingBackup)
+            if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。")))
             {
-                MessageBox.Show(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                // 「設定」→「一般」のダークモードのスイッチを、今の表示に戻す
+                if (tglDark != null && !tglDark.IsDisposed && tglDark.Checked != Theme.IsDark) tglDark.Checked = Theme.IsDark;
                 return;
             }
             CaptureScheduleUi();
@@ -779,8 +837,15 @@ namespace FilesBackup
             _loading = false;
 
             tglMirror.CheckedChanged += tglMirror_CheckedChanged;
-            tglHash.CheckedChanged += (s, e) => { if (!_loading) { _options.CompareByHash = tglHash.Checked; SaveOptions(); } };
-            cmbParallel.SelectedIndexChanged += (s, e) => { if (!_loading) { _options.MaxDegreeOfParallelism = cmbParallel.SelectedIndex; SaveOptions(); } };
+            tglHash.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.CompareByHash = tglHash.Checked, () => tglHash.Checked = _options.CompareByHash);
+            };
+            cmbParallel.SelectedIndexChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.MaxDegreeOfParallelism = cmbParallel.SelectedIndex,
+                    () => cmbParallel.SelectedIndex = Math.Clamp(_options.MaxDegreeOfParallelism, 0, 8));
+            };
 
             return page;
         }
@@ -849,20 +914,33 @@ namespace FilesBackup
                 }
             }
 
-            _options.MirrorMode = tglMirror.Checked;
-            SaveOptions();
+            UpdateOptions(o => o.MirrorMode = tglMirror.Checked, () => tglMirror.Checked = _options.MirrorMode);
         }
 
-        private void SaveOptions()
+        /// <summary>
+        /// オプションを変えて保存する。保存に失敗したら、メモリ上のオプションを変更前に戻し、
+        /// revertUi で画面の表示も戻す（画面・メモリ・ファイルの内容が食い違わないように）
+        /// </summary>
+        private void UpdateOptions(Action<BackupOptions> change, Action revertUi)
         {
+            var before = _options.Clone();
+            change(_options);
             try
             {
                 ConfigStore.SaveOptions(_options);
+                return;
             }
             catch (Exception ex)
             {
+                _options = before;
                 ShowSaveError(L.T("オプションの保存に失敗しました"), ex);
             }
+
+            bool loading = _loading;
+            _loading = true;
+            try { revertUi(); }
+            catch (ObjectDisposedException) { }
+            finally { _loading = loading; }
         }
 
         private static void ShowSaveError(string message, Exception ex)
@@ -1074,6 +1152,7 @@ namespace FilesBackup
             _tasksDirty = true;
             bannerUnsaved.Visible = true;
             btnTaskSave.Highlighted = true;
+            ResetRestoreView();   // 追加・削除・並べ替え・編集で、復元画面の設定の番号や内容がずれるため
         }
 
         /// <summary>バックアップ設定を保存する。成功したら true</summary>
@@ -1103,6 +1182,7 @@ namespace FilesBackup
             bool removed = cleaned.Count != _tasks.Count;
             _tasks = cleaned;
             _tasksDirty = false;
+            ResetRestoreView();   // 空の設定・重複を除いて番号がずれることがあるため
             bannerUnsaved.Visible = false;
             btnTaskSave.Highlighted = false;
             UpdateArchiveTargets();   // 「暗号化アーカイブ」の対象の表示を、保存した内容に合わせる
@@ -1201,15 +1281,18 @@ namespace FilesBackup
 
         private void btnCancel_Click(object? sender, EventArgs e)
         {
-            if (_cts == null) return;
+            var cts = _cts;
+            if (cts == null) return;
             if (MessageBox.Show(L.T("バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"), L.T("確認"),
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-            {
-                _currentManager?.Resume();   // 一時停止中でも中止できるように
-                _cts.Cancel();
-                btnCancel.Enabled = false;
-                lblRunMain.Text = L.T("中止しています...");
-            }
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            // 確認している間にバックアップが終わった（または次の実行が始まった）ときは、何もしない
+            if (!_backupRunning || !ReferenceEquals(_cts, cts)) return;
+            _currentManager?.Resume();   // 一時停止中でも中止できるように
+            cts.Cancel();
+            if (!btnCancel.IsDisposed) btnCancel.Enabled = false;
+            if (!lblRunMain.IsDisposed) lblRunMain.Text = L.T("中止しています...");
         }
 
         private static BackupManager CreateManager()
@@ -1237,6 +1320,15 @@ namespace FilesBackup
             return true;
         }
 
+        /// <summary>復元・暗号化アーカイブの作成中は、バックアップを始めない（同じコピー先を同時に読み書きしないように）</summary>
+        private bool BlockIfRestoringOrArchiving()
+        {
+            if (!_restoring && !_archiving) return false;
+            MessageBox.Show(L.T("復元または暗号化アーカイブの作成中は、バックアップを開始できません。終わってから、もう一度お試しください。"),
+                L.T("実行中"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return true;
+        }
+
         private void SetStartButtonsEnabled(bool enabled)
         {
             if (btnStart == null || btnStart.IsDisposed) return;
@@ -1248,7 +1340,10 @@ namespace FilesBackup
         private async Task RunBackupAsync(bool dryRun)
         {
             if (_backupRunning || _startingBackup) return;
+            if (BlockIfRestoringOrArchiving()) return;
             if (!ConfirmUnsavedTasks()) return;
+            // 確認している間に（トレイのメニューなどから）別の処理が始まっていないか、もう一度確かめる
+            if (_backupRunning || _startingBackup || BlockIfRestoringOrArchiving()) return;
 
             // 事前検証（await）中にボタン連打やトレイ起動で二重起動・同一スレッド Mutex 再入が起きないよう先にロックする
             _startingBackup = true;
@@ -1484,7 +1579,7 @@ namespace FilesBackup
                 if (targets.Count > 0)
                 {
                     var query = Task.Run(() => targets.Select(x => (x.Root, Free: NetworkPaths.GetFreeSpace(x.Path))).ToList());
-                    if (await Task.WhenAny(query, Task.Delay(TimeSpan.FromSeconds(5))) == query)
+                    if (await Task.WhenAny(query, Task.Delay(TimeSpan.FromSeconds(5))) == query && query.IsCompletedSuccessfully)
                     {
                         foreach (var (root, free) in query.Result)
                             if (free >= 0) sb.AppendLine(L.F("空き容量 {0}: {1}", root, FormatBytes(free)));
@@ -1493,6 +1588,7 @@ namespace FilesBackup
                     {
                         sb.AppendLine(L.T("空き容量: コピー先から応答が無いため確認できませんでした"));
                     }
+                    if (IsDisposed) return;
                 }
             }
 
@@ -2040,7 +2136,8 @@ namespace FilesBackup
             row.AddLeft(cmbIgnoreKind).AddFill(inIgnore).AddRight(Btn(L.T("追加"), Glyph.Add, ButtonKind.Primary, (s, e) => AddIgnoreFromInput()));
             var row2 = new RowPanel { Height = S(40), BackColor = Theme.Card };
             row2.AddLeft(Btn(L.T("ファイルを選択"), Glyph.OpenFile, click: (s, e) => PickIgnoreFile()));
-            row2.AddLeft(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickIgnoreFolder()));
+            // 「フォルダを選択」は他の画面では Browse と訳すが、ここは「ファイルを選択」と並ぶので訳し分ける
+            row2.AddLeft(Btn(L.IsEnglish ? "Choose folder" : "フォルダを選択", Glyph.Folder, click: (s, e) => PickIgnoreFolder()));
             lblIgnoreHint = Label("", ThemedLabel.Style.Small, 20);
             add.Add(row, row2, lblIgnoreHint);
             page.Controls.Add(add);
@@ -2085,8 +2182,14 @@ namespace FilesBackup
             cmbIgnoreKind.SelectedIndex = 0;
             _loading = false;
 
-            tglHidden.CheckedChanged += (s, e) => { if (!_loading) { _options.SkipHiddenAndSystem = tglHidden.Checked; SaveOptions(); } };
-            tglLinks.CheckedChanged += (s, e) => { if (!_loading) { _options.FollowReparsePoints = tglLinks.Checked; SaveOptions(); } };
+            tglHidden.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.SkipHiddenAndSystem = tglHidden.Checked, () => tglHidden.Checked = _options.SkipHiddenAndSystem);
+            };
+            tglLinks.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.FollowReparsePoints = tglLinks.Checked, () => tglLinks.Checked = _options.FollowReparsePoints);
+            };
             cmbIgnoreKind.SelectedIndexChanged += (s, e) => UpdateIgnoreHint();
             inIgnore.Box.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { AddIgnoreFromInput(); e.SuppressKeyPress = true; } };
             UpdateIgnoreHint();
@@ -2296,13 +2399,37 @@ namespace FilesBackup
             tglStartup = Toggle(L.T("Windows のサインイン時に起動して、タスクトレイに常駐する"),
                 L.T("ウィンドウは出さずにトレイで待機します。アイコンをクリックすると開きます"));
             tglStartup.Checked = _appSettings.StartWithWindows;
-            tglStartup.CheckedChanged += (s, e) =>
+            var startupToggle = tglStartup;
+            startupToggle.CheckedChanged += async (s, e) =>
             {
-                _appSettings.StartWithWindows = tglStartup.Checked;
-                TrySaveAppSettings();
-                if (AppPaths.IsOverridden) return;
-                try { StartupRegistration.Apply(_appSettings.StartWithWindows, PackageInfo.LaunchPath); }
-                catch (Exception ex) { ShowError(L.T("自動起動の設定に失敗しました"), ex); }
+                if (_loading) return;
+                bool wanted = startupToggle.Checked;
+                if (!AppPaths.IsOverridden)
+                {
+                    // Windows への登録（Microsoft Store 版は StartupTask）は UI スレッドを止めないよう、待つ間はスイッチを無効にする
+                    startupToggle.Enabled = false;
+                    try
+                    {
+                        await StartupRegistration.ApplyAsync(wanted, PackageInfo.LaunchPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        // 登録できなければ、スイッチと設定を元に戻す（表示・設定・Windows の状態を食い違わせない）
+                        if (!startupToggle.IsDisposed)
+                        {
+                            _loading = true;
+                            try { startupToggle.Checked = !wanted; } finally { _loading = false; }
+                        }
+                        ShowError(L.T("自動起動の設定に失敗しました"), ex);
+                        return;
+                    }
+                    finally
+                    {
+                        if (!startupToggle.IsDisposed) startupToggle.Enabled = true;
+                    }
+                }
+                _appSettings.StartWithWindows = wanted;
+                TrySaveAppSettings(showError: true);
             };
             startup.Add(tglStartup,
                 Label(L.T("ウィンドウを閉じたり最小化したりしても、終了せずにタスクトレイに常駐します（終了はトレイのメニューから）"),
@@ -2325,8 +2452,15 @@ namespace FilesBackup
             cmbLanguage.SelectedIndexChanged += (s, e) =>
             {
                 if (cmbLanguage.SelectedIndex < 0 || languageValues[cmbLanguage.SelectedIndex] == _appSettings.Language) return;
+                // 実行中は切り替えない。選択を元に戻し、設定も保存しない（次回の起動で言語が変わらないように）
+                if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。")))
+                {
+                    int current = Array.IndexOf(languageValues, _appSettings.Language);
+                    cmbLanguage.SelectedIndex = current >= 0 ? current : 0;
+                    return;
+                }
                 _appSettings.Language = languageValues[cmbLanguage.SelectedIndex];
-                TrySaveAppSettings();
+                TrySaveAppSettings(showError: true);
                 BeginInvoke(ApplyLanguage);
             };
             language.Add(cmbLanguage);
@@ -2407,8 +2541,20 @@ namespace FilesBackup
             var driveRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
             driveRow.AddLeft(Btn(L.T("割り当てを読み込み直す"), Glyph.Refresh, click: async (s, e) =>
             {
-                await System.Threading.Tasks.Task.Run(NetworkPaths.Remember);
-                ShowDrives();
+                if (s is Control button) button.Enabled = false;
+                try
+                {
+                    await System.Threading.Tasks.Task.Run(NetworkPaths.Remember);
+                    if (!lblDrives.IsDisposed) ShowDrives();
+                }
+                catch (Exception ex)
+                {
+                    if (!lblDrives.IsDisposed) lblDrives.Text = L.F("割り当てを読み込めませんでした: {0}", ex.Message);
+                }
+                finally
+                {
+                    if (s is Control button2 && !button2.IsDisposed) button2.Enabled = true;
+                }
             }));
             var tglNames = Toggle(L.T("NAS で使えない名前を、使える名前に変えて保存する"),
                 L.T("長すぎる名前や末尾のピリオドなど。名前の先頭を残して ~識別子 を付けます（ログに記録）"));
@@ -2470,37 +2616,49 @@ namespace FilesBackup
             ShowDrives();
             _loading = false;
 
-            tglShadow.CheckedChanged += (s, e) => { if (!_loading) { _options.UseShadowCopy = tglShadow.Checked; SaveOptions(); } };
+            static int IndexOr(int index, int fallback) => index >= 0 ? index : fallback;
+            tglShadow.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.UseShadowCopy = tglShadow.Checked, () => tglShadow.Checked = _options.UseShadowCopy);
+            };
             cmbScrub.SelectedIndexChanged += (s, e) =>
             {
                 if (_loading || cmbScrub.SelectedIndex < 0) return;
-                _options.ScrubCycle = ScrubChoices[cmbScrub.SelectedIndex];
-                SaveOptions();
+                UpdateOptions(o => o.ScrubCycle = ScrubChoices[cmbScrub.SelectedIndex],
+                    () => cmbScrub.SelectedIndex = IndexOr(Array.IndexOf(ScrubChoices, _options.ScrubCycle), 0));
             };
             cmbSpeed.SelectedIndexChanged += (s, e) =>
             {
                 if (_loading || cmbSpeed.SelectedIndex < 0) return;
-                _options.MaxBytesPerSecond = SpeedChoices[cmbSpeed.SelectedIndex];
-                SaveOptions();
+                UpdateOptions(o => o.MaxBytesPerSecond = SpeedChoices[cmbSpeed.SelectedIndex],
+                    () => cmbSpeed.SelectedIndex = IndexOr(Array.IndexOf(SpeedChoices, _options.MaxBytesPerSecond), 0));
             };
 
             tglVersions.CheckedChanged += (s, e) =>
             {
                 if (_loading) return;
-                _options.KeepVersions = tglVersions.Checked;
-                cmbRetention.Enabled = tglVersions.Checked;
-                SaveOptions();
+                UpdateOptions(o => o.KeepVersions = tglVersions.Checked, () => tglVersions.Checked = _options.KeepVersions);
+                cmbRetention.Enabled = _options.KeepVersions;
                 RefreshSide();
             };
             cmbRetention.SelectedIndexChanged += (s, e) =>
             {
                 if (_loading || cmbRetention.SelectedIndex < 0) return;
-                _options.VersionRetentionDays = RetentionChoices[cmbRetention.SelectedIndex];
-                SaveOptions();
+                UpdateOptions(o => o.VersionRetentionDays = RetentionChoices[cmbRetention.SelectedIndex],
+                    () => cmbRetention.SelectedIndex = IndexOr(Array.IndexOf(RetentionChoices, _options.VersionRetentionDays), Array.IndexOf(RetentionChoices, 30)));
             };
-            tglNames.CheckedChanged += (s, e) => { if (!_loading) { _options.FixUnsupportedNames = tglNames.Checked; SaveOptions(); } };
-            tglOnline.CheckedChanged += (s, e) => { if (!_loading) { _options.DownloadOnlineOnlyFiles = tglOnline.Checked; SaveOptions(); } };
-            tglVerify.CheckedChanged += (s, e) => { if (!_loading) { _options.VerifyAfterCopy = tglVerify.Checked; SaveOptions(); } };
+            tglNames.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.FixUnsupportedNames = tglNames.Checked, () => tglNames.Checked = _options.FixUnsupportedNames);
+            };
+            tglOnline.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.DownloadOnlineOnlyFiles = tglOnline.Checked, () => tglOnline.Checked = _options.DownloadOnlineOnlyFiles);
+            };
+            tglVerify.CheckedChanged += (s, e) =>
+            {
+                if (!_loading) UpdateOptions(o => o.VerifyAfterCopy = tglVerify.Checked, () => tglVerify.Checked = _options.VerifyAfterCopy);
+            };
 
             return page;
         }
@@ -2539,7 +2697,12 @@ namespace FilesBackup
                 _loading = false;
             }
 
-            if (_backupRunning || _startingBackup || _tasksDirty || _ignoreDirty || _scheduleDirty)
+            if (BlockIfBusy(L.T("バックアップの実行中や、保存していない変更があるときは切り替えられません。")))
+            {
+                Revert();
+                return;
+            }
+            if (_tasksDirty || _ignoreDirty || _scheduleDirty)
             {
                 MessageBox.Show(L.T("バックアップの実行中や、保存していない変更があるときは切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Revert();
@@ -2683,11 +2846,7 @@ namespace FilesBackup
 
         private void ImportSettings()
         {
-            if (_backupRunning || _startingBackup)
-            {
-                MessageBox.Show(L.T("バックアップ実行中はインポートできません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (BlockIfBusy(L.T("バックアップ実行中はインポートできません。"))) return;
 
             using var dlg = new OpenFileDialog { Filter = L.T("JSON ファイル (*.json)|*.json|すべてのファイル (*.*)|*.*") };
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
@@ -2714,6 +2873,8 @@ namespace FilesBackup
 
             if (MessageBox.Show(summary, L.T("インポート"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
+            // 確認している間に（トレイのメニューなどから）バックアップが始まっていれば、上書きしない
+            if (BlockIfBusy(L.T("バックアップ実行中はインポートできません。"))) return;
 
             try
             {
@@ -2727,6 +2888,7 @@ namespace FilesBackup
 
             _tasksDirty = _ignoreDirty = _scheduleDirty = false;
             LoadData();
+            ResetRestoreView();   // 設定が入れ替わったので、復元画面は読み込み直す
             BuildUi();
 
             if (bundle.Schedule != null &&
@@ -2752,11 +2914,7 @@ namespace FilesBackup
 
         private void RestartApp(bool elevated)
         {
-            if (_backupRunning || _startingBackup)
-            {
-                MessageBox.Show(L.T("バックアップ実行中は再起動できません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (BlockIfBusy(L.T("バックアップ実行中は再起動できません。"))) return;
 
             if (!PackageInfo.LaunchPathExists)
             {
@@ -2794,11 +2952,7 @@ namespace FilesBackup
         /// <summary>言語を切り替えて、画面とトレイのメニューを作り直す</summary>
         private void ApplyLanguage()
         {
-            if (_backupRunning || _startingBackup)
-            {
-                MessageBox.Show(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (BlockIfBusy(L.T("バックアップまたはアップデートの実行中は表示を切り替えられません。"))) return;
             L.Init(_appSettings.Language);
             var oldMenu = trayIcon.ContextMenuStrip;
             trayIcon.ContextMenuStrip = BuildTrayMenu();
@@ -2806,6 +2960,18 @@ namespace FilesBackup
             CaptureScheduleUi();
             BuildUi();
             Navigate("settings", "general");
+
+            // 前の言語で作った表示（トレイの警告の文言・スケジュールの登録状況）も作り直す
+            if (_health != null)
+            {
+                try
+                {
+                    var alert = ConfigStore.LoadAlert();
+                    ApplyHealth(AlertService.Evaluate(_history, alert, DateTime.Now), alert.NotifyOnFailure);
+                }
+                catch (Exception ex) { Logger.Warn($"言語の切り替え後に状態を更新できませんでした: {ex.Message}"); }
+            }
+            _ = RefreshTaskStatusAsync();
         }
 
         private void InitializeTrayIcon()
@@ -2913,10 +3079,10 @@ namespace FilesBackup
 
         private void ExitApp()
         {
-            if (_backupRunning || _startingBackup)
+            if (IsBusy)
             {
                 ShowWindow();
-                MessageBox.Show(L.T("バックアップ実行中です。中止してから終了してください。"), L.T("確認"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                BlockIfBusy(L.T("バックアップ実行中です。中止してから終了してください。"), MessageBoxIcon.Warning);
                 return;
             }
             if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
@@ -2987,7 +3153,7 @@ namespace FilesBackup
             // サインイン時の自動起動を設定に合わせる（保存先を差し替えたテスト実行では、PC の設定に触れない）
             if (!AppPaths.IsOverridden)
             {
-                try { StartupRegistration.Apply(_appSettings.StartWithWindows, PackageInfo.LaunchPath); }
+                try { await StartupRegistration.ApplyAsync(_appSettings.StartWithWindows, PackageInfo.LaunchPath); }
                 catch (Exception ex) { Logger.Error("自動起動の登録に失敗しました", ex); }
             }
 
@@ -3048,10 +3214,14 @@ namespace FilesBackup
             }
         }
 
-        private void TrySaveAppSettings()
+        private void TrySaveAppSettings(bool showError = false)
         {
             try { ConfigStore.SaveAppSettings(_appSettings); }
-            catch (Exception ex) { Logger.Warn($"アプリ設定の保存に失敗しました: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                Logger.Warn($"アプリ設定の保存に失敗しました: {ex.Message}");
+                if (showError) ShowSaveError(L.T("アプリの設定の保存に失敗しました（次回の起動では元の設定に戻ります）"), ex);
+            }
         }
 
         // ---- README 用の画面写真（--screenshots <フォルダ>）----

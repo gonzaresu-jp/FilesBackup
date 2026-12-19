@@ -107,7 +107,6 @@ namespace FilesBackup.Services
             d["読み込んでいます…"] = "Loading…";
             d["コピー先を読めません: {0}"] = "Can't read the destination: {0}";
             d["フォルダを読めません: {0}"] = "Can't read the folder: {0}";
-            d["フォルダ"] = "Folder";
             d["ファイル"] = "File";
             d["フォルダ {0:N0} 個、ファイル {1:N0} 個"] = "Folders: {0:N0}, files: {1:N0}";
             d["（先頭の {0:N0} 個だけ表示。フォルダごと戻すとすべて戻します）"] = " (showing only the first {0:N0}; restoring the whole folder restores everything)";
@@ -137,6 +136,16 @@ namespace FilesBackup.Services
             d["この版を元の場所に戻す"] = "Restore this version to original location";
             d["閉じる"] = "Close";
             d["{0}\n「○○ より前の版」は、その日時のバックアップで上書き・削除される前の内容です"] = "{0}\nA version \"before\" a date holds the content as it was before the backup at that time overwrote or deleted it";
+
+            // 復元・暗号化アーカイブの同時実行の防止、設定が変わった後の誤った復元の防止
+            d["バックアップ・復元・暗号化アーカイブの作成の実行中は作成できません"] = "Can't create archives while a backup, restore, or archive is running";
+            d["バックアップ設定が変わったため、一覧を読み込み直します。戻すものを、もう一度選んでください。"] = "The backup jobs have changed, so the list will be reloaded. Please choose what to restore again.";
+            d["バックアップまたは暗号化アーカイブの作成中は戻せません。終わってからもう一度お試しください。"] = "Can't restore while a backup or encrypted archive is running. Please try again when it finishes.";
+            d["別のバックアップ（スケジュールによる自動実行など）が実行中のため、戻せませんでした。終わってからもう一度お試しください。"] = "Couldn't restore because another backup (such as a scheduled run) is running. Please try again when it finishes.";
+            d["。リンク（ジャンクションなど）{0:N0} 個は戻さずにスキップしました"] = "; {0:N0} links (junctions, etc.) were skipped";
+            d["版を読めません: {0}"] = "Can't read the versions: {0}";
+            d["この設定には保存されていない変更があるため、元の場所に戻せません。「バックアップ」で変更を保存するか取り消してから、もう一度お試しください（「別のフォルダに戻す」は使えます）。"] =
+                "This job has unsaved changes, so it can't be restored to the original location. Save or discard the changes under Backup and try again (Restore to another folder is still available).";
 
             // Program.cs（二重起動・自動実行の通知）
             d["既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。"] = "FilesBackup is already running as administrator. Open it from the system tray icon.";

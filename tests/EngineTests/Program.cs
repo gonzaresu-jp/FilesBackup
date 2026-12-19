@@ -76,6 +76,8 @@ internal static partial class Program
             ("自動実行：終了コードと起動時の例外の記録", AutoRunExitCodeAndFailureRecord),
             ("スケジュール：サインイン時・解除・別ユーザー", SchedulerLogonUnregisterAndOwner),
             ("復元", Restore),
+            ("復元：パスの書き方の混在・失敗時の巻き戻し・退避の上書き・リンク", RestoreSafety),
+            ("復元：読み込んだ設定と今の設定の照合", RestoreTargetGuard),
             ("英語の対応表", EnglishStrings),
             ("ミラー：ドライブ直下のシステムフォルダだけなら空とみなす", MirrorEmptyDriveRoot),
             ("ミラー：読めないフォルダの中は削除しない", MirrorUnreadableDir),
@@ -890,6 +892,146 @@ internal static partial class Program
         try { RestoreService.Restore(new[] { Path.Combine(dst, "doc.txt") }, dst, Path.Combine(dst, "inner"), true, CancellationToken.None); refused = false; }
         catch (ArgumentException) { refused = true; }
         Check(refused, "バックアップの中には戻さない");
+    }
+
+    private static void RestoreSafety()
+    {
+        // 1. 時点のフォルダがドライブ文字、戻す項目が実際のパス（UNC など）と書き方が混ざっていても、
+        //    バックアップの中のファイル自身を戻す先にしない
+        char free = UnusedDriveLetter();
+        var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        string mixedDst = D("rsm_dst"), mixedTarget = D("rsm_target");
+        F(Path.Combine(mixedDst, "a.txt"), "backup");
+        F(Path.Combine(mixedTarget, "a.txt"), "current");
+        try
+        {
+            NetworkPaths.SetRemembered(new Dictionary<string, string> { [free.ToString()] = _root });
+            var mixed = RestoreService.Restore(new[] { Path.Combine(mixedDst, "a.txt") }, $@"{free}:\rsm_dst", mixedTarget, keepExisting: true, CancellationToken.None);
+            Check(File.Exists(Path.Combine(mixedDst, "a.txt")) && File.ReadAllText(Path.Combine(mixedDst, "a.txt")) == "backup" &&
+                  Directory.GetFiles(mixedDst, "a (復元前 *).txt").Length == 0,
+                "パスの書き方が混ざっても、バックアップの中のファイルを動かさない");
+            Check(mixed.Files == 1 && File.ReadAllText(Path.Combine(mixedTarget, "a.txt")) == "backup", "パスの書き方が混ざっても、戻す先に戻す");
+        }
+        finally
+        {
+            NetworkPaths.SetRemembered(saved);
+        }
+
+        // 2. 戻す途中でコピーに失敗したら、名前を変えた既存のファイルを元に戻す
+        string failSnap = D("rsf_snap"), failTarget = D("rsf_target");
+        F(Path.Combine(failSnap, "locked.txt"), "from backup");
+        F(Path.Combine(failTarget, "locked.txt"), "keep me");
+        RestoreService.RestoreOutcome failed;
+        using (new FileStream(Path.Combine(failSnap, "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+            failed = RestoreService.Restore(new[] { Path.Combine(failSnap, "locked.txt") }, failSnap, failTarget, keepExisting: true, CancellationToken.None);
+        Check(failed.Errors == 1 && failed.Files == 0 && failed.Renamed == 0, $"コピーできなければエラーとして数える（エラー {failed.Errors} 件・戻した {failed.Files} 件・名前を変えた {failed.Renamed} 件）");
+        Check(File.Exists(Path.Combine(failTarget, "locked.txt")) && File.ReadAllText(Path.Combine(failTarget, "locked.txt")) == "keep me",
+            "コピーに失敗したら、戻す先にあったファイルをそのまま残す");
+        Check(Directory.GetFiles(failTarget).Length == 1, "失敗しても、退避したファイルや作りかけのファイルを残さない");
+
+        // 3. 同じ秒に2回戻しても、前に退避したファイルを上書きしない
+        string twiceSnap = D("rst_snap"), twiceTarget = D("rst_target");
+        F(Path.Combine(twiceSnap, "b.txt"), "from backup");
+        F(Path.Combine(twiceTarget, "b.txt"), "original");
+        RestoreService.Restore(new[] { Path.Combine(twiceSnap, "b.txt") }, twiceSnap, twiceTarget, keepExisting: true, CancellationToken.None);
+        RestoreService.Restore(new[] { Path.Combine(twiceSnap, "b.txt") }, twiceSnap, twiceTarget, keepExisting: true, CancellationToken.None);
+        var kept = Directory.GetFiles(twiceTarget, "b (復元前 *).txt");
+        Check(kept.Length == 2 && kept.Any(k => File.ReadAllText(k) == "original"), $"退避したファイルを上書きしない（{kept.Length} 個）");
+
+        // 4. 循環するジャンクションや、時点のフォルダの外を指すジャンクションは辿らない
+        string linkSnap = D("rsl_snap"), linkTarget = Path.Combine(_root, "rsl_target"), outside = D("rsl_outside");
+        F(Path.Combine(linkSnap, "sub", "c.txt"), "c");
+        F(Path.Combine(outside, "secret.txt"), "outside");
+        string loopLink = Path.Combine(linkSnap, "sub", "loop"), extLink = Path.Combine(linkSnap, "ext");
+        Junction(loopLink, linkSnap);
+        Junction(extLink, outside);
+        try
+        {
+            var linked = RestoreService.Restore(new[] { linkSnap }, linkSnap, linkTarget, keepExisting: true, CancellationToken.None);
+            Check(File.Exists(Path.Combine(linkTarget, "sub", "c.txt")) && !Directory.Exists(Path.Combine(linkTarget, "sub", "loop")),
+                "循環するジャンクションを辿らない");
+            Check(!File.Exists(Path.Combine(linkTarget, "ext", "secret.txt")) && linked.SkippedLinks == 2, $"時点のフォルダの外を指すジャンクションを辿らない（スキップ {linked.SkippedLinks} 個）");
+            var direct = RestoreService.Restore(new[] { extLink }, linkSnap, linkTarget, keepExisting: true, CancellationToken.None);
+            Check(direct.Files == 0 && direct.SkippedLinks == 1 && !File.Exists(Path.Combine(linkTarget, "ext", "secret.txt")), "選んだ項目がジャンクションでも辿らない");
+        }
+        finally
+        {
+            // 循環するジャンクションは後片付けで辿らないよう、先にリンクだけ消す
+            if (Directory.Exists(loopLink)) Directory.Delete(loopLink);
+            if (Directory.Exists(extLink)) Directory.Delete(extLink);
+        }
+
+        // 5. 読み取り専用のファイルを戻しても、一時ファイルを残さない
+        string roSnap = D("rsr_snap"), roTarget = D("rsr_target");
+        string ro = F(Path.Combine(roSnap, "ro.txt"), "read only");
+        File.SetAttributes(ro, FileAttributes.ReadOnly);
+        var roOutcome = RestoreService.Restore(new[] { ro }, roSnap, roTarget, keepExisting: false, CancellationToken.None);
+        Check(roOutcome.Files == 1 && File.ReadAllText(Path.Combine(roTarget, "ro.txt")) == "read only" &&
+              Directory.GetFiles(roTarget, "~fbrestore-*").Length == 0, "読み取り専用のファイルも戻し、一時ファイルを残さない");
+        File.SetAttributes(ro, FileAttributes.Normal);
+        File.SetAttributes(Path.Combine(roTarget, "ro.txt"), FileAttributes.Normal);
+
+        // 6. コピー先がドライブ直下（E:\ など）でも戻せる（今のフォルダがそのドライブにあっても、相対パスを取り違えない）
+        string driveSnap = D("rsd_snap"), driveTarget = D("rsd_target");
+        F(Path.Combine(driveSnap, "sub", "d.txt"), "drive root");
+        char letter = UnusedDriveLetter();
+        string savedCwd = Environment.CurrentDirectory;
+        if (!RunSubst($"{letter}: \"{driveSnap}\""))
+        {
+            Console.WriteLine("SKIP  ドライブ直下からの復元（subst が使えない環境）");
+            return;
+        }
+        try
+        {
+            Environment.CurrentDirectory = $@"{letter}:\sub";
+            var fromRoot = RestoreService.Restore(new[] { $@"{letter}:\sub\d.txt" }, $@"{letter}:\", driveTarget, keepExisting: true, CancellationToken.None);
+            Check(fromRoot.Files == 1 && fromRoot.Errors == 0 && File.Exists(Path.Combine(driveTarget, "sub", "d.txt")),
+                $"ドライブ直下のバックアップから戻す（戻した {fromRoot.Files} 件・エラー {fromRoot.Errors} 件）");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = savedCwd;
+            RunSubst($"{letter}: /d");
+        }
+    }
+
+    private static bool RunSubst(string args)
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("subst.exe", args) { CreateNoWindow = true, UseShellExecute = false })!;
+            p.WaitForExit(10_000);
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void RestoreTargetGuard()
+    {
+        // 復元画面で読み込んだ設定と、今の設定が食い違えば戻さない（並べ替え・削除・編集の後に別の設定のコピー元へ戻さない）
+        var a = new BackupTask { Source = @"C:\A", Destination = @"E:\BackupA" };
+        var b = new BackupTask { Source = @"C:\B", Destination = @"E:\BackupB" };
+        var loaded = new RestoreService.RestoreTarget(0, a.Source, a.Destination);
+        Check(loaded.Matches(new List<BackupTask> { a, b }), "読み込んだときと同じ設定なら戻せる");
+        Check(!loaded.Matches(new List<BackupTask> { b, a }), "並べ替えた後は、同じ位置の別の設定に戻さない");
+        Check(!new RestoreService.RestoreTarget(1, b.Source, b.Destination).Matches(new List<BackupTask> { a }), "削除して件数が減っても例外にならず、戻さない");
+        Check(!loaded.Matches(new List<BackupTask> { new() { Source = @"C:\A2", Destination = a.Destination }, b }), "コピー元を書き換えた後は戻さない");
+        Check(!new RestoreService.RestoreTarget(-1, "", "").Matches(new List<BackupTask> { a }), "未選択なら戻さない");
+
+        // 画面でコピー元を書き換えただけ（未保存）の設定は、保存済みの設定と食い違うので「元の場所に戻す」に使わない
+        var edited = new RestoreService.RestoreTarget(0, @"C:\Edited", a.Destination);
+        Check(loaded.IsSaved(new[] { b, a }), "保存済みの設定にある組なら、元の場所に戻せる");
+        Check(!edited.IsSaved(new[] { a, b }), "未保存の編集で変わったコピー元には戻さない");
+
+        string dst = D("rtg_dst"), other = D("rtg_other");
+        Check(RestoreService.SnapshotBelongsTo(dst, dst), "今のバックアップはそのコピー先の時点");
+        Check(RestoreService.SnapshotBelongsTo(Path.Combine(dst, BackupManager.VersionsFolderName, "2026-01-01_000000"), dst), "前の版のフォルダもそのコピー先の時点");
+        Check(!RestoreService.SnapshotBelongsTo(other, dst), "別の設定のコピー先の時点は、そのコピー先の時点ではない");
+        Check(!RestoreService.SnapshotBelongsTo(dst + "2", dst), "名前の前方が同じだけのフォルダは別のコピー先");
+        Check(!RestoreService.SnapshotBelongsTo("", dst), "空のパスは対象外");
     }
 
     // ================= データ消失の修正（#22 #23 #24 #28） =================
@@ -1884,6 +2026,12 @@ internal static partial class Program
             Check(held.Acquired, "ロックを取得");
             bool runningSeenFromOtherThread = Task.Run(RunLock.IsBackupRunning).Result;
             Check(runningSeenFromOtherThread, "他から見て実行中");
+
+            // ミューテックスは（管理者権限で開ける場合は）同じスレッドからは再入できてしまう。画面では手動バックアップが
+            // UI スレッドでロックを持つので、復元・暗号化アーカイブは別のスレッド（Task.Run の中）で取得し、
+            // プロセス内の排他は実行中フラグでも行う。別のスレッドからは、権限にかかわらず取得できないことを確かめる
+            bool acquiredOnWorker = Task.Run(() => { using var l = RunLock.TryAcquire(); return l.Acquired; }).Result;
+            Check(!acquiredOnWorker, "別のスレッドからは取得できない（復元・アーカイブはバックアップと重ならない）");
         }
         Check(!Task.Run(RunLock.IsBackupRunning).Result, "解放後は実行中でない");
     }
@@ -2023,5 +2171,17 @@ internal static partial class Program
         }
         var ja = BackupManager.FindConfigErrors(new[] { task });
         Check(ja.Count == 1 && ja[0].StartsWith("コピー先がコピー元の配下になっています: "), "日本語に戻すと日本語の文言");
+
+        // 同じ日本語に別の訳を後から上書きしない（設定の編集画面の「フォルダ」カードは複数形）
+        try
+        {
+            L.Set(english: true);
+            Check(L.T("フォルダ") == "Folders", $"「フォルダ」の訳を上書きしない（{L.T("フォルダ")}）");
+            Check(L.T("ファイルを選択") == "Choose file", "「ファイルを選択」の訳");
+        }
+        finally
+        {
+            L.Set(english: false);
+        }
     }
 }

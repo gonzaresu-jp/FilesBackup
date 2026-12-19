@@ -11,7 +11,36 @@ namespace FilesBackup.Services
         /// <summary>戻せる時点。When が null は「今のバックアップ」</summary>
         public record Snapshot(string Label, string Root, DateTime? When);
 
-        public record RestoreOutcome(int Files, long Bytes, int Errors, int Renamed, List<string> ErrorMessages);
+        public record RestoreOutcome(int Files, long Bytes, int Errors, int Renamed, List<string> ErrorMessages, int SkippedLinks = 0);
+
+        /// <summary>
+        /// 復元画面で一覧を読み込んだときの設定（何番目の設定の、どのコピー元・コピー先か）。
+        /// 設定の並べ替え・削除・編集の後に、別の設定のコピー元へ戻してしまわないよう、戻す直前に今の設定と照らし合わせる
+        /// </summary>
+        public sealed record RestoreTarget(int TaskIndex, string Source, string Destination)
+        {
+            /// <summary>tasks の同じ位置に、同じコピー元・コピー先の設定が今もあるか</summary>
+            public bool Matches(IReadOnlyList<Models.BackupTask> tasks) =>
+                TaskIndex >= 0 && TaskIndex < tasks.Count &&
+                string.Equals(tasks[TaskIndex].Source, Source, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(tasks[TaskIndex].Destination, Destination, StringComparison.OrdinalIgnoreCase);
+
+            /// <summary>
+            /// 保存済みの設定に、同じコピー元・コピー先の組があるか。
+            /// 画面で編集しただけ（未保存）のコピー元へ、別のコピー元のバックアップを「元の場所に戻す」ことがないように使う
+            /// </summary>
+            public bool IsSaved(IEnumerable<Models.BackupTask> savedTasks) =>
+                savedTasks.Any(t => string.Equals(t.Source, Source, StringComparison.OrdinalIgnoreCase) &&
+                                    string.Equals(t.Destination, Destination, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>時点のフォルダが、そのコピー先（今のバックアップ、または前の版のフォルダ）の中にあるか</summary>
+        public static bool SnapshotBelongsTo(string snapshotRoot, string destination)
+        {
+            if (string.IsNullOrWhiteSpace(snapshotRoot) || string.IsNullOrWhiteSpace(destination)) return false;
+            try { return BackupManager.IsSameOrInside(snapshotRoot, destination); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        }
 
         private const string StampFormat = "yyyy-MM-dd_HHmmss";
 
@@ -45,34 +74,63 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// items（snapshotRoot 配下のファイル・フォルダ）を targetRoot の同じ相対パスに戻す。
-        /// keepExisting のとき、戻す先に既にあるファイルは「名前 (復元前 日時).拡張子」に名前を変えて残す
+        /// keepExisting のとき、戻す先に既にあるファイルは「名前 (復元前 日時).拡張子」に名前を変えて残す。
+        /// 戻す先には一時ファイルにコピーしてから置き換えるので、途中で失敗しても戻す先にあったファイルはそのまま残る。
+        /// シンボリックリンク・ジャンクションは辿らない（循環や、時点のフォルダの外を指すリンクがあるため）
         /// </summary>
         public static RestoreOutcome Restore(IEnumerable<string> items, string snapshotRoot, string targetRoot, bool keepExisting,
                                              CancellationToken ct, IProgress<string>? progress = null)
         {
-            int files = 0, errors = 0, renamed = 0;
+            int files = 0, errors = 0, renamed = 0, skippedLinks = 0;
             long bytes = 0;
             var messages = new List<string>();
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-            string root = Path.GetFullPath(snapshotRoot);
-            string target = Path.GetFullPath(NetworkPaths.Resolve(targetRoot));
+            // ドライブ文字（Z: など）と UNC が混ざっていても相対パスを正しく求められるよう、すべて同じ書き方にそろえる
+            string root = Normalize(snapshotRoot);
+            string target = Normalize(targetRoot);
+
+            void AddError(string message)
+            {
+                errors++;
+                if (messages.Count < 200) messages.Add(message);
+            }
+
+            void SkipLink(string path)
+            {
+                skippedLinks++;
+                Logger.Warn(L.F("リンク（ジャンクションなど）は戻さずにスキップしました: {0}", path));
+            }
 
             void RestoreFile(string path)
             {
                 ct.ThrowIfCancellationRequested();
                 string rel = Path.GetRelativePath(root, path);
-                string dest = Path.Combine(target, rel);
+                string dest = Path.GetFullPath(Path.Combine(target, rel));
+                // 相対パスにならない（別のドライブ・共有）や、戻す先の外に出る場合は戻さない
+                if (Path.IsPathRooted(rel) || rel == ".." || rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                    !IsInside(dest, target) || IsInside(dest, root))
+                {
+                    AddError(L.F("戻す先を決められません: {0}", path));
+                    Logger.Warn(L.F("復元できませんでした: {0} -> {1} - {2}", path, dest, L.T("戻す先を決められません")));
+                    return;
+                }
+
+                string dir = Path.GetDirectoryName(dest)!;
+                string temp = Path.Combine(dir, $"~fbrestore-{Guid.NewGuid():N}.tmp");
+                string? kept = null;
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    Directory.CreateDirectory(dir);
+                    // まず一時ファイルにコピーする（失敗しても、戻す先にあったファイルには触れない）
+                    File.Copy(path, temp, overwrite: false);
+                    long length = new FileInfo(temp).Length;
+
                     if (File.Exists(dest))
                     {
                         if (keepExisting)
                         {
-                            string kept = Path.Combine(Path.GetDirectoryName(dest)!,
-                                L.F("{0} (復元前 {1}){2}", Path.GetFileNameWithoutExtension(dest), stamp, Path.GetExtension(dest)));
-                            File.Move(dest, kept, overwrite: true);
-                            renamed++;
+                            kept = UniqueKeptName(dest, stamp);
+                            File.Move(dest, kept);
                         }
                         else
                         {
@@ -82,16 +140,43 @@ namespace FilesBackup.Services
                             if ((attrs & blocking) != 0) File.SetAttributes(dest, attrs & ~blocking);
                         }
                     }
-                    File.Copy(path, dest, overwrite: true);
+
+                    try
+                    {
+                        File.Move(temp, dest, overwrite: !keepExisting);
+                    }
+                    catch
+                    {
+                        // 置き換えに失敗したら、名前を変えた既存のファイルを元の名前に戻す
+                        if (kept != null)
+                        {
+                            try { File.Move(kept, dest); kept = null; }
+                            catch (Exception rollback) { Logger.Warn(L.F("名前を変えたファイルを元に戻せませんでした: {0} - {1}", kept, rollback.Message)); }
+                        }
+                        throw;
+                    }
+
+                    if (kept != null) renamed++;
                     files++;
-                    bytes += new FileInfo(path).Length;
+                    bytes += length;
                     progress?.Report(rel);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    errors++;
-                    if (messages.Count < 200) messages.Add($"{path}: {ex.Message}");
+                    AddError($"{path}: {ex.Message}");
                     Logger.Warn(L.F("復元できませんでした: {0} -> {1} - {2}", path, dest, ex.Message));
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(temp))
+                        {
+                            File.SetAttributes(temp, FileAttributes.Normal);   // 読み取り専用のファイルをコピーした場合も消せるように
+                            File.Delete(temp);
+                        }
+                    }
+                    catch { }
                 }
             }
 
@@ -105,19 +190,23 @@ namespace FilesBackup.Services
                     string current = stack.Pop();
                     try
                     {
-                        foreach (var sub in Directory.EnumerateDirectories(current))
+                        foreach (var sub in new DirectoryInfo(current).EnumerateDirectories())
                         {
                             // 今のバックアップから戻すときは、前の版のフォルダは戻さない
-                            if (Path.GetFileName(sub).Equals(BackupManager.VersionsFolderName, StringComparison.OrdinalIgnoreCase)) continue;
-                            stack.Push(sub);
+                            if (sub.Name.Equals(BackupManager.VersionsFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                            if ((sub.Attributes & FileAttributes.ReparsePoint) != 0)
+                            {
+                                SkipLink(sub.FullName);
+                                continue;
+                            }
+                            stack.Push(sub.FullName);
                         }
                         foreach (var file in Directory.EnumerateFiles(current))
                             RestoreFile(file);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        errors++;
-                        if (messages.Count < 200) messages.Add($"{current}: {ex.Message}");
+                        AddError($"{current}: {ex.Message}");
                     }
                 }
             }
@@ -125,17 +214,49 @@ namespace FilesBackup.Services
             Logger.Info(L.F("=== 復元開始: {0} -> {1} ===", root, target));
             foreach (var item in items)
             {
-                string full = Path.GetFullPath(item);
-                if (BackupManager.IsSameOrInside(target, root))
+                string full = Normalize(item);
+                if (IsInside(target, root))
                     throw new ArgumentException(L.T("戻す先に、バックアップの中のフォルダは選べません"));
-                if (!BackupManager.IsSameOrInside(full, root))
+                if (!IsInside(full, root))
                     throw new ArgumentException(L.F("戻す対象が、選んだ時点のフォルダの外にあります: {0}", full));
 
-                if (Directory.Exists(full)) RestoreDir(full);
-                else if (File.Exists(full)) RestoreFile(full);
+                if (Directory.Exists(full))
+                {
+                    if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) SkipLink(full);
+                    else RestoreDir(full);
+                }
+                else if (File.Exists(full))
+                {
+                    RestoreFile(full);
+                }
             }
             Logger.Info(L.F("=== 復元完了: {0} 件（{1}）, エラー {2} 件, 名前を変えて残した既存のファイル {3} 件 ===", files, BackupManager.FormatBytes(bytes), errors, renamed));
-            return new RestoreOutcome(files, bytes, errors, renamed, messages);
+            return new RestoreOutcome(files, bytes, errors, renamed, messages, skippedLinks);
+        }
+
+        // 末尾の区切り文字は除くが、ドライブ直下（E:\）は残す（"E:" はそのドライブの「今のフォルダ」を指してしまうため）
+        private static string Normalize(string path) =>
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(NetworkPaths.Resolve(path)));
+
+        /// <summary>正規化済みの path が parent と同じ、またはその配下か</summary>
+        private static bool IsInside(string path, string parent)
+        {
+            string p = path.TrimEnd(Path.DirectorySeparatorChar), r = parent.TrimEnd(Path.DirectorySeparatorChar);
+            return p.Equals(r, StringComparison.OrdinalIgnoreCase) ||
+                   p.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>「名前 (復元前 日時).拡張子」。既にあれば「名前 (復元前 日時 2).拡張子」… と、既存のファイルを上書きしない名前にする</summary>
+        private static string UniqueKeptName(string dest, string stamp)
+        {
+            string dir = Path.GetDirectoryName(dest)!;
+            string name = Path.GetFileNameWithoutExtension(dest), ext = Path.GetExtension(dest);
+            for (int n = 1; ; n++)
+            {
+                string suffix = n == 1 ? stamp : $"{stamp} {n}";
+                string kept = Path.Combine(dir, L.F("{0} (復元前 {1}){2}", name, suffix, ext));
+                if (!File.Exists(kept) && !Directory.Exists(kept)) return kept;
+            }
         }
     }
 }

@@ -189,6 +189,12 @@ namespace FilesBackup.Services
             d["バックアップ完了"] = "Backup complete";
             d["コピー: {0:N0}件 / スキップ: {1:N0}件"] = "Copied: {0:N0} / Skipped: {1:N0}";
             d["完了（確認が必要な項目あり）"] = "Completed (some items need attention)";
+
+            // 実行中の操作の制限・保存の失敗
+            d["復元または暗号化アーカイブの作成中です。終わってから、もう一度お試しください。"] = "A restore or encrypted archive is in progress. Please try again when it finishes.";
+            d["復元または暗号化アーカイブの作成中は、バックアップを開始できません。終わってから、もう一度お試しください。"] = "Can't start a backup while a restore or encrypted archive is in progress. Please try again when it finishes.";
+            d["アプリの設定の保存に失敗しました（次回の起動では元の設定に戻ります）"] = "Failed to save the app settings (the previous settings will be used next time)";
+            d["割り当てを読み込めませんでした: {0}"] = "Couldn't reload the drive mappings: {0}";
         }
     }
 }

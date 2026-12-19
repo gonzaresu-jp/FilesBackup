@@ -215,6 +215,10 @@
             d["{0} (復元前 {1}){2}"] = "{0} (before restore {1}){2}";
             d["復元できませんでした: {0} -> {1} - {2}"] = "Could not restore: {0} -> {1} - {2}";
             d["=== 復元開始: {0} -> {1} ==="] = "=== Restore started: {0} -> {1} ===";
+            d["リンク（ジャンクションなど）は戻さずにスキップしました: {0}"] = "Skipped a link (junction, etc.) instead of restoring it: {0}";
+            d["戻す先を決められません: {0}"] = "Couldn't determine where to restore: {0}";
+            d["戻す先を決められません"] = "Couldn't determine where to restore";
+            d["名前を変えたファイルを元に戻せませんでした: {0} - {1}"] = "Couldn't rename the kept file back: {0} - {1}";
             d["戻す先に、バックアップの中のフォルダは選べません"] = "You cannot restore into a folder inside the backup";
             d["戻す対象が、選んだ時点のフォルダの外にあります: {0}"] = "The item to restore is outside the selected snapshot folder: {0}";
             d["=== 復元完了: {0} 件（{1}）, エラー {2} 件, 名前を変えて残した既存のファイル {3} 件 ==="] = "=== Restore completed: {0} files ({1}), {2} errors, {3} existing files kept under new names ===";

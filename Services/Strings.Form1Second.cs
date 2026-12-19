@@ -102,7 +102,6 @@ namespace FilesBackup.Services
             d["フォルダ名"] = "Folder name";
             d["追加"] = "Add";
             d["ファイルを選択"] = "Choose file";
-            d["フォルダを選択"] = "Choose folder";
             d["すべて"] = "All";
             d["Delete キーでも削除できます"] = "You can also press Delete to remove";
             d["選択した項目を削除"] = "Delete selected";

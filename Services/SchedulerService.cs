@@ -190,7 +190,8 @@ namespace FilesBackup.Services
 
                 DateTime? next = task.NextRunTime > new DateTime(2000, 1, 1) ? task.NextRunTime : null;
                 DateTime? last = task.LastRunTime > new DateTime(2000, 1, 1) ? task.LastRunTime : null;
-                string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? L.T("最高特権") : L.T("標準権限");
+                // 訳さずに持ち、表示するときに L.T で訳す（言語を切り替えた後も、前の言語のまま残らないように）
+                string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? "最高特権" : "標準権限";
                 string exe = task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path ?? "";
                 string? owner = null;
                 try { owner = FindOtherUserOwner(ts, taskName); } catch { }
