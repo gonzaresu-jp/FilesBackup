@@ -74,8 +74,12 @@ namespace FilesBackup.Services
         /// <summary>メールの送信に失敗したあと、同じ通知を再送するまでの間隔（接続できない間に何度も試さない）</summary>
         public static readonly TimeSpan EmailRetryInterval = TimeSpan.FromMinutes(30);
 
-        /// <summary>通知の状態ファイルを更新するときの排他（名前付きミューテックス）の名前</summary>
-        internal const string StateLockName = "FilesBackupAlertStateLock";
+        /// <summary>
+        /// 通知の状態ファイルを更新するときの排他（名前付きミューテックス）の名前。
+        /// 実行中・履歴のロックと同じく、データフォルダごとの名前にする（管理者運用モードでは別のセッションのプロセスとも共有し、二重に送らない）
+        /// </summary>
+        private static string? _stateLockName;
+        internal static string StateLockName => _stateLockName ??= SharedMutex.ScopedName("FilesBackupAlertStateLock");
 
         /// <summary>メールの送信処理（テストで差し替える）</summary>
         internal static Action<AlertConfig, string, string> EmailSender = SendEmail;

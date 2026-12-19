@@ -147,6 +147,8 @@ namespace FilesBackup.Services
             d[", エラー: {0}件"] = ", Errors: {0}";
             d["一部のバックアップを延期しました"] = "Some backups were postponed";
             d["接続できない保存先があります（{0}件）。"] = "{0} destination(s) could not be reached. ";
+            d["バックアップに失敗した設定があります"] = "Some backups failed";
+            d["エラー・容量不足の設定があります（{0}件）。"] = "{0} backup(s) failed with errors or insufficient space. ";
             d["自動バックアップに失敗しました"] = "Automatic backup failed";
         }
     }

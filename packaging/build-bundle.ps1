@@ -14,9 +14,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $InDir) { $InDir = Join-Path $PSScriptRoot 'out' }
+$InDir = [IO.Path]::GetFullPath($InDir, $PWD.ProviderPath)
 if (-not $Version) {
     $Version = ([xml](Get-Content (Join-Path $root 'FilesBackup.csproj') -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "バージョンの形式が違います: $Version（例 3.0.0）" }
 
 $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
 $makeappx = Get-ChildItem $kits -Directory -Filter '10.*' |
@@ -35,8 +37,11 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 $packages | Copy-Item -Destination $staging
 
 $bundle = Join-Path $InDir "FilesBackup_${Version}.msixbundle"
-& $makeappx bundle /d $staging /p $bundle /bv "$Version.0" /o | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'makeappx bundle に失敗しました' }
+$out = & $makeappx bundle /d $staging /p $bundle /bv "$Version.0" /o 2>&1
+if ($LASTEXITCODE -ne 0) {
+    $out | ForEach-Object { Write-Host $_ }
+    throw 'makeappx bundle に失敗しました'
+}
 Remove-Item $staging -Recurse -Force
 Write-Host "作成しました: $bundle（$($packages.Name -join ', ')）"
 $bundle

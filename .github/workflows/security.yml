@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   security:
-    uses: gonzaresu-jp/ci-templates/.github/workflows/security.yml@v1
+    uses: gonzaresu-jp/ci-templates/.github/workflows/security.yml@96e57d84603193029cc93a8383f48fa9ae93ff0f # v1
     with:
       profile: auto
       fail-on: none
