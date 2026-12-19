@@ -96,6 +96,7 @@ internal static partial class Program
             ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
+            ("#34 テーマ・言語の切り替え前に未保存の入力を確認する", UnsavedInputGuardConfirm),
         };
 
         foreach (var (name, body) in tests)
@@ -1710,6 +1711,30 @@ internal static partial class Program
 
         var r = M(new[] { (src, dst) }, options: new BackupOptions { MirrorMode = true }).ExecuteAllWithResult();
         Check(File.Exists(Path.Combine(dst, "z.txt")) && r.Errors >= 1, "コピー元が空なら削除せずエラーを記録");
+
+        // コピー元に空のフォルダしか無い（ファイルが0件）場合も削除しない
+        Directory.CreateDirectory(Path.Combine(src, "emptyA", "emptyB"));
+        F(Path.Combine(dst, "old", "y.txt"));
+        var opt = new BackupOptions { MirrorMode = true, KeepVersions = false, UseShadowCopy = false };
+        var r2 = M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        Check(File.Exists(Path.Combine(dst, "z.txt")) && File.Exists(Path.Combine(dst, "old", "y.txt")) &&
+              r2.FilesDeleted == 0 && r2.Errors >= 1,
+            $"空のフォルダだけのコピー元ならミラー削除しない（削除 {r2.FilesDeleted} 件, エラー {r2.Errors} 件）");
+
+        // サブフォルダの中に除外対象のファイルしか無い場合も、コピー対象は0件とみなす
+        F(Path.Combine(src, "emptyA", "cache.tmp"), "t");
+        F(Path.Combine(src, "skipme", "a.txt"), "t");
+        var ignore = new IgnoreConfig { Extensions = { ".tmp" }, FolderNames = { "skipme" } };
+        var r3 = M(new[] { (src, dst) }, ignore, opt).ExecuteAllWithResult();
+        Check(File.Exists(Path.Combine(dst, "z.txt")) && File.Exists(Path.Combine(dst, "old", "y.txt")) && r3.FilesDeleted == 0,
+            $"除外したファイルしか無ければサブフォルダの中でも削除しない（削除 {r3.FilesDeleted} 件）");
+
+        // コピー対象のファイルが1件でもあれば、今までどおりミラー削除する
+        F(Path.Combine(src, "emptyA", "emptyB", "real.txt"), "r");
+        var r4 = M(new[] { (src, dst) }, ignore, opt).ExecuteAllWithResult();
+        Check(!File.Exists(Path.Combine(dst, "z.txt")) && !Directory.Exists(Path.Combine(dst, "old")) &&
+              File.Exists(Path.Combine(dst, "emptyA", "emptyB", "real.txt")) && r4.FilesDeleted == 2 && r4.Errors == 0,
+            $"コピー対象のファイルが1件あればミラー削除する（削除 {r4.FilesDeleted} 件, エラー {r4.Errors} 件）");
     }
 
     private static void DryRun()
@@ -2195,6 +2220,50 @@ internal static partial class Program
             "パスワード未設定なら再入力は求めない");
         File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
         Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0, "壊れた設定ファイルでも例外にならない");
+    }
+
+    private static void UnsavedInputGuardConfirm()
+    {
+        var guard = new UnsavedInputGuard();
+        int asked = 0;
+        bool Ask(bool answer) { asked++; return answer; }
+
+        // 未保存の入力が無ければ、確認せずに切り替える
+        bool mailDirty = false, archiveDirty = false;
+        guard.Register(() => mailDirty);
+        guard.Register(() => archiveDirty);
+        Check(!guard.HasUnsavedInput && guard.ConfirmDiscard(() => Ask(false)) && asked == 0,
+            "未保存の入力が無ければ確認せずに続行");
+
+        // 未保存の入力があれば確認し、キャンセルなら中止・OK なら続行
+        archiveDirty = true;
+        Check(guard.HasUnsavedInput, "どちらかの画面に未保存の入力があれば検出");
+        Check(!guard.ConfirmDiscard(() => Ask(false)) && asked == 1, "キャンセルなら切り替えない");
+        Check(guard.ConfirmDiscard(() => Ask(true)) && asked == 2, "OK なら切り替える");
+
+        // 捨てられた画面の確認は無視する（例外で止めない）
+        var g2 = new UnsavedInputGuard();
+        g2.Register(() => throw new ObjectDisposedException("input"));
+        Check(!g2.HasUnsavedInput && g2.ConfirmDiscard(() => Ask(false)) && asked == 2, "捨てられた画面の確認は未保存とみなさない");
+        g2.Register(() => true);
+        Check(g2.HasUnsavedInput, "捨てられた画面の後に登録した確認も調べる");
+
+        // 画面を作り直したら、古い画面の確認は残さない
+        guard.Clear();
+        Check(!guard.HasUnsavedInput && guard.ConfirmDiscard(() => Ask(false)) && asked == 2, "作り直した後は古い画面の入力を数えない");
+
+        // 確認の文言は日本語・英語の両方がある
+        const string key = "「通知」または「暗号化アーカイブ」に保存していない入力があります。テーマや言語を切り替えると、入力した内容は消えます。切り替えますか？";
+        try
+        {
+            L.Set(english: true);
+            Check(L.T(key).StartsWith("There are unsaved entries"), $"確認の文言の英訳（{L.T(key)}）");
+        }
+        finally
+        {
+            L.Set(english: false);
+        }
+        Check(L.T(key) == key, "日本語では日本語の文言");
     }
 
     private static void EnglishStrings()

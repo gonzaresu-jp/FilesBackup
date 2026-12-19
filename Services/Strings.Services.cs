@@ -116,8 +116,8 @@
             d["循環するジャンクション/シンボリックリンクをスキップ: {0} -> {1}"] = "Skipped circular junction/symbolic link: {0} -> {1}";
             d["途中で接続が切れたため中断しました（次回の実行で続きからコピーします）"] = "Stopped because the connection was lost (the next run will resume)";
             d["中断（接続が切れました）: {0} -> {1}"] = "Stopped (connection lost): {0} -> {1}";
-            d["コピー元が空のため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}"] = "The source is empty, so mirror deletion was not performed (the wrong drive may be connected): {0}";
-            d["コピー元が空のためミラー削除を中止: {0}"] = "Mirror deletion cancelled because the source is empty: {0}";
+            d["コピー元にコピー対象のファイルが無いため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}"] = "The source has no files to copy, so mirror deletion was not performed (the wrong drive may be connected): {0}";
+            d["コピー元にコピー対象のファイルが無いためミラー削除を中止: {0}"] = "Mirror deletion cancelled because the source has no files to copy: {0}";
 
             // BackupManager: result notes
             d["コピー先で使えない名前のファイル {0:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）"] = "{0:N0} files have names the destination cannot use (NAS devices and similar limit name/path length and allowed characters)";
