@@ -2091,6 +2091,8 @@ namespace FilesBackup
                     sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     sb.AppendLine(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
+                if (status.LegacyTaskRemaining)
+                    sb.AppendLine(L.F("※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します", SchedulerService.LegacyTaskName));
             }
             if (!PackageInfo.LaunchPathExists)
                 sb.AppendLine(L.T("※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"));

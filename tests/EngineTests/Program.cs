@@ -894,6 +894,8 @@ internal static partial class Program
         string legacyName = "FilesBackupTestLegacy_" + id;
         string untouchedLegacy = "FilesBackupTestLegacyStay_" + id;
         string failedName = "FilesBackupTestNewFail_" + id;
+        string otherExeLegacy = "FilesBackupTestLegacyOtherExe_" + id;
+        string duplicateLegacy = "FilesBackupTestLegacyDup_" + id;
         try
         {
             // 以前の版の PC 共通タスクを、このユーザーの新しいタスク名に移行する
@@ -904,6 +906,21 @@ internal static partial class Program
                 "新しいタスクを登録してから旧タスク名のタスクを削除する");
             Check(!SchedulerService.GetStatus(legacyName).Exists && SchedulerService.GetStatus(newName).Exists,
                 "移行後は新しいタスクだけが残る");
+
+            // 旧タスクが別の場所の FilesBackup（ポータブル版など）を起動するなら削除しない
+            string otherExe = Path.Combine(_root, "OtherFilesBackup", "FilesBackup.exe");
+            SchedulerService.Register(onStart, otherExe, taskName: otherExeLegacy);
+            SchedulerService.Register(onStart, exe, taskName: newName, legacyTaskName: otherExeLegacy);
+            Check(SchedulerService.GetStatus(newName).Exists && SchedulerService.GetStatus(otherExeLegacy).Exists,
+                "旧タスクの実行ファイルが今登録するものと違えば削除しない");
+            Check(!SchedulerService.GetStatus(newName, otherExeLegacy).LegacyTaskRemaining,
+                "別の実行ファイルの旧タスクは二重実行の警告にしない");
+
+            // 旧タスクの削除に失敗して同じ exe のタスクが新旧残った場合は状態で警告する
+            SchedulerService.Register(onStart, exe, taskName: duplicateLegacy);
+            SchedulerService.Register(onStart, exe, taskName: newName);
+            Check(SchedulerService.GetStatus(newName, duplicateLegacy).LegacyTaskRemaining,
+                "同じ exe を起動する新旧のタスクが両方残っていれば警告する");
 
             // テスト用にタスク名を指定したときは、実環境の旧タスク名には触れない
             SchedulerService.Register(onStart, exe, taskName: untouchedLegacy);
@@ -924,7 +941,7 @@ internal static partial class Program
         }
         finally
         {
-            foreach (string name in new[] { newName, legacyName, untouchedLegacy, failedName })
+            foreach (string name in new[] { newName, legacyName, untouchedLegacy, failedName, otherExeLegacy, duplicateLegacy })
             {
                 try { SchedulerService.Unregister(name); } catch { }
             }

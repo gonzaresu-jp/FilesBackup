@@ -87,6 +87,7 @@ namespace FilesBackup.Services
             d["最高特権"] = "highest privileges";
             d["標準権限"] = "standard privileges";
             d["※ 登録されている実行ファイルが、いま開いているものと異なります: {0}"] = "* The registered executable differs from the one currently running: {0}";
+            d["※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します"] = "* A task from an earlier version ({0}) is still present. Save schedule to try removing it again";
             d["最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）"] = "Last backup: {0:yyyy/MM/dd HH:mm} ({1}, {2:N0} copied, {3:N0} errors)";
             d["毎週 {0} {1}"] = "Weekly {0} {1}";
             d["サインイン時"] = "At sign-in";
