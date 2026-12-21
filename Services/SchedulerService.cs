@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using FilesBackup.Models;
 using Microsoft.Win32.TaskScheduler;
 
@@ -7,7 +9,52 @@ namespace FilesBackup.Services
     /// <summary>Windows タスク スケジューラへの登録と、予定実行の取りこぼし判定</summary>
     public static class SchedulerService
     {
-        public const string TaskName = "FilesBackupAutoTask";
+        /// <summary>以前の版が使っていた PC 共通のタスク名。現在のユーザーのタスクがあれば移行時に削除する</summary>
+        public const string LegacyTaskName = "FilesBackupAutoTask";
+        private const string TaskNamePrefix = LegacyTaskName + "_";
+
+        /// <summary>このユーザー用のタスク名（"FilesBackupAutoTask_&lt;ユーザーの SID&gt;"）</summary>
+        public static string TaskName { get; } = GetCurrentUserTaskName();
+
+        /// <summary>
+        /// ユーザーごとのタスク名を作る。SID があればそれを使い、無ければアカウント名とそのハッシュを使う。
+        /// タスク名に使えない文字は _ に置き換える。
+        /// </summary>
+        public static string GetTaskNameForUser(string? userSid, string userName)
+        {
+            string id;
+            if (!string.IsNullOrWhiteSpace(userSid))
+            {
+                id = SanitizeTaskId(userSid);
+            }
+            else
+            {
+                id = "";
+            }
+
+            if (id.Length == 0)
+            {
+                string normalized = (userName ?? "").Trim().ToUpperInvariant();
+                string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..12].ToLowerInvariant();
+                string account = SanitizeTaskId(userName ?? "");
+                id = account.Length > 0 ? account + "_" + hash : hash;
+            }
+            return TaskNamePrefix + id;
+        }
+
+        private static string GetCurrentUserTaskName()
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            return GetTaskNameForUser(id.User?.Value, id.Name);
+        }
+
+        private static string SanitizeTaskId(string raw)
+        {
+            var sb = new StringBuilder(raw.Length);
+            foreach (char ch in raw.Trim())
+                sb.Append(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.' ? ch : '_');
+            return sb.ToString().TrimEnd('.');
+        }
 
         /// <summary>別のユーザーが登録した同名のタスクがある（上書きすると、そのユーザーの自動実行が止まる）</summary>
         public sealed class TaskOwnedByOtherUserException : InvalidOperationException
@@ -17,21 +64,36 @@ namespace FilesBackup.Services
                 : base(L.F("別のユーザー（{0}）が登録したタスクがあります", owner)) => Owner = owner;
         }
 
-        /// <param name="taskName">登録するタスクの名前（既定のままにする。テストが実際のタスクに触れないようにするための引数）</param>
-        public static void Register(ScheduleConfig config, string exePath, bool overwriteOtherUsersTask = false, string taskName = TaskName)
+        /// <param name="taskName">登録するタスクの名前（null なら現在のユーザー用。テストが実際のタスクに触れないようにするための引数）</param>
+        /// <param name="legacyTaskName">
+        /// 登録後に削除する以前のタスク名。null のときは taskName も null（現在のユーザー用）の場合だけ
+        /// <see cref="LegacyTaskName"/> を移行する。テストで実際の旧タスクに触れないようにするための引数
+        /// </param>
+        public static void Register(ScheduleConfig config, string exePath, bool overwriteOtherUsersTask = false,
+                                    string? taskName = null, string? legacyTaskName = null)
         {
             using var ts = new TaskService();
+            string targetName = taskName ?? TaskName;
+            string? oldName = legacyTaskName ?? (taskName == null ? LegacyTaskName : null);
+            if (oldName != null && string.Equals(oldName, targetName, StringComparison.OrdinalIgnoreCase))
+                oldName = null;
 
-            // タスク名は PC で共通。別のユーザーが登録したタスクを、知らないうちに上書きしない
+            // 同じ名前のタスクが別のユーザーのものなら、知らないうちに上書きしない
             if (!overwriteOtherUsersTask)
             {
-                string? owner = FindOtherUserOwner(ts, taskName);
+                string? owner = FindOtherUserOwner(ts, targetName);
                 if (owner != null)
                     throw new TaskOwnedByOtherUserException(owner);
             }
 
             // 失敗時に既存の正常なタスクまで消してしまわないよう、先に新しい定義を完全に組み立ててから上書き登録する
-            ts.RootFolder.RegisterTaskDefinition(taskName, BuildDefinition(ts, config, exePath));
+            var definition = BuildDefinition(ts, config, exePath);
+            ts.RootFolder.RegisterTaskDefinition(targetName, definition);
+
+            // 新名の登録が成功してから旧タスクを消す。別ユーザーのもの・所有者を確認できないもの・
+            // 別の実行ファイルを起動するものには触らない
+            if (oldName != null)
+                RemoveLegacyTaskIfOwned(ts, oldName, exePath);
         }
 
         /// <summary>タスクの定義を組み立てる（登録はしない）</summary>
@@ -110,7 +172,7 @@ namespace FilesBackup.Services
         /// 登録済みのタスクが別のユーザーのものならそのユーザー名を返す（無い・自分のもの・判別できないときは null）。
         /// 定義を読めないほど権限が違う場合は "?" を返す。
         /// </summary>
-        private static string? FindOtherUserOwner(TaskService ts, string taskName = TaskName)
+        private static string? FindOtherUserOwner(TaskService ts, string taskName)
         {
             var task = ts.FindTask(taskName);
             if (task == null) return null;
@@ -118,9 +180,93 @@ namespace FilesBackup.Services
             string? owner;
             try { owner = task.Definition.Principal.UserId; }
             catch (UnauthorizedAccessException) { return "?"; }
+            catch (System.Runtime.InteropServices.COMException) { return "?"; }
 
             using var id = WindowsIdentity.GetCurrent();
             return IsSameUser(owner, id.Name, id.User?.Value) ? null : owner;
+        }
+
+        /// <summary>
+        /// このタスクが現在のユーザーのものと確認できるか。定義を読めない・登録ユーザーが空・別ユーザーのものなら false（削除しない）。
+        /// </summary>
+        private static bool IsTaskOwnedByCurrentUser(Microsoft.Win32.TaskScheduler.Task task, out string? owner)
+        {
+            owner = null;
+            try { owner = task.Definition.Principal.UserId; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Runtime.InteropServices.COMException) { return false; }
+
+            // 削除に使う確認なので、空（判別できない）は自分のものとみなさない
+            if (string.IsNullOrWhiteSpace(owner)) return false;
+            using var id = WindowsIdentity.GetCurrent();
+            return IsSameUser(owner, id.Name, id.User?.Value);
+        }
+
+        /// <summary>
+        /// 以前の版の PC 共通タスクが、このユーザーのもので、今回登録する exe と同じ実行ファイルを起動するなら削除する（移行）。
+        /// 別のユーザーのもの・所有者や実行ファイルを確認できないもの・別の場所の FilesBackup を起動するものは残す。新名の登録後に呼ぶ。
+        /// </summary>
+        private static void RemoveLegacyTaskIfOwned(TaskService ts, string legacyTaskName, string exePath)
+        {
+            try
+            {
+                var legacy = ts.FindTask(legacyTaskName);
+                if (legacy == null || !IsTaskOwnedByCurrentUser(legacy, out _))
+                    return;
+
+                string? path = GetTaskExecutablePath(legacy);
+                if (!IsSameExecutable(path, exePath))
+                {
+                    Logger.Info(L.F("以前のタスクは別の実行ファイルを起動するため削除しません: {0} - {1}", legacyTaskName, path ?? ""));
+                    return;
+                }
+
+                ts.RootFolder.DeleteTask(legacyTaskName, exceptionOnNotExists: false);
+                Logger.Info(L.F("以前のタスク名から移行しました: {0}", legacyTaskName));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException or IOException)
+            {
+                // 新名の登録自体は成功している。旧タスクが残っても次の保存時にまた移行を試みる
+                Logger.Warn(L.F("以前のタスクを削除できませんでした（新しいタスクは登録済みです）: {0} - {1}", legacyTaskName, ex.Message));
+            }
+        }
+
+        private static string? GetTaskExecutablePath(Microsoft.Win32.TaskScheduler.Task task) =>
+            task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path;
+
+        private static bool IsSameExecutable(string? taskPath, string? exePath)
+        {
+            if (string.IsNullOrWhiteSpace(taskPath) || string.IsNullOrWhiteSpace(exePath))
+                return false;
+            try
+            {
+                return string.Equals(Path.GetFullPath(taskPath.Trim('"')), Path.GetFullPath(exePath.Trim('"')),
+                                     StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException
+                                          or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 新しいタスクと旧タスクが同じ exe を起動する状態で両方残っているか（旧タスクの削除に失敗した場合）。
+        /// 旧タスクが別の場所の FilesBackup を起動するものなら、二重実行ではないので false。
+        /// </summary>
+        private static bool HasDuplicateLegacyTask(TaskService ts, string legacyTaskName, string exe)
+        {
+            try
+            {
+                var legacy = ts.FindTask(legacyTaskName);
+                if (legacy == null || !IsTaskOwnedByCurrentUser(legacy, out _))
+                    return false;
+                return IsSameExecutable(GetTaskExecutablePath(legacy), exe);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException or IOException)
+            {
+                return false;
+            }
         }
 
         /// <summary>
@@ -152,39 +298,84 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// 自動実行のタスクを削除する（スケジュールを解除する）。タスクが無ければ false。
-        /// 登録したユーザー・場所は問わない。確認はアプリ側で行う。
+        /// 名前を省略したときは、このユーザーの現在のタスクと、このユーザーの旧タスク（あれば）を削除する。
+        /// 別のユーザーの旧タスクには触らない。確認はアプリ側で行う。
         /// </summary>
-        public static bool Unregister(string taskName = TaskName)
+        public static bool Unregister(string? taskName = null)
         {
             using var ts = new TaskService();
-            if (ts.FindTask(taskName) == null) return false;
-            ts.RootFolder.DeleteTask(taskName, exceptionOnNotExists: false);
-            return true;
+            if (taskName != null)
+            {
+                if (ts.FindTask(taskName) == null) return false;
+                ts.RootFolder.DeleteTask(taskName, exceptionOnNotExists: false);
+                return true;
+            }
+
+            bool removed = false;
+            if (ts.FindTask(TaskName) != null)
+            {
+                ts.RootFolder.DeleteTask(TaskName, exceptionOnNotExists: false);
+                removed = true;
+            }
+
+            if (!string.Equals(LegacyTaskName, TaskName, StringComparison.OrdinalIgnoreCase))
+            {
+                var legacy = ts.FindTask(LegacyTaskName);
+                if (legacy != null && IsTaskOwnedByCurrentUser(legacy, out _))
+                {
+                    ts.RootFolder.DeleteTask(LegacyTaskName, exceptionOnNotExists: false);
+                    removed = true;
+                }
+            }
+            return removed;
         }
 
         /// <summary>
-        /// この exe を実行するタスクだけを削除する（アンインストール時）。
-        /// 別の場所に入れた FilesBackup のタスクは残す。
+        /// この exe を実行する、このユーザーのタスクだけを削除する（アンインストール時）。
+        /// 別の場所に入れた FilesBackup のタスクや、別のユーザーのタスクは残す。
         /// </summary>
         public static void UnregisterIfOwnedBy(string exePath)
         {
             using var ts = new TaskService();
-            var task = ts.FindTask(TaskName);
-            if (task == null) return;
+            foreach (string name in new[] { TaskName, LegacyTaskName }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var task = ts.FindTask(name);
+                if (task == null || !IsTaskOwnedByCurrentUser(task, out _))
+                    continue;
 
-            string? path = task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path;
-            if (path != null && string.Equals(Path.GetFullPath(path.Trim('"')), Path.GetFullPath(exePath), StringComparison.OrdinalIgnoreCase))
-                ts.RootFolder.DeleteTask(TaskName, exceptionOnNotExists: false);
+                if (IsSameExecutable(GetTaskExecutablePath(task), exePath))
+                    ts.RootFolder.DeleteTask(name, exceptionOnNotExists: false);
+            }
         }
 
-        public record TaskStatusInfo(bool Exists, DateTime? NextRun, DateTime? LastRun, string RunLevel, string ExecutablePath, string? Error = null, string? OtherUserOwner = null);
+        public record TaskStatusInfo(bool Exists, DateTime? NextRun, DateTime? LastRun, string RunLevel, string ExecutablePath,
+                                     string? Error = null, string? OtherUserOwner = null, string? TaskName = null,
+                                     bool LegacyTaskRemaining = false);
 
-        public static TaskStatusInfo GetStatus(string taskName = TaskName)
+        public static TaskStatusInfo GetStatus(string? taskName = null) =>
+            GetStatus(taskName, taskName == null ? LegacyTaskName : null);
+
+        internal static TaskStatusInfo GetStatus(string? taskName, string? legacyTaskName)
         {
             try
             {
                 using var ts = new TaskService();
-                var task = ts.FindTask(taskName);
+                bool useDefault = taskName == null;
+                string name = taskName ?? TaskName;
+                var task = ts.FindTask(name);
+
+                // 以前の版の PC 共通タスクがこのユーザーのものとして残っていれば、その状態を返す
+                // （別のユーザーの旧タスクはこのユーザーの登録としては扱わない）
+                if (task == null && useDefault && legacyTaskName != null)
+                {
+                    var legacy = ts.FindTask(legacyTaskName);
+                    if (legacy != null && IsTaskOwnedByCurrentUser(legacy, out _))
+                    {
+                        task = legacy;
+                        name = legacyTaskName;
+                    }
+                }
+
                 if (task == null)
                     return new TaskStatusInfo(false, null, null, "", "");
 
@@ -192,10 +383,15 @@ namespace FilesBackup.Services
                 DateTime? last = task.LastRunTime > new DateTime(2000, 1, 1) ? task.LastRunTime : null;
                 // 訳さずに持ち、表示するときに L.T で訳す（言語を切り替えた後も、前の言語のまま残らないように）
                 string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? "最高特権" : "標準権限";
-                string exe = task.Definition.Actions.OfType<ExecAction>().FirstOrDefault()?.Path ?? "";
+                string exe = GetTaskExecutablePath(task) ?? "";
+                // 旧タスクの削除に失敗して、同じ exe を起動するタスクが新旧 2 つ残っている場合に知らせる
+                bool legacyRemaining = legacyTaskName != null &&
+                    !string.Equals(name, legacyTaskName, StringComparison.OrdinalIgnoreCase) &&
+                    HasDuplicateLegacyTask(ts, legacyTaskName, exe);
                 string? owner = null;
-                try { owner = FindOtherUserOwner(ts, taskName); } catch { }
-                return new TaskStatusInfo(true, next, last, level, exe, OtherUserOwner: owner);
+                try { owner = FindOtherUserOwner(ts, name); } catch { }
+                return new TaskStatusInfo(true, next, last, level, exe, OtherUserOwner: owner, TaskName: name,
+                                          LegacyTaskRemaining: legacyRemaining);
             }
             catch (Exception ex)
             {

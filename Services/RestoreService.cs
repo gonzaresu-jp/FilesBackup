@@ -42,7 +42,7 @@ namespace FilesBackup.Services
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
         }
 
-        private const string StampFormat = "yyyy-MM-dd_HHmmss";
+        private const string StampFormat = VersionFolders.StampFormat;
 
         /// <summary>コピー先から戻せる時点の一覧（今のバックアップ → 新しい版の順）</summary>
         public static List<Snapshot> ListSnapshots(string destination)
@@ -52,10 +52,28 @@ namespace FilesBackup.Services
             string versions = Path.Combine(dst, BackupManager.VersionsFolderName);
             if (!Directory.Exists(versions)) return list;
 
+            DateTime now = DateTime.Now;
             foreach (var dir in Directory.EnumerateDirectories(versions))
             {
-                if (DateTime.TryParseExact(Path.GetFileName(dir), StampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var when))
+                string name = Path.GetFileName(dir);
+                DateTime lastWrite;
+                try { lastWrite = Directory.GetLastWriteTime(dir); }
+                catch { lastWrite = DateTime.MinValue; }
+
+                var info = VersionFolders.Classify(name, now, lastWrite);
+                if (info.Kind == VersionFolderKind.NotVersionFolder)
+                    continue;
+
+                if (info.Kind == VersionFolderKind.Standard && info.Timestamp is { } when)
+                {
                     list.Add(new Snapshot(L.F("{0:yyyy/MM/dd HH:mm} より前の版", when), dir, when));
+                }
+                else
+                {
+                    // 旧形式（和暦など）や日時を確定できない版も、名前を添えて復元の対象に含める
+                    string format = info.Kind == VersionFolderKind.Legacy ? "旧形式の前の版（{0}）" : "日付を確認できない前の版（{0}）";
+                    list.Add(new Snapshot(L.F(format, name), dir, null));
+                }
             }
             return list.Take(1).Concat(list.Skip(1).OrderByDescending(s => s.When)).ToList();
         }

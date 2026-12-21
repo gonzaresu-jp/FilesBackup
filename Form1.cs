@@ -1978,7 +1978,8 @@ namespace FilesBackup
             }
             catch (SchedulerService.TaskOwnedByOtherUserException ex)
             {
-                // タスク名は PC で共通。上書きすると、そのユーザーの自動バックアップは止まる
+                // タスク名はユーザーごとに異なるが、同じ名前のタスクを別のユーザーが手動で作っている場合がある。
+                // 上書きすると、そのユーザーの自動バックアップは止まる
                 var answer = MessageBox.Show(
                     L.F("この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？", ex.Owner),
                     L.T("別のユーザーのタスクがあります"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
@@ -2044,7 +2045,7 @@ namespace FilesBackup
                     return;
                 }
 
-                string message = L.T("タスク スケジューラの自動実行（FilesBackupAutoTask）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。");
+                string message = L.F("タスク スケジューラの自動実行（{0}）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。", status.TaskName ?? SchedulerService.TaskName);
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     message += "\n\n" + L.F("※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。", status.OtherUserOwner);
                 if (MessageBox.Show(message, L.T("スケジュールを解除"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
@@ -2090,6 +2091,8 @@ namespace FilesBackup
                     sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     sb.AppendLine(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
+                if (status.LegacyTaskRemaining)
+                    sb.AppendLine(L.F("※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します", SchedulerService.LegacyTaskName));
             }
             if (!PackageInfo.LaunchPathExists)
                 sb.AppendLine(L.T("※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"));

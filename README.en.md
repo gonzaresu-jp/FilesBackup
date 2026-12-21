@@ -74,13 +74,13 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Choose how often (daily, weekly, at sign-in) and at what time, then **Save schedule** to register it with Task Scheduler.
   "At sign-in" runs every time you sign in (it cannot run before sign-in, when Windows starts).
 - **Remove schedule** deletes the registered task (your time and other settings are kept).
-- The task name (FilesBackupAutoTask) is shared by the whole PC. If another user has registered the task, saving asks before overwriting it.
+- The task name (`FilesBackupAutoTask_<your user SID>`) is per user. If the earlier shared `FilesBackupAutoTask` task still exists for you, saving migrates to the new name and removes the old task (another user's task is left untouched).
 - You can choose **Run with highest privileges** (off by default), **Run only on AC power** and **Wake the computer to run**.
 - If the PC was off at the scheduled time, the backup runs as soon as it starts.
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
 - If a scheduled run ends abnormally, it is retried every 15 minutes, up to 3 times.
 - Shows the registration status (next and last run, privileges) and the result of the last backup.
-- The Task Scheduler task is named **FilesBackupAutoTask**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (so does "Restart as administrator").
+- The Task Scheduler task is named **FilesBackupAutoTask_<your user SID>**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (so does "Restart as administrator").
 
 ### Exclusions
 
@@ -122,6 +122,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   Files that mirror mode deletes are moved here instead of being deleted.
 - If a source file gets corrupted or encrypted by ransomware, you can get back the version from before it was overwritten.
 - Versions older than the retention period (30 days by default) are deleted during the next backup.
+- Old-format version folders created by earlier versions under a non-Gregorian calendar (such as Japanese era years) are shown in the restore list. Folders whose date cannot be determined safely are not deleted automatically.
 
 #### Network drives (NAS)
 
@@ -319,7 +320,7 @@ Follow these steps in order.
 
 ## Uninstallation
 
-Before uninstalling, click **Remove schedule** in Schedule to turn off the automatic run (or delete the **FilesBackupAutoTask** task in Task Scheduler).
+Before uninstalling, click **Remove schedule** in Schedule to turn off the automatic run (or delete the **FilesBackupAutoTask_<your user SID>** task in Task Scheduler; if an earlier shared **FilesBackupAutoTask** task is still there, delete that too).
 The Microsoft Store version can't remove this task when it is uninstalled, so a leftover task would keep failing.
 
 Then uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.

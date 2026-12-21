@@ -42,7 +42,7 @@ namespace FilesBackup.Services
 
         /// <summary>世代管理で前の版を残すフォルダ（コピー先の直下）。コピー元にあってもコピーせず、ミラーでも消さない</summary>
         public const string VersionsFolderName = ".FilesBackup-versions";
-        private const string VersionStampFormat = "yyyy-MM-dd_HHmmss";
+        private const string VersionStampFormat = VersionFolders.StampFormat;
 
         // OneDrive・Google ドライブなどの「オンラインのみ」のファイル（読むとダウンロードが始まる）
         private const FileAttributes RecallOnDataAccess = (FileAttributes)0x00400000;
@@ -1792,12 +1792,25 @@ namespace FilesBackup.Services
                     Logger.Warn(L.F("前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}", root, ex.Message));
                 }
 
-                DateTime limit = DateTime.Now.AddDays(-Math.Max(1, retentionDays));
+                DateTime now = DateTime.Now;
+                DateTime limit = now.AddDays(-Math.Max(1, retentionDays));
                 foreach (var dir in Directory.GetDirectories(root))
                 {
                     string name = Path.GetFileName(dir);
-                    if (!DateTime.TryParseExact(name, VersionStampFormat, CultureInfo.InvariantCulture,
-                            DateTimeStyles.None, out var stamp) || stamp >= limit)
+                    DateTime lastWrite;
+                    try { lastWrite = Directory.GetLastWriteTime(dir); }
+                    catch { lastWrite = DateTime.MinValue; }
+
+                    var info = VersionFolders.Classify(name, now, lastWrite);
+                    if (info.Kind == VersionFolderKind.NotVersionFolder)
+                        continue;
+                    if (info.Kind != VersionFolderKind.Standard)
+                    {
+                        // 西暦以外の暦で作られた旧形式など、日時を安全に確定できない版は消さない
+                        Logger.Warn(L.F("旧形式または日付を確認できない世代フォルダは自動削除しません: {0}", dir));
+                        continue;
+                    }
+                    if (info.Timestamp is not { } stamp || stamp >= limit)
                         continue;
 
                     try

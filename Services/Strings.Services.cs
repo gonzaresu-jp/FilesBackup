@@ -164,6 +164,9 @@
             d["古い版を削除できませんでした: {0} - {1}"] = "Could not delete old version: {0} - {1}";
             d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
             d["前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}"] = "Could not hide the previous versions folder: {0} - {1}";
+            d["旧形式の前の版（{0}）"] = "Previous version in an old format ({0})";
+            d["日付を確認できない前の版（{0}）"] = "Previous version with an unconfirmed date ({0})";
+            d["旧形式または日付を確認できない世代フォルダは自動削除しません: {0}"] = "Not deleting an old-format version folder with an unconfirmed date automatically: {0}";
             d["コピー中の一時ファイルを削除できませんでした: {0} - {1}"] = "Could not delete the temporary file used for copying: {0} - {1}";
             d["更新日時を設定できませんでした: {0} - {1}"] = "Could not set the modified time: {0} - {1}";
             d["属性を設定できませんでした: {0} - {1}"] = "Could not set the attributes: {0} - {1}";
@@ -226,6 +229,9 @@
             // SchedulerService
             d["FilesBackup 定期バックアップタスク"] = "FilesBackup scheduled backup task";
             d["別のユーザー（{0}）が登録したタスクがあります"] = "A task registered by another user ({0}) exists";
+            d["以前のタスク名から移行しました: {0}"] = "Migrated from the previous task name: {0}";
+            d["以前のタスクを削除できませんでした（新しいタスクは登録済みです）: {0} - {1}"] = "Could not delete the previous task (the new task is already registered): {0} - {1}";
+            d["以前のタスクは別の実行ファイルを起動するため削除しません: {0} - {1}"] = "Not deleting the previous task because it runs a different executable: {0} - {1}";
             d["スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"] = "The schedule is incomplete (for weekly, choose the days of the week).";
             d["最高特権"] = "Highest privileges";
             d["標準権限"] = "Standard privileges";
