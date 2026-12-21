@@ -75,6 +75,7 @@ internal static partial class Program
             ("メール設定の検証（ポート 465・送信元・宛先・パスワード）", EmailValidation),
             ("自動実行：終了コードと起動時の例外の記録", AutoRunExitCodeAndFailureRecord),
             ("スケジュール：サインイン時・解除・別ユーザー", SchedulerLogonUnregisterAndOwner),
+            ("スケジュール：ユーザーごとのタスク名と旧タスクの移行（#52）", SchedulerPerUserTaskNameAndMigration),
             ("復元", Restore),
             ("復元：パスの書き方の混在・失敗時の巻き戻し・退避の上書き・リンク", RestoreSafety),
             ("復元：読み込んだ設定と今の設定の照合", RestoreTargetGuard),
@@ -82,6 +83,7 @@ internal static partial class Program
             ("ミラー：ドライブ直下のシステムフォルダだけなら空とみなす", MirrorEmptyDriveRoot),
             ("ミラー：読めないフォルダの中は削除しない", MirrorUnreadableDir),
             ("世代管理：和暦でも版の日時を西暦で付ける", VersionStampCalendar),
+            ("世代管理：旧形式の世代フォルダを判定し、復元に含め安全に扱う（#54）", LegacyVersionFolders),
             ("世代管理：隠し属性を付けられなくても古い版を整理する", PruneWhenHiddenFails),
             ("コピー失敗・中止で既存のバックアップを壊さない", CopyFailureKeepsExisting),
             ("前の版を上書きしない", VersionNotOverwritten),
@@ -863,6 +865,72 @@ internal static partial class Program
         }
     }
 
+    private static void SchedulerPerUserTaskNameAndMigration()
+    {
+        string? sid = WindowsIdentity.GetCurrent().User?.Value;
+        string current = SchedulerService.TaskName;
+        Check(current.StartsWith("FilesBackupAutoTask_") && current != SchedulerService.LegacyTaskName,
+            $"タスク名は PC 共通の旧名ではなくユーザーごとの名前（{current}）");
+        Check(!string.IsNullOrWhiteSpace(sid) ? current == "FilesBackupAutoTask_" + sid : current.Length > "FilesBackupAutoTask_".Length,
+            "タスク名にこのユーザーの SID（SID が無ければアカウントの識別子）を含める");
+
+        string alice = SchedulerService.GetTaskNameForUser("S-1-5-21-1000", @"PC\alice");
+        string bob = SchedulerService.GetTaskNameForUser("S-1-5-21-2000", @"PC\bob");
+        Check(alice == "FilesBackupAutoTask_S-1-5-21-1000" && alice != bob, "ユーザー（SID）ごとに違うタスク名になる");
+        string weird = SchedulerService.GetTaskNameForUser("S-1-5-21-1/2 3", "");
+        Check(weird == "FilesBackupAutoTask_S-1-5-21-1_2_3", $"SID にタスク名で使えない文字があれば置き換える（{weird}）");
+
+        string noSid1 = SchedulerService.GetTaskNameForUser(null, @"PC\alice");
+        string noSid2 = SchedulerService.GetTaskNameForUser("", @"PC\alice");
+        string noSid3 = SchedulerService.GetTaskNameForUser("   ", @"PC\bob");
+        Check(noSid1 == noSid2 && noSid1 != noSid3 && noSid1.StartsWith("FilesBackupAutoTask_") &&
+              noSid1 == SchedulerService.GetTaskNameForUser(null, @"PC\alice"),
+            $"SID が無いときはアカウント名とハッシュで区別する（{noSid1} / {noSid3}）");
+
+        string exe = Environment.ProcessPath ?? "FilesBackup.exe";
+        var onStart = new ScheduleConfig { Frequency = "起動時", RunWithHighestPrivileges = false, AcPowerOnly = false };
+        string id = Guid.NewGuid().ToString("N")[..8];
+        string newName = "FilesBackupTestNew_" + id;
+        string legacyName = "FilesBackupTestLegacy_" + id;
+        string untouchedLegacy = "FilesBackupTestLegacyStay_" + id;
+        string failedName = "FilesBackupTestNewFail_" + id;
+        try
+        {
+            // 以前の版の PC 共通タスクを、このユーザーの新しいタスク名に移行する
+            SchedulerService.Register(onStart, exe, taskName: legacyName);
+            SchedulerService.Register(onStart, exe, taskName: newName, legacyTaskName: legacyName);
+            var status = SchedulerService.GetStatus(newName);
+            Check(status.Exists && status.TaskName == newName && !SchedulerService.GetStatus(legacyName).Exists,
+                "新しいタスクを登録してから旧タスク名のタスクを削除する");
+            Check(!SchedulerService.GetStatus(legacyName).Exists && SchedulerService.GetStatus(newName).Exists,
+                "移行後は新しいタスクだけが残る");
+
+            // テスト用にタスク名を指定したときは、実環境の旧タスク名には触れない
+            SchedulerService.Register(onStart, exe, taskName: untouchedLegacy);
+            SchedulerService.Register(onStart, exe, taskName: newName);
+            Check(SchedulerService.GetStatus(untouchedLegacy).Exists,
+                "テスト用のタスク名を指定したときは、旧タスクを勝手に削除しない");
+
+            // 新しいタスクの登録に失敗したら旧タスクは消さない
+            bool threw = false;
+            try
+            {
+                SchedulerService.Register(new ScheduleConfig { Frequency = "毎週" }, exe,
+                    taskName: failedName, legacyTaskName: untouchedLegacy);
+            }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw && !SchedulerService.GetStatus(failedName).Exists && SchedulerService.GetStatus(untouchedLegacy).Exists,
+                "新しいタスクを登録できなかったときは旧タスクを残す");
+        }
+        finally
+        {
+            foreach (string name in new[] { newName, legacyName, untouchedLegacy, failedName })
+            {
+                try { SchedulerService.Unregister(name); } catch { }
+            }
+        }
+    }
+
     private static void Restore()
     {
         string src = D("rs_src"), dst = D("rs_dst");
@@ -1138,6 +1206,84 @@ internal static partial class Program
               File.ReadAllText(Path.Combine(vroot, stamps[0]!, "a.txt")) == "v1",
             $"和暦でも前の版を西暦の日時で残し、すぐに消さない（{string.Join(", ", stamps)}）");
         Check(RestoreService.ListSnapshots(dst).Count == 2, "和暦で作った前の版も復元の一覧に出る");
+    }
+
+    private static void LegacyVersionFolders()
+    {
+        var now = new DateTime(2026, 12, 18, 15, 0, 0);
+
+        // 名前の判定（西暦の標準形式・旧形式・曖昧・通常のフォルダ）
+        var standard = VersionFolders.Classify("2026-12-18_140000", now, now);
+        Check(standard.Kind == VersionFolderKind.Standard && standard.Timestamp == new DateTime(2026, 12, 18, 14, 0, 0),
+            "西暦の標準形式は世代フォルダとして日時を読み取る");
+        Check(VersionFolders.Classify("08-12-18_140000", now, now).Kind == VersionFolderKind.Legacy,
+            "和暦の 2 桁の年で作られた世代フォルダを旧形式として判定する");
+        Check(VersionFolders.Classify("115-12-18_140000", now, now).Kind == VersionFolderKind.Legacy,
+            "民国暦の 3 桁の年で作られた世代フォルダを旧形式として判定する");
+        Check(VersionFolders.Classify("תשפ״ז-ד׳-ח׳_140000", now, now).Kind == VersionFolderKind.Legacy &&
+              VersionFolders.Classify("תשפ\"ז-ד'-ח'_140000", now, now).Kind == VersionFolderKind.Legacy,
+            "ヘブライ暦の文字で作られた世代フォルダを旧形式として判定する");
+        Check(VersionFolders.Classify("2569-12-18_140000", now, now).Kind == VersionFolderKind.Ambiguous,
+            "仏暦など未来の西暦として読める世代フォルダは削除対象にしない");
+        Check(VersionFolders.Classify("1448-07-09_140000", now, now).Kind == VersionFolderKind.Ambiguous &&
+              VersionFolders.Classify("1448-07-09_140000", now).Kind == VersionFolderKind.Ambiguous &&
+              VersionFolders.Classify("1405-09-27_140000", now, now).Kind == VersionFolderKind.Ambiguous,
+            "ヒジュラ暦・ペルシャ暦など古い西暦と紛らわしい世代フォルダは削除対象にしない");
+        string[] normalNames = { "notes", "2026-12-18", "2026-02-30_000000", "2026-12-18_250000", "123-13-01_000000", "notes_140000" };
+        Check(normalNames.All(n => VersionFolders.Classify(n, now, now).Kind == VersionFolderKind.NotVersionFolder),
+            "日時として解釈できない通常のフォルダは世代フォルダとして扱わない");
+
+        // 実際のバックアップでの整理と復元
+        string src = D("lv_src"), dst = D("lv_dst");
+        F(Path.Combine(src, "a.txt"), "before", DateTime.UtcNow.AddHours(-2));
+        var opt = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, UseShadowCopy = false };
+        M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        F(Path.Combine(src, "a.txt"), "after", DateTime.UtcNow);
+
+        string vroot = Path.Combine(dst, BackupManager.VersionsFolderName);
+        string oldStandard = Path.Combine(vroot, "2000-01-01_000000");
+        F(Path.Combine(oldStandard, "old.txt"), "old-standard");
+        string jpLegacy = Path.Combine(vroot, "08-12-18_140000");
+        F(Path.Combine(jpLegacy, "legacy.txt"), "from-japanese-era");
+        string hebrewLegacy = Path.Combine(vroot, "תשפ״ז-ד׳-ח׳_140000");
+        F(Path.Combine(hebrewLegacy, "hebrew.txt"), "from-hebrew-calendar");
+        string hijri = Path.Combine(vroot, "1448-07-09_140000");
+        F(Path.Combine(hijri, "hijri.txt"), "from-hijri");
+        string thai = Path.Combine(vroot, "2569-12-18_140000");
+        F(Path.Combine(thai, "thai.txt"), "from-thai");
+        string normal = Path.Combine(vroot, "notes");
+        F(Path.Combine(normal, "keep.txt"), "not-a-version");
+        string invalid = Path.Combine(vroot, "2026-02-30_000000");
+        F(Path.Combine(invalid, "x.txt"), "invalid-timestamp");
+
+        var r = M(new[] { (src, dst) }, options: opt).ExecuteAllWithResult();
+        Check(r.Errors == 0, $"旧形式の世代フォルダがあってもバックアップは成功する（エラー {r.Errors} 件）");
+        Check(!Directory.Exists(oldStandard), "保持期間を過ぎた西暦の世代フォルダは従来どおり削除する");
+        Check(Directory.Exists(jpLegacy) && File.ReadAllText(Path.Combine(jpLegacy, "legacy.txt")) == "from-japanese-era" &&
+              Directory.Exists(hebrewLegacy) && File.ReadAllText(Path.Combine(hebrewLegacy, "hebrew.txt")) == "from-hebrew-calendar",
+            "和暦・ヘブライ暦の旧形式の世代フォルダは削除しない");
+        Check(Directory.Exists(hijri) && Directory.Exists(thai),
+            "ヒジュラ暦・仏暦など日時を安全に確定できない世代フォルダは削除しない");
+        Check(Directory.Exists(normal) && Directory.Exists(invalid),
+            "世代フォルダではない通常のフォルダには触れない");
+
+        var snaps = RestoreService.ListSnapshots(dst);
+        Check(snaps.Count == 6 && snaps.Any(s => s.Root == jpLegacy && s.Label.Contains("08-12-18_140000")) &&
+              snaps.Any(s => s.Root == hebrewLegacy && s.Label.Contains("תשפ״ז-ד׳-ח׳_140000")) &&
+              snaps.Any(s => s.Root == hijri) && snaps.Any(s => s.Root == thai),
+            $"旧形式・日時を確定できない世代フォルダも復元の一覧に表示する（{snaps.Count} 件）");
+        Check(snaps.All(s => s.Root != normal && s.Root != invalid),
+            "世代フォルダではない通常のフォルダは復元の一覧に出さない");
+
+        var versions = RestoreService.FindVersionsOf(dst, "legacy.txt");
+        Check(versions.Count == 1 && versions[0].Snapshot.Root == jpLegacy,
+            "旧形式の世代フォルダ内のファイルも復元の版として一覧に出る");
+        string target = D("lv_restore");
+        var outcome = RestoreService.Restore(new[] { versions[0].File.FullName }, versions[0].Snapshot.Root, target,
+            keepExisting: true, CancellationToken.None);
+        Check(outcome.Files == 1 && outcome.Errors == 0 &&
+              File.ReadAllText(Path.Combine(target, "legacy.txt")) == "from-japanese-era",
+            "旧形式の世代フォルダからファイルを戻せる");
     }
 
     private static void PruneWhenHiddenFails()

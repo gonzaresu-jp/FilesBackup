@@ -72,7 +72,7 @@ namespace FilesBackup.Services
             d["スケジュールを解除しました。"] = "The schedule was removed.";
             d["スケジュールを解除できませんでした"] = "Could not remove the schedule";
             d["タスク スケジューラには登録されていません。"] = "Not registered with Task Scheduler.";
-            d["タスク スケジューラの自動実行（FilesBackupAutoTask）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。"] = "This deletes the automatic run (FilesBackupAutoTask) from Task Scheduler.\nYour time and other settings are kept, so you can register it again with \"Save schedule\".";
+            d["タスク スケジューラの自動実行（{0}）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。"] = "This deletes the automatic run ({0}) from Task Scheduler.\nYour time and other settings are kept, so you can register it again with \"Save schedule\".";
             d["※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。"] = "* This task was registered by another user ({0}). Deleting it also stops that user's automatic backups.";
             d["※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします"] = "* This task was registered by another user ({0}). Saving will overwrite it";
             d["タスクの削除に管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを解除」をもう一度押してください。"] = "Deleting the task requires administrator rights. Restart the app as administrator?\nAfter restarting, click \"Remove schedule\" again.";

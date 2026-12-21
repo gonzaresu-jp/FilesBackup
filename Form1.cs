@@ -1978,7 +1978,8 @@ namespace FilesBackup
             }
             catch (SchedulerService.TaskOwnedByOtherUserException ex)
             {
-                // タスク名は PC で共通。上書きすると、そのユーザーの自動バックアップは止まる
+                // タスク名はユーザーごとに異なるが、同じ名前のタスクを別のユーザーが手動で作っている場合がある。
+                // 上書きすると、そのユーザーの自動バックアップは止まる
                 var answer = MessageBox.Show(
                     L.F("この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？", ex.Owner),
                     L.T("別のユーザーのタスクがあります"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
@@ -2044,7 +2045,7 @@ namespace FilesBackup
                     return;
                 }
 
-                string message = L.T("タスク スケジューラの自動実行（FilesBackupAutoTask）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。");
+                string message = L.F("タスク スケジューラの自動実行（{0}）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。", status.TaskName ?? SchedulerService.TaskName);
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     message += "\n\n" + L.F("※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。", status.OtherUserOwner);
                 if (MessageBox.Show(message, L.T("スケジュールを解除"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
