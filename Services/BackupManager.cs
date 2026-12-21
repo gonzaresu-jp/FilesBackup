@@ -604,14 +604,46 @@ namespace FilesBackup.Services
             public long Bytes, PlannedBytes;
         }
 
-        /// <summary>コピー予定（コピー先の名前は、名前を変換した場合にコピー元と異なる）</summary>
-        internal readonly record struct PlanItem(string SrcRelative, string DstRelative, long Size);
+        /// <summary>
+        /// コピー予定（コピー先の名前は、名前を変換した場合にコピー元と異なる）。
+        /// ExistingSize はコピー先にある同じ名前のファイルの大きさ（無ければ 0）
+        /// </summary>
+        internal readonly record struct PlanItem(string SrcRelative, string DstRelative, long Size, long ExistingSize = 0);
 
         /// <summary>
-        /// コピー前に必要な空き容量。コピー先と同じフォルダの一時ファイルにファイル全体を書いてから
-        /// 置き換えるため、上書き（コピー先に既存ファイルがある）でも世代管理でも、ファイル全体の大きさが必要
+        /// コピー前に必要な空き容量。コピー先と同じフォルダの一時ファイルにファイル全体を書いてから置き換える。
+        /// 世代管理（前の版を残す）では置き換えた旧ファイルが版のフォルダに残るため、ファイル全体の大きさが必要。
+        /// 上書きでは置き換えで旧ファイルの分が解放されるため、大きくなった分（差分量）と、
+        /// 同時に処理中の一時ファイルが置き換え前の旧ファイルと同居する分（大きい順に dop 件）で足りる
         /// </summary>
-        internal static long RequiredSpace(IEnumerable<PlanItem> items) => items.Sum(item => item.Size);
+        internal static long RequiredSpace(IEnumerable<PlanItem> items, bool keepVersions, int dop)
+        {
+            long needed = 0;
+            if (keepVersions)
+            {
+                foreach (var item in items) needed += item.Size;
+                return needed;
+            }
+
+            // 差分量（縮むファイルは 0）に、同時に処理中の一時ファイル分を足す。
+            // 一時ファイルを書いているあいだは旧ファイルも残るので、差分量として数えていない分
+            // （新しい大きさと既存の大きさの小さい方）を、同時に処理できる数（dop 件）だけ見込む
+            int slots = Math.Clamp(dop, 1, 8);
+            var inFlight = new long[slots];
+            foreach (var item in items)
+            {
+                long existing = Math.Clamp(item.ExistingSize, 0, item.Size);
+                needed += item.Size - existing;
+
+                if (existing <= inFlight[slots - 1]) continue;
+                int i = slots - 1;
+                while (i > 0 && inFlight[i - 1] < existing) { inFlight[i] = inFlight[i - 1]; i--; }
+                inFlight[i] = existing;
+            }
+
+            foreach (long size in inFlight) needed += size;
+            return needed;
+        }
 
         private enum ConnectionState { Fine, Recovered, Lost }
 
@@ -747,9 +779,9 @@ namespace FilesBackup.Services
             {
                 if (chunk.Count == 0) return true;
 
-                // 一時ファイルにファイル全体を書いてから置き換えるので、上書き・世代管理のどちらでも
-                // ファイル全体の大きさの空きが必要（書き込み中は既存のファイルと一時ファイルが同居する）
-                long needed = RequiredSpace(chunk);
+                // 上書きでは置き換えで旧ファイルの分が解放されるため、差分量と同時処理中の一時ファイル分で足りる。
+                // 世代管理では旧ファイルが版のフォルダに残るため、ファイル全体の大きさが必要
+                long needed = RequiredSpace(chunk, versionDir != null, dop);
                 if (!dryRun && !HasEnoughSpace(dst, needed, out long free))
                 {
                     string root = Path.GetPathRoot(dst) ?? dst;
@@ -961,7 +993,8 @@ namespace FilesBackup.Services
                             chunk.Add(new PlanItem(
                                 isRoot ? file.Name : Path.Combine(rel, file.Name),
                                 isRoot ? dstName : Path.Combine(dstRel, dstName),
-                                info.Length));
+                                info.Length,
+                                existing?.Length ?? 0));
                             Interlocked.Add(ref c.PlannedBytes, info.Length);
                             if (chunk.Count >= ChunkSize && !Flush())
                             {
@@ -976,7 +1009,7 @@ namespace FilesBackup.Services
                             if (existing != null && scrubCycle > 0 && !IsOnlineOnly(existing.Attributes) &&
                                 IsScrubTarget(relPath, scrubCycle, scrubDay))
                             {
-                                scrub.Add(new PlanItem(relPath, isRoot ? dstName : Path.Combine(dstRel, dstName), info.Length));
+                                scrub.Add(new PlanItem(relPath, isRoot ? dstName : Path.Combine(dstRel, dstName), info.Length, existing.Length));
                                 if (scrub.Count >= 10_000) FlushScrub();
                             }
                         }

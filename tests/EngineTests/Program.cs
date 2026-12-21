@@ -1847,13 +1847,37 @@ internal static partial class Program
         Check((bool)method.Invoke(null, enough)! && (long)enough[2]! > 0, "必要量が空きより少なければ OK");
         Check(!(bool)method.Invoke(null, tooMuch)!, "必要量が空きを超えれば NG");
 
-        // 一時ファイルにファイル全体を書いてから置き換えるため、上書きでも差分量ではなく全体の大きさで判定する
-        var items = new[]
+        // 世代管理（前の版を残す）では置き換えた旧ファイルが版のフォルダに残るため、ファイル全体の大きさが必要
+        var versioned = new[]
         {
-            new BackupManager.PlanItem("a.bin", "a.bin", 1000),
-            new BackupManager.PlanItem("b.bin", "b.bin", 2500),
+            new BackupManager.PlanItem("a.bin", "a.bin", 1000, 900),
+            new BackupManager.PlanItem("b.bin", "b.bin", 2500, 2500),
         };
-        Check(BackupManager.RequiredSpace(items) == 3500, "空き容量は一時ファイル分を含めた全体の大きさで判定する");
+        Check(BackupManager.RequiredSpace(versioned, keepVersions: true, dop: 4) == 3500,
+            $"世代管理ではファイル全体の大きさで判定する（{BackupManager.RequiredSpace(versioned, true, 4)}）");
+
+        // 上書きでは置き換えで旧ファイルの分が解放されるため、差分量＋同時処理中の一時ファイル分で足りる
+        const int chunkFiles = 1000;
+        const long newSize = 100 * 1024, existingSize = newSize - 1024;
+        var overwrite = Enumerable.Range(0, chunkFiles)
+            .Select(i => new BackupManager.PlanItem($"{i}.bin", $"{i}.bin", newSize, existingSize))
+            .ToArray();
+        long overwriteNeeded = BackupManager.RequiredSpace(overwrite, keepVersions: false, dop: 4);
+        Check(overwriteNeeded == chunkFiles * 1024L + 4 * existingSize,
+            $"上書きは差分量と同時処理分だけで足りる（{overwriteNeeded}）");
+        Check(overwriteNeeded < chunkFiles * newSize, "上書きの必要量はファイル全体の合計より小さい");
+        Check(BackupManager.RequiredSpace(overwrite, keepVersions: false, dop: 1) == chunkFiles * 1024L + existingSize,
+            "同時に処理する数が少なければ、一時ファイル分も少なく見積もる");
+
+        // 新規（コピー先に無い）ファイルは、ファイル全体の大きさが必要
+        var fresh = new[] { new BackupManager.PlanItem("c.bin", "c.bin", 1000) };
+        Check(BackupManager.RequiredSpace(fresh, keepVersions: false, dop: 4) == 1000,
+            "新規ファイルはファイル全体の大きさで判定する");
+
+        // 縮むファイルは差し引き 0 とし、解放される分は当てにしない（一時ファイルの分だけ見込む）
+        var shrunk = new[] { new BackupManager.PlanItem("d.bin", "d.bin", 500, 1000) };
+        Check(BackupManager.RequiredSpace(shrunk, keepVersions: false, dop: 4) == 500,
+            "縮むファイルは一時ファイル分だけを見込む");
     }
 
     private static void Validation()
