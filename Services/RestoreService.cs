@@ -118,6 +118,7 @@ namespace FilesBackup.Services
                 string dir = Path.GetDirectoryName(dest)!;
                 string temp = Path.Combine(dir, $"~fbrestore-{Guid.NewGuid():N}.tmp");
                 string? kept = null;
+                FileAttributes? oldAttrs = null;
                 try
                 {
                     Directory.CreateDirectory(dir);
@@ -137,7 +138,11 @@ namespace FilesBackup.Services
                             // 読み取り専用・隠し・システム属性のファイルは、そのままでは上書きできない
                             const FileAttributes blocking = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;
                             var attrs = File.GetAttributes(dest);
-                            if ((attrs & blocking) != 0) File.SetAttributes(dest, attrs & ~blocking);
+                            if ((attrs & blocking) != 0)
+                            {
+                                File.SetAttributes(dest, attrs & ~blocking);
+                                oldAttrs = attrs;
+                            }
                         }
                     }
 
@@ -152,6 +157,11 @@ namespace FilesBackup.Services
                         {
                             try { File.Move(kept, dest); kept = null; }
                             catch (Exception rollback) { Logger.Warn(L.F("名前を変えたファイルを元に戻せませんでした: {0} - {1}", kept, rollback.Message)); }
+                        }
+                        else if (oldAttrs != null)
+                        {
+                            // 属性を外した後に置き換えに失敗した場合も、既存ファイルの属性を元に戻す
+                            try { if (File.Exists(dest)) File.SetAttributes(dest, oldAttrs.Value); } catch { }
                         }
                         throw;
                     }
