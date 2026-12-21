@@ -87,23 +87,29 @@ namespace FilesBackup.Services
         public static void MigrateFromDesktopVersion()
         {
             if (!PackageInfo.IsPackaged || IsOverridden) return;
+            MigrateFromDesktopVersion(DesktopUserDataDir, UserDataDir);
+        }
+
+        // テストからも、実際の保存先に触れずに同じ手順を確かめられるように分ける
+        internal static void MigrateFromDesktopVersion(string desktopDir, string userDir)
+        {
             try
             {
-                if (!Directory.Exists(DesktopUserDataDir) ||
-                    File.Exists(Path.Combine(UserDataDir, "app_settings.json")) ||
-                    Directory.Exists(Path.Combine(UserDataDir, "Config")))
+                if (!Directory.Exists(desktopDir) ||
+                    File.Exists(Path.Combine(userDir, "app_settings.json")) ||
+                    Directory.Exists(Path.Combine(userDir, "Config")))
                     return;
 
-                CopyIfMissing(Path.Combine(DesktopUserDataDir, "app_settings.json"), Path.Combine(UserDataDir, "app_settings.json"));
-                CopyIfMissing(Path.Combine(DesktopUserDataDir, "history.json"), Path.Combine(UserDataDir, "history.json"));
-                CopyIfMissing(Path.Combine(DesktopUserDataDir, "network_drives.json"), Path.Combine(UserDataDir, "network_drives.json"));
-                CopyIfMissing(Path.Combine(DesktopUserDataDir, "Logs", "alert_state.json"), Path.Combine(UserDataDir, "Logs", "alert_state.json"));
-                string oldConfig = Path.Combine(DesktopUserDataDir, "Config");
+                CopyIfMissing(Path.Combine(desktopDir, "app_settings.json"), Path.Combine(userDir, "app_settings.json"));
+                CopyIfMissing(Path.Combine(desktopDir, "history.json"), Path.Combine(userDir, "history.json"));
+                CopyIfMissing(Path.Combine(desktopDir, "network_drives.json"), Path.Combine(userDir, "network_drives.json"));
+                CopyIfMissing(Path.Combine(desktopDir, "Logs", "alert_state.json"), Path.Combine(userDir, "Logs", "alert_state.json"));
+                string oldConfig = Path.Combine(desktopDir, "Config");
                 if (Directory.Exists(oldConfig))
                     foreach (var file in Directory.GetFiles(oldConfig, "*.json"))
-                        CopyIfMissing(file, Path.Combine(UserDataDir, "Config", Path.GetFileName(file)));
+                        CopyIfMissing(file, Path.Combine(userDir, "Config", Path.GetFileName(file)));
 
-                Logger.Info(L.F("以前の版の設定と履歴を引き継ぎました: {0} → {1}", DesktopUserDataDir, UserDataDir));
+                Logger.Info(L.F("以前の版の設定と履歴を引き継ぎました: {0} → {1}", desktopDir, userDir));
             }
             catch (Exception ex)
             {
@@ -154,18 +160,21 @@ namespace FilesBackup.Services
         /// 設定内のパスワード（DPAPI）は、この PC 共通（LocalMachine）で暗号化し直す。
         /// 戻り値は、復号できず再入力が必要なパスワード（表示用の名前）。
         /// </summary>
-        public static List<string> EnableMachineMode()
+        public static List<string> EnableMachineMode() => EnableMachineMode(UserDataDir, MachineDataDir);
+
+        // テストからも、実際の %ProgramData% に触れずに同じ手順を確かめられるように分ける
+        internal static List<string> EnableMachineMode(string userDataDir, string machineDataDir)
         {
-            string machineConfig = Path.Combine(MachineDataDir, "Config");
-            string machineLogs = Path.Combine(MachineDataDir, "Logs");
-            string machineHistory = Path.Combine(MachineDataDir, "history.json");
+            string machineConfig = Path.Combine(machineDataDir, "Config");
+            string machineLogs = Path.Combine(machineDataDir, "Logs");
+            string machineHistory = Path.Combine(machineDataDir, "history.json");
             // 設定と同じ扱い（管理者だけが書き込める）
             string machineNetworkDrives = Path.Combine(machineConfig, "network_drives.json");
 
             Directory.CreateDirectory(machineConfig);
             Directory.CreateDirectory(machineLogs);
 
-            string userConfig = Path.Combine(UserDataDir, "Config");
+            string userConfig = Path.Combine(userDataDir, "Config");
             foreach (var name in ConfigFiles)
             {
                 string from = Path.Combine(userConfig, name);
@@ -177,14 +186,14 @@ namespace FilesBackup.Services
             // 自動実行など別のアカウントから復号できないので、コピーした側を PC 単位（LocalMachine）に作り直す
             var needReentry = SecretsMigration.ReprotectConfigDir(machineConfig, DataProtectionScope.LocalMachine);
 
-            string userHistory = Path.Combine(UserDataDir, "history.json");
+            string userHistory = Path.Combine(userDataDir, "history.json");
             if (!File.Exists(machineHistory))
             {
                 if (File.Exists(userHistory)) File.Copy(userHistory, machineHistory);
                 else File.WriteAllText(machineHistory, "[]");
             }
 
-            string userNetworkDrives = Path.Combine(UserDataDir, "network_drives.json");
+            string userNetworkDrives = Path.Combine(userDataDir, "network_drives.json");
             if (!File.Exists(machineNetworkDrives) && File.Exists(userNetworkDrives))
                 File.Copy(userNetworkDrives, machineNetworkDrives);
 
@@ -197,7 +206,7 @@ namespace FilesBackup.Services
 
             AllowUsersToModifyFile(machineHistory);
 
-            File.WriteAllText(MachineModeFlagPath, L.T("FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"));
+            File.WriteAllText(Path.Combine(machineDataDir, "machine_mode.flag"), L.T("FilesBackup の設定・ログ・履歴をこのフォルダに保存します。このファイルを削除すると、ユーザー単位の保存先に戻ります。"));
             return needReentry;
         }
 
@@ -229,10 +238,12 @@ namespace FilesBackup.Services
         /// 設定内のパスワード（DPAPI）は、今のユーザー（CurrentUser）で暗号化し直す。
         /// 戻り値は、復号できず再入力が必要なパスワード（表示用の名前）。
         /// </summary>
-        public static List<string> DisableMachineMode()
+        public static List<string> DisableMachineMode() => DisableMachineMode(UserDataDir, MachineDataDir);
+
+        internal static List<string> DisableMachineMode(string userDataDir, string machineDataDir)
         {
-            string machineConfig = Path.Combine(MachineDataDir, "Config");
-            string userConfig = Path.Combine(UserDataDir, "Config");
+            string machineConfig = Path.Combine(machineDataDir, "Config");
+            string userConfig = Path.Combine(userDataDir, "Config");
             Directory.CreateDirectory(userConfig);
 
             foreach (var name in ConfigFiles)
@@ -245,7 +256,7 @@ namespace FilesBackup.Services
             // PC 単位（LocalMachine）のままだと、この PC の誰でも復号できてしまうので、ユーザー単位に作り直す
             var needReentry = SecretsMigration.ReprotectConfigDir(userConfig, DataProtectionScope.CurrentUser);
 
-            File.Delete(MachineModeFlagPath);
+            File.Delete(Path.Combine(machineDataDir, "machine_mode.flag"));
             return needReentry;
         }
     }

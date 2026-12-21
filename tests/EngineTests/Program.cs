@@ -51,6 +51,7 @@ internal static partial class Program
             ("事前チェック", Validation),
             ("設定：旧形式の除外を分類・インポート/エクスポート", ConfigStoreRoundTrip),
             ("設定：旧保存先からの移行", Migration),
+            ("設定：Store 版の引き継ぎ・管理者運用モードの切り替え", AppPathsMigration),
             ("スケジュール：取りこぼし判定", MissedRunDetection),
             ("履歴：記録とエラー数の上限", History),
             ("同時実行ロック", RunLockWorks),
@@ -973,6 +974,23 @@ internal static partial class Program
         File.SetAttributes(ro, FileAttributes.Normal);
         File.SetAttributes(Path.Combine(roTarget, "ro.txt"), FileAttributes.Normal);
 
+        // 5b. 一時ファイルへのコピーは終わったが、既存ファイルの置き換えに失敗した場合:
+        //     既存ファイルの内容と属性をそのまま残し、一時ファイルも残さない
+        string replaceSnap = D("rsx_snap"), replaceTarget = D("rsx_target");
+        F(Path.Combine(replaceSnap, "keep.txt"), "from backup");
+        string existingFile = F(Path.Combine(replaceTarget, "keep.txt"), "current data");
+        File.SetAttributes(existingFile, FileAttributes.ReadOnly | FileAttributes.Hidden);
+        RestoreService.RestoreOutcome replaceFailed;
+        // 読み取りは許すが削除は許さない開き方にして、一時ファイルからの置き換えだけを失敗させる
+        using (new FileStream(existingFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            replaceFailed = RestoreService.Restore(new[] { Path.Combine(replaceSnap, "keep.txt") }, replaceSnap, replaceTarget, keepExisting: false, CancellationToken.None);
+        Check(replaceFailed.Errors == 1 && replaceFailed.Files == 0 && File.ReadAllText(existingFile) == "current data",
+            $"置き換えに失敗したら既存ファイルの内容を残す（エラー {replaceFailed.Errors} 件・戻した {replaceFailed.Files} 件）");
+        Check((File.GetAttributes(existingFile) & (FileAttributes.ReadOnly | FileAttributes.Hidden)) == (FileAttributes.ReadOnly | FileAttributes.Hidden),
+            "置き換えに失敗したら既存ファイルの属性も元に戻す");
+        Check(Directory.GetFiles(replaceTarget, "~fbrestore-*").Length == 0, "置き換えに失敗しても一時ファイルを残さない");
+        File.SetAttributes(existingFile, FileAttributes.Normal);
+
         // 6. コピー先がドライブ直下（E:\ など）でも戻せる（今のフォルダがそのドライブにあっても、相対パスを取り違えない）
         string driveSnap = D("rsd_snap"), driveTarget = D("rsd_target");
         F(Path.Combine(driveSnap, "sub", "d.txt"), "drive root");
@@ -1827,7 +1845,39 @@ internal static partial class Program
         object?[] enough = { _root, 0L, null };
         object?[] tooMuch = { _root, long.MaxValue / 4, null };
         Check((bool)method.Invoke(null, enough)! && (long)enough[2]! > 0, "必要量が空きより少なければ OK");
-        Check(!(bool)method.Invoke(null, tooMuch)!, "必要量が空きを超えれば NG（差分量で判定）");
+        Check(!(bool)method.Invoke(null, tooMuch)!, "必要量が空きを超えれば NG");
+
+        // 世代管理（前の版を残す）では置き換えた旧ファイルが版のフォルダに残るため、ファイル全体の大きさが必要
+        var versioned = new[]
+        {
+            new BackupManager.PlanItem("a.bin", "a.bin", 1000, 900),
+            new BackupManager.PlanItem("b.bin", "b.bin", 2500, 2500),
+        };
+        Check(BackupManager.RequiredSpace(versioned, keepVersions: true, dop: 4) == 3500,
+            $"世代管理ではファイル全体の大きさで判定する（{BackupManager.RequiredSpace(versioned, true, 4)}）");
+
+        // 上書きでは置き換えで旧ファイルの分が解放されるため、差分量＋同時処理中の一時ファイル分で足りる
+        const int chunkFiles = 1000;
+        const long newSize = 100 * 1024, existingSize = newSize - 1024;
+        var overwrite = Enumerable.Range(0, chunkFiles)
+            .Select(i => new BackupManager.PlanItem($"{i}.bin", $"{i}.bin", newSize, existingSize))
+            .ToArray();
+        long overwriteNeeded = BackupManager.RequiredSpace(overwrite, keepVersions: false, dop: 4);
+        Check(overwriteNeeded == chunkFiles * 1024L + 4 * existingSize,
+            $"上書きは差分量と同時処理分だけで足りる（{overwriteNeeded}）");
+        Check(overwriteNeeded < chunkFiles * newSize, "上書きの必要量はファイル全体の合計より小さい");
+        Check(BackupManager.RequiredSpace(overwrite, keepVersions: false, dop: 1) == chunkFiles * 1024L + existingSize,
+            "同時に処理する数が少なければ、一時ファイル分も少なく見積もる");
+
+        // 新規（コピー先に無い）ファイルは、ファイル全体の大きさが必要
+        var fresh = new[] { new BackupManager.PlanItem("c.bin", "c.bin", 1000) };
+        Check(BackupManager.RequiredSpace(fresh, keepVersions: false, dop: 4) == 1000,
+            "新規ファイルはファイル全体の大きさで判定する");
+
+        // 縮むファイルは差し引き 0 とし、解放される分は当てにしない（一時ファイルの分だけ見込む）
+        var shrunk = new[] { new BackupManager.PlanItem("d.bin", "d.bin", 500, 1000) };
+        Check(BackupManager.RequiredSpace(shrunk, keepVersions: false, dop: 4) == 500,
+            "縮むファイルは一時ファイル分だけを見込む");
     }
 
     private static void Validation()
@@ -1903,6 +1953,89 @@ internal static partial class Program
         {
             if (createdLegacy) Directory.Delete(legacyDir, true);
         }
+    }
+
+    private static void AppPathsMigration()
+    {
+        // 1. Microsoft Store 版への引き継ぎ（GitHub 版の保存先 → パッケージの保存先）
+        string src = D("md_src"), dst = Path.Combine(_root, "md_dst");
+        F(Path.Combine(src, "app_settings.json"), "{\"Language\":\"en\"}");
+        F(Path.Combine(src, "history.json"), "[]");
+        F(Path.Combine(src, "network_drives.json"), "{}");
+        F(Path.Combine(src, "Logs", "alert_state.json"), "{\"LastAlertedRun\":null}");
+        F(Path.Combine(src, "Config", "backup_config.json"), "[]");
+        F(Path.Combine(src, "Config", "ignore_config.json"), "{}");
+        F(Path.Combine(src, "Logs", "debug.txt"), "not copied");
+        F(Path.Combine(src, "Config", "notes.txt"), "not copied");
+
+        AppPaths.MigrateFromDesktopVersion(src, dst);
+        Check(File.ReadAllText(Path.Combine(dst, "app_settings.json")) == "{\"Language\":\"en\"}" &&
+              File.Exists(Path.Combine(dst, "history.json")) && File.Exists(Path.Combine(dst, "network_drives.json")) &&
+              File.ReadAllText(Path.Combine(dst, "Logs", "alert_state.json")).Contains("LastAlertedRun") &&
+              File.ReadAllText(Path.Combine(dst, "Config", "backup_config.json")) == "[]" &&
+              File.ReadAllText(Path.Combine(dst, "Config", "ignore_config.json")) == "{}",
+            "旧版の設定・履歴・ログ・ネットワーク割り当てを Config の JSON ごと引き継ぐ");
+        Check(File.Exists(Path.Combine(src, "app_settings.json")) && File.Exists(Path.Combine(src, "Config", "backup_config.json")) &&
+              !File.Exists(Path.Combine(dst, "Config", "notes.txt")) && !File.Exists(Path.Combine(dst, "Logs", "debug.txt")),
+            "引き継ぎ後も元のファイルは残し、JSON 以外のファイルは引き継がない");
+
+        // 引き継ぎ先に既に設定（app_settings.json または Config フォルダ）があれば何もしない
+        string existing = Path.Combine(_root, "md_existing");
+        F(Path.Combine(existing, "app_settings.json"), "{\"Language\":\"ja\"}");
+        AppPaths.MigrateFromDesktopVersion(src, existing);
+        Check(File.ReadAllText(Path.Combine(existing, "app_settings.json")) == "{\"Language\":\"ja\"}" &&
+              !File.Exists(Path.Combine(existing, "history.json")) && !Directory.Exists(Path.Combine(existing, "Config")),
+            "引き継ぎ先に既にアプリ設定があれば上書きも追加もしない");
+
+        string existingConfig = Path.Combine(_root, "md_existing_config");
+        F(Path.Combine(existingConfig, "Config", "backup_config.json"), "[]");
+        AppPaths.MigrateFromDesktopVersion(src, existingConfig);
+        Check(!File.Exists(Path.Combine(existingConfig, "app_settings.json")),
+            "引き継ぎ先に既に Config フォルダがあれば引き継がない");
+
+        // 2. 管理者運用モードの切り替え（通常 → 管理者運用モード → 通常）
+        string userDir = D("mm_user"), machineDir = Path.Combine(_root, "mm_machine");
+        var userScope = System.Security.Cryptography.DataProtectionScope.CurrentUser;
+        ConfigStore.Write(Path.Combine(userDir, "Config", "alert_config.json"),
+            new AlertConfig { EmailEnabled = true, SmtpHost = "smtp.example.test", SmtpPasswordProtected = Secrets.Protect("mail-pw", userScope) });
+        ConfigStore.Write(Path.Combine(userDir, "Config", "archive_config.json"),
+            new ArchiveConfig { Enabled = true, Folder = @"D:\arc", PasswordProtected = Secrets.Protect("zip-pw", userScope) });
+        ConfigStore.Write(Path.Combine(userDir, "Config", "options_config.json"), new BackupOptions { MirrorMode = true });
+        File.WriteAllText(Path.Combine(userDir, "history.json"), "[{\"Trigger\":\"manual\"}]");
+        File.WriteAllText(Path.Combine(userDir, "network_drives.json"), "{\"Z\":\"\\\\nas\\\\share\"}");
+
+        var enableLost = AppPaths.EnableMachineMode(userDir, machineDir);
+        var alert = ConfigStore.Read<AlertConfig>(Path.Combine(machineDir, "Config", "alert_config.json"))!;
+        var archive = ConfigStore.Read<ArchiveConfig>(Path.Combine(machineDir, "Config", "archive_config.json"))!;
+        Check(enableLost.Count == 0 && IsMachineScoped(alert.SmtpPasswordProtected) && IsMachineScoped(archive.PasswordProtected) &&
+              Secrets.Unprotect(alert.SmtpPasswordProtected) == "mail-pw" && Secrets.Unprotect(archive.PasswordProtected) == "zip-pw",
+            "管理者運用モードへ切り替えると、パスワードを PC 単位で暗号化し直して引き継ぐ");
+        Check(alert.EmailEnabled && alert.SmtpHost == "smtp.example.test" && archive.Enabled && archive.Folder == @"D:\arc" &&
+              ConfigStore.Read<BackupOptions>(Path.Combine(machineDir, "Config", "options_config.json"))!.MirrorMode,
+            "パスワード以外の設定も引き継ぐ");
+        Check(File.Exists(Path.Combine(machineDir, "history.json")) && File.Exists(Path.Combine(machineDir, "Config", "network_drives.json")) &&
+              File.Exists(Path.Combine(machineDir, "machine_mode.flag")) && Directory.Exists(Path.Combine(machineDir, "Logs")),
+            "履歴・ネットワーク割り当て・印のファイルを引き継ぐ");
+        Check(AppPaths.UsersCanModify(new FileInfo(Path.Combine(machineDir, "history.json")).GetAccessControl()),
+            "管理者運用モードの履歴は標準ユーザーも書き込める");
+
+        var disableLost = AppPaths.DisableMachineMode(userDir, machineDir);
+        var userAlert = ConfigStore.Read<AlertConfig>(Path.Combine(userDir, "Config", "alert_config.json"))!;
+        var userArchive = ConfigStore.Read<ArchiveConfig>(Path.Combine(userDir, "Config", "archive_config.json"))!;
+        Check(disableLost.Count == 0 && !IsMachineScoped(userAlert.SmtpPasswordProtected) && !IsMachineScoped(userArchive.PasswordProtected) &&
+              Secrets.Unprotect(userAlert.SmtpPasswordProtected) == "mail-pw" && Secrets.Unprotect(userArchive.PasswordProtected) == "zip-pw",
+            "通常モードへ戻すと、パスワードをユーザー単位で暗号化し直して引き継ぐ");
+        Check(!File.Exists(Path.Combine(machineDir, "machine_mode.flag")), "通常モードへ戻すと印のファイルを消す");
+
+        // 復号できないパスワードは再入力が必要な項目として返し、もう片方は引き継ぐ
+        ConfigStore.Write(Path.Combine(machineDir, "Config", "alert_config.json"),
+            new AlertConfig { SmtpPasswordProtected = "!!not-base64!!" });
+        var reentry = AppPaths.DisableMachineMode(userDir, machineDir);
+        Check(reentry.Count == 1 && reentry[0] == L.T("通知メールの SMTP パスワード") &&
+              ConfigStore.Read<AlertConfig>(Path.Combine(userDir, "Config", "alert_config.json"))!.SmtpPasswordProtected == "",
+            "切り替えで復号できないパスワードは空にして再入力を求める");
+        Check(Secrets.Unprotect(ConfigStore.Read<ArchiveConfig>(Path.Combine(userDir, "Config", "archive_config.json"))!.PasswordProtected) == "zip-pw",
+            "もう片方の復号できるパスワードはそのまま引き継ぐ");
     }
 
     private static void MissedRunDetection()
@@ -2016,6 +2149,16 @@ internal static partial class Program
         Check(!loaded.StartWithWindows && loaded.Language == "en", "保存した内容を読み込める");
         Check(StartupRegistration.CommandFor(@"C:\Program Files\FilesBackup\FilesBackup.exe")
               == "\"C:\\Program Files\\FilesBackup\\FilesBackup.exe\" --tray", "自動起動のコマンド（トレイで起動）");
+
+        // 削除した未使用プロパティを含む旧バージョンの JSON も、そのまま読み込める（未知の項目は無視される）
+        File.WriteAllText(AppPaths.AppSettingsPath,
+            "{\"StartWithWindows\":false,\"AutoCheckUpdates\":false,\"LastUpdateCheck\":\"2026-01-02T03:04:05Z\",\"SkippedVersion\":\"3.0.1\",\"Language\":\"en\"}");
+        var legacy = ConfigStore.LoadAppSettings();
+        Check(!legacy.StartWithWindows && legacy.Language == "en", "削除したプロパティを含む旧 app_settings.json も読み込める");
+        ConfigStore.SaveAppSettings(legacy);
+        string savedJson = File.ReadAllText(AppPaths.AppSettingsPath);
+        Check(!savedJson.Contains("AutoCheckUpdates") && !savedJson.Contains("LastUpdateCheck") && !savedJson.Contains("SkippedVersion") &&
+              ConfigStore.LoadAppSettings().Language == "en", "保存し直すと削除したプロパティは書き出されない");
     }
 
     private static void LanguageInit()
@@ -2220,6 +2363,23 @@ internal static partial class Program
             "パスワード未設定なら再入力は求めない");
         File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
         Check(SecretsMigration.ReprotectConfigDir(empty, machine).Count == 0, "壊れた設定ファイルでも例外にならない");
+
+        // 壊れた設定ファイルがあっても、もう片方の設定のパスワードは移行する
+        File.WriteAllText(Path.Combine(empty, "alert_config.json"), "{ broken");
+        ConfigStore.Write(Path.Combine(empty, "archive_config.json"), new ArchiveConfig { PasswordProtected = userArc });
+        lost = SecretsMigration.ReprotectConfigDir(empty, machine);
+        var migratedArchive = ConfigStore.Read<ArchiveConfig>(Path.Combine(empty, "archive_config.json"))!;
+        Check(lost.Count == 0 && IsMachineScoped(migratedArchive.PasswordProtected) && Secrets.Unprotect(migratedArchive.PasswordProtected) == "arc-pass",
+            "壊れた設定ファイルがあっても、もう片方の設定のパスワードは移行する");
+
+        // パスワードが未設定の設定ファイルは書き換えない
+        string noPasswordPath = Path.Combine(empty, "alert_config.json");
+        ConfigStore.Write(noPasswordPath, new AlertConfig { SmtpHost = "smtp.example.test" });
+        var fixedTime = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(noPasswordPath, fixedTime);
+        lost = SecretsMigration.ReprotectConfigDir(empty, machine);
+        Check(lost.Count == 0 && File.GetLastWriteTimeUtc(noPasswordPath) == fixedTime,
+            "パスワードが未設定の設定ファイルは書き換えない");
     }
 
     private static void UnsavedInputGuardConfirm()
