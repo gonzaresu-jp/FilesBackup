@@ -122,12 +122,22 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   Files that mirror mode deletes are moved here instead of being deleted.
 - If a source file gets corrupted or encrypted by ransomware, you can get back the version from before it was overwritten.
 - Versions older than the retention period (30 days by default) are deleted during the next backup.
+- If you set a **size limit** (none by default), the oldest versions are deleted when the total size of previous versions exceeds it. Set one if you back up large files that change every time, such as virtual disks (`.vhdx`).
+  - The limit applies to each destination folder. If several destinations are on the same drive, choose limits whose total fits the drive.
+  - The latest version is kept even when it exceeds the limit (this is noted in the result and the log). Once a later backup creates a newer version, it can be deleted.
+  - Files larger than the limit are overwritten without keeping the previous version (noted in the result and the log). Files that mirror mode deletes are always moved to the previous versions, whatever their size.
+  - When there isn't enough free space to copy, only as many old versions as needed are deleted before copying, out of those the limit would remove anyway. If deleting all of them wouldn't be enough, versions within the limit are kept and the job stops because of insufficient space. If this only becomes clear partway through (a version can't be deleted, or deleting it doesn't free space), the remaining versions are kept and the job stops.
+  - Version folders whose date or size can't be determined are neither counted nor deleted.
+- Whether or not you set a limit, the result, history and notifications warn you when the next backup may run out of space if overwritten files add as much to the previous versions as this time.
 - Old-format version folders created by earlier versions under a non-Gregorian calendar (such as Japanese era years) are shown in the restore list. Folders whose date cannot be determined safely are not deleted automatically.
 
 #### Network drives (NAS)
 
 - Drive mappings such as `Z:` are only visible to the signed-in user, so scheduled runs with administrator privileges or runs before sign-in used to fail because `Z:\` could not be found.
   The app remembers the mapping (`Z:` → `\\server\share`) when it starts, and **copies via the UNC path** at run time.
+- A remembered mapping is used only when the current state of Windows confirms it (a connected mapping, or one registered with "Reconnect at sign-in").
+  If the letter now points to another share, has been reused for an external drive, or can't be confirmed, the job is **postponed** with the reason shown, so that nothing is written to an unintended share.
+  If the mapping can't be confirmed (for example, in runs before sign-in), enter the source and destination as `\\server\share`.
 - If the share can't be reached, the job is **postponed** instead of producing an error for every file. Scheduled runs wait up to 10 minutes for the NAS to wake up.
 - If the connection drops during a copy, the app waits up to 5 minutes for it to come back and continues where it left off. If it doesn't, the job is postponed and resumes on the next run.
 - If authentication fails, the app suggests saving the NAS user name and password in Windows Credential Manager.
@@ -220,7 +230,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   - the file to delete matches an exclusion, or is a link (junction)
   - a source folder couldn't be read, or the source was empty (possibly the wrong drive was connected)
   - the copy didn't finish because of insufficient space, cancellation or a lost connection
-- With versioning on, files are kept for the retention period before being overwritten or deleted by mirror mode.
+- With versioning on, files are kept for the retention period before being overwritten or deleted by mirror mode (if you set a size limit, the oldest versions beyond it are deleted).
 - Jobs whose drive or NAS can't be reached are postponed, so the history isn't flooded with errors.
 - Scheduled and manual runs never run at the same time.
 
@@ -239,7 +249,7 @@ The first time the Microsoft Store version starts, it copies the settings, histo
 
 In **administrator mode** (Settings → Storage), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
-Switching modes requires administrator privileges and restarts the app.
+Switching modes requires administrator privileges and restarts the app with standard privileges (it stays elevated if, for example, UAC is disabled or you elevated with a different administrator account).
 
 | File | Contents |
 | --- | --- |
@@ -287,6 +297,7 @@ Settings → Export settings saves all settings to a single JSON file.
     "MaxDegreeOfParallelism": 0,            // 0 = auto, 1–8 = fixed
     "KeepVersions": true,                   // Keep the previous version before overwriting or deleting
     "VersionRetentionDays": 30,             // Days to keep previous versions
+    "MaxVersionBytes": 0,                   // Size limit for previous versions (bytes, per destination; 0 = no limit)
     "DownloadOnlineOnlyFiles": false,       // Also download and copy online-only files
     "FixUnsupportedNames": true,            // Rename files whose names a NAS can't store
     "VerifyAfterCopy": false,               // Verify contents after copying

@@ -874,7 +874,7 @@ namespace FilesBackup
                 var done = _history.LastOrDefault(h => !h.Cancelled) ?? last;
                 tileCopied.Value = L.F("{0:N0} 件", done.FilesCopied);
                 tileCopied.Sub = $"{FormatBytes(done.BytesCopied)} ・ {done.Timestamp:MM/dd}";
-                int attention = done.TaskResults.Count(t => t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
+                int attention = done.TaskResults.Count(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
                 tileErrors.Value = L.F("{0:N0} 件", done.Errors);
                 tileErrors.ValueColor = done.Errors > 0 ? Theme.Danger : Theme.Success;
                 tileErrors.Sub = attention > 0 ? L.F("要確認の設定 {0} 件", attention) : L.T("問題はありません");
@@ -1687,7 +1687,7 @@ namespace FilesBackup
         private static string HistoryState(BackupResult h)
         {
             if (h.Cancelled) return "cancel";
-            bool attention = h.Errors > 0 || h.TaskResults.Any(t => t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
+            bool attention = h.Errors > 0 || h.TaskResults.Any(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
             return attention ? "warn" : "ok";
         }
 
@@ -1749,6 +1749,7 @@ namespace FilesBackup
             if (postponed > 0) return L.F("延期（{0}件）", postponed);
             if (skipped > 0) return L.F("スキップあり（{0}件）", skipped);
             if (h.Errors > 0) return L.T("エラーあり");
+            if (h.TaskResults.Any(t => t.LowSpaceWarning)) return L.T("完了（空き容量わずか）");
             return L.T("完了");
         }
 
@@ -2516,6 +2517,9 @@ namespace FilesBackup
 
         private static readonly int[] RetentionChoices = { 7, 14, 30, 60, 90, 180, 365 };
 
+        // 前の版の容量の上限（0 は上限なし）
+        private static readonly long[] VersionLimitChoices = { 0, 10L << 30, 50L << 30, 100L << 30, 200L << 30, 500L << 30, 1L << 40, 2L << 40 };
+
         private static readonly int[] ScrubChoices = { 0, 7, 14, 30, 90 };
         private static readonly long[] SpeedChoices = { 0, 1L << 20, 5L << 20, 10L << 20, 25L << 20, 50L << 20, 100L << 20 };
 
@@ -2534,7 +2538,15 @@ namespace FilesBackup
             retentionRow.AddLeft(Label(L.T("保持する期間"), width: 120));
             retentionRow.AddLeft(cmbRetention);
             retentionRow.AddFill(Label(L.T("これより古い版は、次のバックアップのときに削除します"), ThemedLabel.Style.Small, 20));
-            versions.Add(tglVersions, retentionRow);
+            // 設定ファイルで直接指定した、選択肢に無い値も「上限なし」に見せずそのまま表示する
+            long[] versionLimits = VersionLimitChoices.Append(Math.Max(0, _options.MaxVersionBytes)).Distinct().Order().ToArray();
+            var cmbVersionLimit = Combo(versionLimits.Select(b => b == 0 ? L.T("上限なし") : FormatBytes(b)), 110);
+            var limitRow = new RowPanel { Height = S(36), BackColor = Theme.Card };
+            limitRow.AddLeft(Label(L.T("容量の上限"), width: 120));
+            limitRow.AddLeft(cmbVersionLimit);
+            limitRow.AddFill(Label(L.T("超えたら古い版から削除します（コピー先ごと。最新の版は残します）"), ThemedLabel.Style.Small, 20));
+            versions.Add(tglVersions, retentionRow, limitRow,
+                Label(L.T("上限より大きいファイルは、上書きするときに前の版を残しません。上限なしでは、保持期間だけで整理します"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(versions);
 
             // ネットワークドライブ
@@ -2616,6 +2628,8 @@ namespace FilesBackup
             int idx = Array.IndexOf(RetentionChoices, _options.VersionRetentionDays);
             cmbRetention.SelectedIndex = idx >= 0 ? idx : Array.IndexOf(RetentionChoices, 30);
             cmbRetention.Enabled = _options.KeepVersions;
+            cmbVersionLimit.SelectedIndex = Array.IndexOf(versionLimits, Math.Max(0, _options.MaxVersionBytes));
+            cmbVersionLimit.Enabled = _options.KeepVersions;
             tglNames.Checked = _options.FixUnsupportedNames;
             tglOnline.Checked = _options.DownloadOnlineOnlyFiles;
             tglVerify.Checked = _options.VerifyAfterCopy;
@@ -2650,7 +2664,14 @@ namespace FilesBackup
                 if (_loading) return;
                 UpdateOptions(o => o.KeepVersions = tglVersions.Checked, () => tglVersions.Checked = _options.KeepVersions);
                 cmbRetention.Enabled = _options.KeepVersions;
+                cmbVersionLimit.Enabled = _options.KeepVersions;
                 RefreshSide();
+            };
+            cmbVersionLimit.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading || cmbVersionLimit.SelectedIndex < 0) return;
+                UpdateOptions(o => o.MaxVersionBytes = versionLimits[cmbVersionLimit.SelectedIndex],
+                    () => cmbVersionLimit.SelectedIndex = IndexOr(Array.IndexOf(versionLimits, Math.Max(0, _options.MaxVersionBytes)), 0));
             };
             cmbRetention.SelectedIndexChanged += (s, e) =>
             {
@@ -2923,8 +2944,15 @@ namespace FilesBackup
             RestartApp(elevated: true);
         }
 
+        private bool _restarting;
+
+        /// <summary>
+        /// アプリを再起動する。elevated: false なら標準権限で起動し直す
+        /// （管理者として動いているときはシェル経由で標準権限に戻す。戻せなければ管理者のまま再起動し、理由をログに残す）
+        /// </summary>
         private void RestartApp(bool elevated)
         {
+            if (_restarting) return;   // 起動の確認を待っている間の二重の操作
             if (BlockIfBusy(L.T("バックアップ実行中は再起動できません。"))) return;
 
             if (!PackageInfo.LaunchPathExists)
@@ -2933,13 +2961,11 @@ namespace FilesBackup
                 return;
             }
 
+            _restarting = true;
+            UseWaitCursor = true;
             try
             {
-                // 注意: elevated: false でも、管理者として動いているプロセスから起動した子プロセスは
-                // 昇格したトークンを引き継ぐため、標準権限には戻らない（標準権限のプロセスから呼んだときだけ標準権限になる）
-                var psi = new ProcessStartInfo(PackageInfo.LaunchPath, Program.RestartArg) { UseShellExecute = true };
-                if (elevated) psi.Verb = "runas";
-                Process.Start(psi);
+                AppRestarter.Restart(new RestartPlatform(), PackageInfo.LaunchPath, elevated);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
@@ -2949,6 +2975,11 @@ namespace FilesBackup
             {
                 ShowError(L.T("再起動できませんでした"), ex);
                 return;
+            }
+            finally
+            {
+                UseWaitCursor = false;
+                _restarting = false;
             }
 
             trayIcon.Visible = false;

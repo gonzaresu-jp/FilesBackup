@@ -86,6 +86,11 @@ internal static partial class Program
             ("ミラー：読めないフォルダの中は削除しない", MirrorUnreadableDir),
             ("世代管理：和暦でも版の日時を西暦で付ける", VersionStampCalendar),
             ("世代管理：旧形式の世代フォルダを判定し、復元に含め安全に扱う（#54）", LegacyVersionFolders),
+            ("世代管理：容量の上限の判定（#62）", VersionLimitPlan),
+            ("世代管理：容量の上限で古い世代から削除（#62）", VersionLimitPrunes),
+            ("世代管理：上限より大きいファイル（#62）", VersionLimitHugeFile),
+            ("世代管理：消せない・読めない世代（#62）", VersionLimitUndeletable),
+            ("世代管理：空き不足のときの整理と事前の警告（#62）", VersionLimitFreeSpace),
             ("世代管理：隠し属性を付けられなくても古い版を整理する", PruneWhenHiddenFails),
             ("コピー失敗・中止で既存のバックアップを壊さない", CopyFailureKeepsExisting),
             ("前の版を上書きしない", VersionNotOverwritten),
@@ -93,6 +98,14 @@ internal static partial class Program
             ("速さの上限つきコピーの属性", LimiterAttributes),
             ("名前付きミューテックスを同じユーザーで開き直せる", SharedMutexReopen),
             ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
+            ("#56 以前の版と共通の名前（ロック・ミューテックス・パイプ）", LegacyNamesPinned),
+            ("#56 新旧の名前のロック：相互排他と解放", SharedLockExcludesOldVersions),
+            ("#56 新旧の名前のロック：以前の版が先に作った場合", SharedLockWhenOldVersionCreatedFirst),
+            ("#56 新旧の名前のロック：取得順序・待ち時間・異常終了", SharedLockOrderAndTimeout),
+            ("#56 新旧の名前のロック：混在して競合してもデッドロックしない", SharedLockMixedContention),
+            ("#56 同時実行ロック：以前の版と重ならない", RunLockExcludesOldVersions),
+            ("#56 履歴：以前の版が使用中は待ち、空かなければ書かない", HistoryWaitsForOldVersions),
+            ("#56 ウィンドウの呼び出し：以前の版のパイプとも通じる", ShowPipeAcrossVersions),
             ("履歴：読めないときに過去の履歴を消さない", HistoryNotWiped),
             ("履歴：管理者運用モードで作り直しても標準ユーザーの書き込み許可を保つ", HistoryKeepsUsersAccess),
             ("履歴：上書きできない壊れた履歴の控えを実行のたびに増やさない", HistoryCorruptAsideNotPiledUp),
@@ -100,7 +113,13 @@ internal static partial class Program
             ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
+            ("#49 覚えた割り当ての判定（一致・不一致・未割り当て・転用）", StaleMappingDecision),
+            ("#49 覚えた割り当ての読み替え", StaleMappingResolve),
+            ("#49 古い割り当ての共有に書かない・消さない", StaleMappingBackup),
             ("#34 テーマ・言語の切り替え前に未保存の入力を確認する", UnsavedInputGuardConfirm),
+            ("#50 再起動：起動方法の選択と引数", RestartRoutes),
+            ("#50 再起動：標準権限に戻せないときの切り替え", RestartFallbacks),
+            ("#50 再起動：子プロセスからの合図", RestartAckSignal),
         };
 
         foreach (var (name, body) in tests)
@@ -257,8 +276,11 @@ internal static partial class Program
     {
         char free = UnusedDriveLetter();
         var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var savedSource = NetworkPaths.Source;
         try
         {
+            // 覚えた割り当ては、今の Windows の登録と同じときだけ使う（#49）
+            NetworkPaths.Source = new FakeMappings().Set(free, new(Persistent: @"\\nas-test\share"));
             NetworkPaths.SetRemembered(new Dictionary<string, string> { [free.ToString()] = @"\\nas-test\share" });
             Check(NetworkPaths.Resolve($@"{free}:\photos\2024") == @"\\nas-test\share\photos\2024", "覚えた割り当てで UNC に読み替え");
             Check(NetworkPaths.Resolve($@"{free}:\") == @"\\nas-test\share\", "ドライブ直下");
@@ -268,6 +290,7 @@ internal static partial class Program
         }
         finally
         {
+            NetworkPaths.Source = savedSource;
             NetworkPaths.SetRemembered(saved);
         }
     }
@@ -990,11 +1013,13 @@ internal static partial class Program
         //    バックアップの中のファイル自身を戻す先にしない
         char free = UnusedDriveLetter();
         var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var savedSource = NetworkPaths.Source;
         string mixedDst = D("rsm_dst"), mixedTarget = D("rsm_target");
         F(Path.Combine(mixedDst, "a.txt"), "backup");
         F(Path.Combine(mixedTarget, "a.txt"), "current");
         try
         {
+            NetworkPaths.Source = new FakeMappings().Set(free, new(Persistent: _root));
             NetworkPaths.SetRemembered(new Dictionary<string, string> { [free.ToString()] = _root });
             var mixed = RestoreService.Restore(new[] { Path.Combine(mixedDst, "a.txt") }, $@"{free}:\rsm_dst", mixedTarget, keepExisting: true, CancellationToken.None);
             Check(File.Exists(Path.Combine(mixedDst, "a.txt")) && File.ReadAllText(Path.Combine(mixedDst, "a.txt")) == "backup" &&
@@ -1004,6 +1029,7 @@ internal static partial class Program
         }
         finally
         {
+            NetworkPaths.Source = savedSource;
             NetworkPaths.SetRemembered(saved);
         }
 
@@ -2622,6 +2648,137 @@ internal static partial class Program
         finally
         {
             L.Set(english: false);
+        }
+    }
+
+    // ================= #50 管理者から標準権限への再起動 =================
+
+    /// <summary>実際には何も起動しない（UAC も出さない）IRestartPlatform</summary>
+    private sealed class FakeRestartPlatform : IRestartPlatform
+    {
+        public bool IsElevated { get; set; } = true;
+        public string? CurrentUserSid { get; set; } = "S-1-5-21-1";
+        public bool IsDataDirOverridden { get; set; }
+        public Func<ShellIdentity> Shell { get; set; } = () => new ShellIdentity("S-1-5-21-1", false);
+        public Func<string, Task> ViaShell { get; set; } = _ => Task.CompletedTask;
+        public Action OnLaunch { get; set; } = () => { };
+        public List<(string Path, string Args, string Dir)> ShellLaunches { get; } = new();
+        public List<(string Path, string Args, bool RunAs)> Launches { get; } = new();
+
+        public ShellIdentity GetShellIdentity() => Shell();
+
+        public Task LaunchViaShellAsync(string path, string arguments, string workingDirectory)
+        {
+            ShellLaunches.Add((path, arguments, workingDirectory));
+            return ViaShell(arguments);
+        }
+
+        public void Launch(string path, string arguments, bool runAs)
+        {
+            Launches.Add((path, arguments, runAs));
+            OnLaunch();
+        }
+    }
+
+    private const string RestartExe = @"C:\Program Files\Files Backup\FilesBackup.exe";
+
+    private static void RestartRoutes()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        static Task ChildStarts(string args) { RestartAck.SignalFromArgs(args.Split(' ')); return Task.CompletedTask; }
+
+        // 管理者として再起動：シェルは使わない
+        var p = new FakeRestartPlatform { IsElevated = false };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: true, timeout) == RestartMethod.Elevated &&
+              p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", true) }) && p.ShellLaunches.Count == 0, "管理者として再起動は runas で起動");
+
+        // 標準権限から標準権限：これまでどおり直接起動
+        p = new FakeRestartPlatform { IsElevated = false };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, timeout) == RestartMethod.Direct &&
+              p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", false) }) && p.ShellLaunches.Count == 0, "標準権限からの再起動は直接起動");
+
+        // 管理者から標準権限：シェル経由だけで起動する
+        p = new FakeRestartPlatform { ViaShell = ChildStarts };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, timeout) == RestartMethod.ViaShell &&
+              p.ShellLaunches.Count == 1 && p.Launches.Count == 0, "管理者から標準権限へはシェル経由で1回だけ起動");
+        var launched = p.ShellLaunches[0];
+        Check(launched.Path == RestartExe && launched.Dir == @"C:\Program Files\Files Backup", "空白を含むパスと作業フォルダをそのまま渡す");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(launched.Args, "^--restart --restart-ack=[0-9a-f]{32}$"), $"再起動と合図の引数（{launched.Args}）");
+    }
+
+    private static void RestartFallbacks()
+    {
+        void Falls(string name, FakeRestartPlatform p, bool shellCalled, string reason, int timeoutMs = 200)
+        {
+            string log = Logger.GetLogPath();
+            long before = File.Exists(log) ? File.ReadAllText(log).Length : 0;
+            var method = AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromMilliseconds(timeoutMs));
+            string added = File.ReadAllText(Logger.GetLogPath())[(int)before..];
+            Check(method == RestartMethod.FallbackDirect && p.ShellLaunches.Count == (shellCalled ? 1 : 0) &&
+                  p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", false) }), $"{name}：直接起動に1回だけ切り替える");
+            Check(added.Contains("[WARN]") && added.Contains(reason), $"{name}：理由をログに残す（{added.Trim()}）");
+        }
+
+        Falls("保存先の差し替え中", new FakeRestartPlatform { IsDataDirOverridden = true }, false, "環境変数");
+        Falls("シェルも管理者", new FakeRestartPlatform { Shell = () => new("S-1-5-21-1", true) }, false, "シェルも管理者");
+        Falls("別のユーザーで昇格", new FakeRestartPlatform { Shell = () => new("S-1-5-21-2", false) }, false, "ユーザーと違います");
+        Falls("シェルのユーザーが不明", new FakeRestartPlatform { CurrentUserSid = null, Shell = () => new(null, false) }, false, "ユーザーと違います");
+        Falls("シェルを調べられない", new FakeRestartPlatform { Shell = () => throw new InvalidOperationException("シェルが動いていません") }, false, "シェルが動いていません");
+        Falls("COM のエラー", new FakeRestartPlatform { ViaShell = _ => Task.FromException(new System.Runtime.InteropServices.COMException("RPC 失敗")) }, true, "RPC 失敗");
+        Falls("シェルが応答しない", new FakeRestartPlatform { ViaShell = _ => new TaskCompletionSource().Task }, true, "応答しません");
+        Falls("起動の合図が無い", new FakeRestartPlatform(), true, "確認できません");
+
+        // 依頼がエラーになっても、子プロセスが起動していれば二重に起動しない
+        var p = new FakeRestartPlatform
+        {
+            ViaShell = args =>
+            {
+                RestartAck.SignalFromArgs(args.Split(' '));
+                return Task.FromException(new InvalidOperationException("切断"));
+            },
+        };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromSeconds(5)) == RestartMethod.ViaShell && p.Launches.Count == 0,
+              "エラーになっても起動の合図があれば直接起動しない");
+
+        // 切り替えた後に遅れて起動した子プロセスは、終了する側になる
+        p = new FakeRestartPlatform();
+        AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromMilliseconds(50));
+        Check(!RestartAck.SignalFromArgs(p.ShellLaunches[0].Args.Split(' ')), "遅れて起動した子プロセスは続行しない");
+        Check(RestartAck.SignalFromArgs(p.Launches[0].Args.Split(' ')), "直接起動した子プロセスは続行する");
+
+        // 直接起動の失敗は呼び出し元に伝える（元のプロセスを終了させない）
+        p = new FakeRestartPlatform { IsDataDirOverridden = true, OnLaunch = () => throw new System.ComponentModel.Win32Exception(2) };
+        bool thrown = false;
+        try { AppRestarter.Restart(p, RestartExe, elevated: false); }
+        catch (System.ComponentModel.Win32Exception) { thrown = true; }
+        Check(thrown, "切り替え後の起動にも失敗したら例外を伝える");
+    }
+
+    private static void RestartAckSignal()
+    {
+        using (var ack = new RestartAck())
+        {
+            Check(!ack.Wait(TimeSpan.Zero), "合図の前は待つ");
+            Check(!RestartAck.SignalFromArgs(new[] { "app.exe", AppRestarter.AckArgPrefix + Guid.NewGuid().ToString("N") }) && !ack.Wait(TimeSpan.Zero),
+                  "別の識別子では合図しない");
+            Check(RestartAck.SignalFromArgs(new[] { "app.exe", AppRestarter.BuildArguments(ack.Id).Split(' ')[1] }) && ack.Wait(TimeSpan.Zero),
+                  "同じ識別子で合図が届く");
+        }
+        Check(RestartAck.SignalFromArgs(new[] { "app.exe" }) && RestartAck.SignalFromArgs(new[] { "app.exe", "--tray" }), "合図の引数が無ければそのまま起動");
+        Check(!RestartAck.SignalFromArgs(new[] { AppRestarter.AckArgPrefix }) && !RestartAck.SignalFromArgs(new[] { AppRestarter.AckArgPrefix + @"..\x" }),
+              "識別子の形でない引数は受け付けない");
+
+        // 実際のトークンの確認（読むだけ。何も起動しない）
+        var real = new RestartPlatform();
+        Check(real.CurrentUserSid?.StartsWith("S-1-") == true, "自分の SID を取得");
+        try
+        {
+            var shell = real.GetShellIdentity();
+            Check(shell.UserSid?.StartsWith("S-1-") == true, $"シェルのユーザーを取得（管理者: {shell.IsElevated}）");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Console.WriteLine($"  （シェルを確認できない環境のため省略: {ex.Message}）");
         }
     }
 }

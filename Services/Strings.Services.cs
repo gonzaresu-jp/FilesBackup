@@ -10,6 +10,7 @@
             d["エラー {0:N0} 件"] = "{0:N0} errors";
             d["（{0}）"] = " ({0})";
             d["{0:M/d HH:mm} のバックアップが失敗しました"] = "The backup at {0:M/d HH:mm} failed";
+            d["保存先の空き容量が残りわずかです"] = "The backup destination is running out of space";
             d["{0} 日間、バックアップが成功していません"] = "No successful backup for {0} days";
             d["最後に成功: {0}"] = "Last success: {0}";
             d["なし"] = "None";
@@ -172,6 +173,17 @@
             d["保持期間を過ぎた版を削除: {0}"] = "Deleted version past the retention period: {0}";
             d["古い版を削除できませんでした: {0} - {1}"] = "Could not delete old version: {0} - {1}";
             d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
+            d["前の版の大きさを確認できませんでした（容量の上限による削除の対象にしません）: {0} - {1}"] = "Could not determine the size of a previous version (it will not be deleted by the size limit): {0} - {1}";
+            d["前の版の上限（{0}）より大きいため、前の版を残さずに上書きしました: {1}（{2}）"] = "Overwritten without keeping the previous version because it is larger than the size limit ({0}): {1} ({2})";
+            d["古い版を削除しても必要な空きを確保できないため、残りの版は削除しません: {0}"] = "Not deleting the remaining versions because that still would not free enough space: {0}";
+            d["世代フォルダであることを確認できません"] = "Could not confirm that this is a version folder";
+            d["容量の上限を超えたため、古い版を削除: {0}（{1}）"] = "Deleted old version to stay within the size limit: {0} ({1})";
+            d["前の版の合計 {0} が上限（{1}）を超えています（最新の世代は残します）"] = "Previous versions total {0}, over the limit of {1} (the latest version is kept)";
+            d["前の版の容量を確認できませんでした（ログを確認してください）"] = "Could not check the size of previous versions (see the log)";
+            d["保存先の空きが {0} しかなく、次回は容量不足になる恐れがあります（今回増えた前の版 {1}）。前の版の容量の上限や保持期間、除外の設定を見直してください"] = "Only {0} is free at the destination, so the next backup may run out of space (previous versions grew by {1} this time). Review the size limit and retention period for previous versions, or your exclusions";
+            d["前の版の上限（{0}）より大きいファイル {1:N0} 件は、前の版を残さずに上書きしました"] = "Overwrote {1:N0} files larger than the previous-version size limit ({0}) without keeping the previous version";
+            d["前の版を上限（{0}）に収めるため、古い世代を {1:N0} 件（{2}）削除"] = "Deleted {1:N0} old versions ({2}) to stay within the size limit ({0})";
+            d["大きさを確認できない、または削除できない古い世代が {0:N0} 件あります（ログを確認してください）"] = "{0:N0} old versions could not be measured or deleted (see the log)";
             d["前の版のフォルダを隠しフォルダにできませんでした: {0} - {1}"] = "Could not hide the previous versions folder: {0} - {1}";
             d["旧形式の前の版（{0}）"] = "Previous version in an old format ({0})";
             d["日付を確認できない前の版（{0}）"] = "Previous version with an unconfirmed date ({0})";
@@ -219,6 +231,9 @@
             d["パスが不正です"] = "Invalid path";
             d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
             d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";
+            d["{0} の割り当てが、覚えているものと今の Windows の設定で違います（{1}）。ドライブを接続し直してからアプリを開くか、設定のパスを \\\\サーバー\\共有 の形にしてください"] = "The mapping of {0} that was remembered differs from the current Windows setting ({1}). Reconnect the drive and open the app, or enter the path as \\\\server\\share in the settings";
+            d["{0} は、ネットワークドライブ（{1}）にも、この PC のドライブや外付けドライブにも割り当てられているため、どちらか決められません。使うドライブを接続してからアプリを開くか、設定のパスを見直してください"] = "{0} is assigned both to a network drive ({1}) and to a drive on this PC or an external drive, so the app can't tell which one is meant. Connect the drive you want to use and open the app, or review the path in the settings";
+            d["{0} の今の割り当てを確かめられないため、前に覚えた {1} は使いません。ドライブを接続し直すか、設定のパスを \\\\サーバー\\共有 の形にしてください"] = "The current mapping of {0} can't be confirmed, so the remembered {1} is not used. Reconnect the drive, or enter the path as \\\\server\\share in the settings";
             d["{0} に接続できません（NAS の電源やネットワークを確認してください）"] = "Cannot connect to {0} (check the NAS power and the network)";
 
             // RestoreService

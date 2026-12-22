@@ -7,63 +7,38 @@ namespace FilesBackup.Services
     /// </summary>
     public sealed class RunLock : IDisposable
     {
-        private const string MutexBaseName = "FilesBackupRunLock";
-
-        // 管理者運用モードでは、別のセッションのプロセスとも共有する（データフォルダごとの名前）
-        private static readonly string MutexName = SharedMutex.ScopedName(MutexBaseName);
+        // データフォルダごとの名前（管理者運用モードでは、別のセッションのプロセスとも共有する）と、以前の版の名前の両方を取る。
+        // テストで差し替える
+        internal static LockNames Names = SharedMutex.NamesFor("FilesBackupRunLock");
 
         // このプロセスで取得中か。ミューテックスは同じスレッドからなら何度でも取得できてしまうため、プロセス内はこれで判定する
         private static int _heldInProcess;
 
-        private readonly Mutex? _mutex;
+        private readonly SharedLock? _lock;
         private bool _disposed;
-        public bool Acquired { get; }
+        public bool Acquired => _lock != null;
 
-        private RunLock(Mutex? mutex, bool acquired)
+        private RunLock(SharedLock? acquired)
         {
-            _mutex = mutex;
-            Acquired = acquired;
+            _lock = acquired;
         }
 
         public static RunLock TryAcquire()
         {
             if (Interlocked.CompareExchange(ref _heldInProcess, 1, 0) != 0)
-                return new RunLock(null, false);   // このプロセスの別の処理が実行中
+                return new RunLock(null);   // このプロセスの別の処理が実行中
 
-            Mutex? mutex = null;
+            SharedLock? acquired = null;
             try
             {
-                mutex = SharedMutex.Open(MutexName);
-                bool acquired;
-                try
-                {
-                    acquired = mutex.WaitOne(0);
-                }
-                catch (AbandonedMutexException)
-                {
-                    acquired = true;   // 前の実行が異常終了していた
-                }
-
-                if (!acquired)
-                {
-                    mutex.Dispose();
-                    Volatile.Write(ref _heldInProcess, 0);
-                    return new RunLock(null, false);
-                }
-                return new RunLock(mutex, true);
+                // 取れない・開けない（管理者権限で動いている実行が作った）場合は、どちらの名前でも「実行中」とみなす
+                var attempt = SharedLock.Acquire(Names, TimeSpan.Zero);
+                if (attempt.Acquired) acquired = attempt;
+                return new RunLock(acquired);
             }
-            catch (UnauthorizedAccessException)
+            finally
             {
-                // 管理者権限で動いている実行が作ったミューテックスは、標準権限からは開けない＝実行中
-                mutex?.Dispose();
-                Volatile.Write(ref _heldInProcess, 0);
-                return new RunLock(null, false);
-            }
-            catch
-            {
-                mutex?.Dispose();
-                Volatile.Write(ref _heldInProcess, 0);
-                throw;
+                if (acquired == null) Volatile.Write(ref _heldInProcess, 0);
             }
         }
 
@@ -78,13 +53,9 @@ namespace FilesBackup.Services
         {
             if (_disposed) return;
             _disposed = true;
-            if (_mutex == null) return;
-            if (Acquired)
-            {
-                try { _mutex.ReleaseMutex(); } catch (ApplicationException) { }
-                Volatile.Write(ref _heldInProcess, 0);
-            }
-            _mutex.Dispose();
+            if (_lock == null) return;
+            _lock.Dispose();
+            Volatile.Write(ref _heldInProcess, 0);
         }
     }
 }
