@@ -122,6 +122,13 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   Files that mirror mode deletes are moved here instead of being deleted.
 - If a source file gets corrupted or encrypted by ransomware, you can get back the version from before it was overwritten.
 - Versions older than the retention period (30 days by default) are deleted during the next backup.
+- If you set a **size limit** (none by default), the oldest versions are deleted when the total size of previous versions exceeds it. Set one if you back up large files that change every time, such as virtual disks (`.vhdx`).
+  - The limit applies to each destination folder. If several destinations are on the same drive, choose limits whose total fits the drive.
+  - The latest version is kept even when it exceeds the limit (this is noted in the result and the log). Once a later backup creates a newer version, it can be deleted.
+  - Files larger than the limit are overwritten without keeping the previous version (noted in the result and the log). Files that mirror mode deletes are always moved to the previous versions, whatever their size.
+  - When there isn't enough free space to copy, only as many old versions as needed are deleted before copying, out of those the limit would remove anyway. If that still wouldn't be enough, versions within the limit are kept and the job stops because of insufficient space.
+  - Version folders whose date or size can't be determined are neither counted nor deleted.
+- Whether or not you set a limit, the result, history and notifications warn you when the next backup may run out of space if overwritten files add as much to the previous versions as this time.
 - Old-format version folders created by earlier versions under a non-Gregorian calendar (such as Japanese era years) are shown in the restore list. Folders whose date cannot be determined safely are not deleted automatically.
 
 #### Network drives (NAS)
@@ -220,7 +227,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   - the file to delete matches an exclusion, or is a link (junction)
   - a source folder couldn't be read, or the source was empty (possibly the wrong drive was connected)
   - the copy didn't finish because of insufficient space, cancellation or a lost connection
-- With versioning on, files are kept for the retention period before being overwritten or deleted by mirror mode.
+- With versioning on, files are kept for the retention period before being overwritten or deleted by mirror mode (if you set a size limit, the oldest versions beyond it are deleted).
 - Jobs whose drive or NAS can't be reached are postponed, so the history isn't flooded with errors.
 - Scheduled and manual runs never run at the same time.
 
@@ -287,6 +294,7 @@ Settings → Export settings saves all settings to a single JSON file.
     "MaxDegreeOfParallelism": 0,            // 0 = auto, 1–8 = fixed
     "KeepVersions": true,                   // Keep the previous version before overwriting or deleting
     "VersionRetentionDays": 30,             // Days to keep previous versions
+    "MaxVersionBytes": 0,                   // Size limit for previous versions (bytes, per destination; 0 = no limit)
     "DownloadOnlineOnlyFiles": false,       // Also download and copy online-only files
     "FixUnsupportedNames": true,            // Rename files whose names a NAS can't store
     "VerifyAfterCopy": false,               // Verify contents after copying

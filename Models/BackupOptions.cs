@@ -28,6 +28,12 @@
         public int VersionRetentionDays { get; set; } = 30;
 
         /// <summary>
+        /// 前の版の合計の上限（バイト。コピー先のフォルダごと）。0 は上限なし（保持期間だけで整理する）。
+        /// 超えたら古い世代から削除する（最新の世代は残す）。これより大きいファイルは、上書きのときに前の版を残さない
+        /// </summary>
+        public long MaxVersionBytes { get; set; } = 0;
+
+        /// <summary>
         /// OneDrive・Google ドライブなどの「オンラインのみ」のファイルもダウンロードしてコピーする。
         /// 既定はスキップ（読むたびにダウンロードが始まり、ディスクと回線を大量に使うため）
         /// </summary>

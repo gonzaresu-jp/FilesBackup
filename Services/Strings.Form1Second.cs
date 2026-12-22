@@ -23,6 +23,7 @@ namespace FilesBackup.Services
             d["履歴：完了"] = "History: Completed";
             d["履歴：要確認"] = "History: Needs attention";
             d["履歴：中止"] = "History: Cancelled";
+            d["完了（空き容量わずか）"] = "Completed (low disk space)";
             d["容量不足（{0}件）"] = "Not enough space ({0})";
             d["延期（{0}件）"] = "Postponed ({0})";
             d["スキップあり（{0}件）"] = "Skipped ({0})";
@@ -166,6 +167,9 @@ namespace FilesBackup.Services
             d["{0} 日"] = "{0} days";
             d["保持する期間"] = "Keep for";
             d["これより古い版は、次のバックアップのときに削除します"] = "Older versions are deleted on the next backup";
+            d["容量の上限"] = "Size limit";
+            d["超えたら古い版から削除します（コピー先ごと。最新の版は残します）"] = "Oldest versions are deleted first (per destination; the latest is kept)";
+            d["上限より大きいファイルは、上書きするときに前の版を残しません。上限なしでは、保持期間だけで整理します"] = "Overwriting a file larger than the limit keeps no previous version. No limit = retention period only";
             d["ネットワークドライブ（NAS）"] = "Network drives (NAS)";
             d["Z: などの割り当てを覚えておき、管理者権限の自動実行でも \\\\サーバー\\共有 として使います"] = "Remembers mappings such as Z: so that automatic runs with administrator rights can use them as \\\\server\\share";
             d["覚えているネットワークドライブはありません"] = "No network drives remembered";

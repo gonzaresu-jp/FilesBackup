@@ -40,5 +40,8 @@ namespace FilesBackup.Models
         public int FilesDeleted { get; set; }
         public long BytesCopied { get; set; }
         public int Errors { get; set; }
+
+        /// <summary>前の版が今回と同じだけ増えると、次回は保存先の空きが足りなくなる恐れがある（理由は Message）</summary>
+        public bool LowSpaceWarning { get; set; }
     }
 }
