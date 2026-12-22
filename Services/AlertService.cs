@@ -68,6 +68,14 @@ namespace FilesBackup.Services
                 return new Health(Level.Problem, L.F("{0:M/d HH:mm} のバックアップが失敗しました", latest.Timestamp), detail, lastSuccess, latest, false);
             }
 
+            // 成功していても、次回に保存先が満杯になりそうなら、失敗する前に知らせる（回ごとに1回）
+            var lowSpace = latest.TaskResults.Where(t => t.LowSpaceWarning).ToList();
+            if (lowSpace.Count > 0)
+            {
+                string detail = string.Join("\n", lowSpace.Select(t => $"・{t.Source} → {t.Destination}: {Shorten(t.Message, 160)}"));
+                return new Health(Level.Problem, L.T("保存先の空き容量が残りわずかです"), detail, lastSuccess, latest, false);
+            }
+
             return new Health(Level.Ok, L.T("正常"), "", lastSuccess, latest, false);
         }
 

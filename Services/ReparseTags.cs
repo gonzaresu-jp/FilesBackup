@@ -8,6 +8,9 @@ namespace FilesBackup.Services
     /// </summary>
     public static class ReparseTags
     {
+        /// <summary>ジャンクションと、フォルダにマウントしたボリューム（IO_REPARSE_TAG_MOUNT_POINT）</summary>
+        public const uint MountPoint = 0xA0000003;
+
         // 別の場所を指すもの（シンボリックリンク・マウント ポイントなど）に付くビット（IsReparseTagNameSurrogate）
         private const uint NameSurrogateBit = 0x20000000;
 
