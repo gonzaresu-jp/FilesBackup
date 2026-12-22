@@ -74,6 +74,7 @@ internal static partial class Program
             ("失敗の通知の判定", Alerts),
             ("失敗の通知：失敗後の停止・メールの再送・状態保存・排他", AlertStaleAndDelivery),
             ("メール設定の検証（ポート 465・送信元・宛先・パスワード）", EmailValidation),
+            ("#51 SMTP の暗号化方式と、最初から TLS で接続する送信（ポート 465）", SmtpImplicitTls),
             ("自動実行：終了コードと起動時の例外の記録", AutoRunExitCodeAndFailureRecord),
             ("スケジュール：サインイン時・解除・別ユーザー", SchedulerLogonUnregisterAndOwner),
             ("スケジュール：ユーザーごとのタスク名と旧タスクの移行（#52）", SchedulerPerUserTaskNameAndMigration),
@@ -780,7 +781,8 @@ internal static partial class Program
         }
 
         Check(Builds(C()), "正しい設定ならメールを組み立てられる");
-        Check(Rejects(C(c => c.SmtpPort = 465), "465"), "ポート 465（最初から TLS）は、タイムアウトを待たずに非対応と分かるエラーにする");
+        Check(Builds(C(c => c.SmtpPort = 465)), "ポート 465（最初から TLS）でもメールを組み立てられる");
+        Check(Rejects(C(c => { c.SmtpPort = 465; c.SmtpUseSsl = false; }), "465"), "ポート 465 で暗号化がオフなら、組み合わせの誤りと分かるエラーにする");
         Check(Rejects(C(c => c.SmtpPort = 0), "ポート番号") && Rejects(C(c => c.SmtpPort = 70000), "ポート番号"), "範囲外のポート番号を拒否する");
         Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = ""; }), "送信元"), "認証なしで送信元も空なら、送信元の設定を求める");
         Check(Rejects(C(c => { c.MailFrom = ""; c.SmtpUser = "AKIAIOSFODNN7EXAMPLE"; }), "メールアドレスの形式"),
@@ -792,9 +794,9 @@ internal static partial class Program
         Check(Builds(C(c => c.MailTo = "a@example.com; b@example.com, c@example.com")), "宛先は、カンマ・セミコロン区切りで複数指定できる");
 
         bool sendRejected;
-        try { AlertService.SendEmail(C(c => c.SmtpPort = 465), "s", "b"); sendRejected = false; }
+        try { AlertService.SendEmail(C(c => { c.SmtpPort = 465; c.SmtpUseSsl = false; }), "s", "b"); sendRejected = false; }
         catch (InvalidOperationException) { sendRejected = true; }
-        Check(sendRejected, "SendEmail は、ポート 465 では接続を試みずに InvalidOperationException にする");
+        Check(sendRejected, "SendEmail は、ポート 465 で暗号化がオフなら接続を試みずに InvalidOperationException にする");
 
         // パスワード：保存してあるのに復号できないなら、空のパスワードで認証せず、原因が分かるエラーにする
         bool undecryptable;

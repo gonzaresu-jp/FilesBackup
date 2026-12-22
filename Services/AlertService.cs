@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Mail;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using FilesBackup.Models;
 
@@ -281,36 +282,77 @@ namespace FilesBackup.Services
             return sb.ToString();
         }
 
-        public static void SendEmail(AlertConfig config, string subject, string body)
+        /// <summary>メールの送信（接続から完了まで）の制限時間</summary>
+        private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>SMTP サーバーとの通信を暗号化する方式</summary>
+        internal enum SmtpSecurity
+        {
+            /// <summary>暗号化しない</summary>
+            None,
+            /// <summary>平文で接続してから TLS に切り替える（587 など）</summary>
+            StartTls,
+            /// <summary>接続の最初から TLS（465）</summary>
+            ImplicitTls,
+        }
+
+        /// <summary>ポートと「暗号化して送る」から方式を決める。組み合わせが不正なら InvalidOperationException</summary>
+        internal static SmtpSecurity ResolveSecurity(AlertConfig config)
+        {
+            if (config.SmtpPort is < 1 or > 65535)
+                throw new InvalidOperationException(L.F("SMTP のポート番号は 1〜65535 で指定してください（{0}）", config.SmtpPort));
+            if (config.SmtpPort == ImplicitTlsPort)
+            {
+                if (!config.SmtpUseSsl)
+                    throw new InvalidOperationException(L.T("ポート 465 は SSL/TLS での接続専用です。「暗号化して送る」をオンにするか、別のポートを指定してください"));
+                return SmtpSecurity.ImplicitTls;
+            }
+            return config.SmtpUseSsl ? SmtpSecurity.StartTls : SmtpSecurity.None;
+        }
+
+        private const int ImplicitTlsPort = 465;
+
+        public static void SendEmail(AlertConfig config, string subject, string body) =>
+            SendEmail(config, subject, body, ResolveSecurity(config));
+
+        /// <param name="chainPolicy">最初から TLS で接続するときの、証明書の信頼の設定（テスト用。null なら Windows の信頼済みルート）</param>
+        internal static void SendEmail(AlertConfig config, string subject, string body, SmtpSecurity security,
+            X509ChainPolicy? chainPolicy = null, TimeSpan? timeout = null)
         {
             // 接続する前に、設定の誤りを分かりやすいメッセージで返す
             using var message = BuildMessage(config, subject, body);
             string password = ResolvePassword(config);
+            var credentials = string.IsNullOrWhiteSpace(config.SmtpUser) ? null : new NetworkCredential(config.SmtpUser, password);
+            string host = config.SmtpHost.Trim();
+            TimeSpan limit = timeout ?? SendTimeout;
 
-            using var client = new SmtpClient(config.SmtpHost.Trim(), config.SmtpPort)
+            if (security == SmtpSecurity.ImplicitTls)
             {
-                EnableSsl = config.SmtpUseSsl,
+                // SmtpClient は、最初から TLS で接続する方式に対応していない
+                new ImplicitTlsSmtpClient(host, config.SmtpPort, limit, chainPolicy).Send(message, credentials);
+                return;
+            }
+
+            using var client = new SmtpClient(host, config.SmtpPort)
+            {
+                EnableSsl = security == SmtpSecurity.StartTls,
                 DeliveryMethod = SmtpDeliveryMethod.Network,
-                Timeout = 30_000,
+                Timeout = (int)limit.TotalMilliseconds,
             };
-            if (!string.IsNullOrWhiteSpace(config.SmtpUser))
-                client.Credentials = new NetworkCredential(config.SmtpUser, password);
+            if (credentials != null)
+                client.Credentials = credentials;
             client.Send(message);
         }
 
         /// <summary>
         /// 送信するメールを組み立てる。設定に誤りがあれば InvalidOperationException（メッセージはそのまま画面に出せる）。
-        /// SmtpClient は、最初から TLS で接続する方式（ポート 465）に対応していないため、587 などの STARTTLS だけを使える。
         /// </summary>
         internal static MailMessage BuildMessage(AlertConfig config, string subject, string body)
         {
             if (string.IsNullOrWhiteSpace(config.SmtpHost) || string.IsNullOrWhiteSpace(config.MailTo))
                 throw new InvalidOperationException(L.T("SMTP サーバーと宛先を設定してください"));
 
-            if (config.SmtpPort is < 1 or > 65535)
-                throw new InvalidOperationException(L.F("SMTP のポート番号は 1〜65535 で指定してください（{0}）", config.SmtpPort));
-            if (config.SmtpPort == 465)
-                throw new InvalidOperationException(L.T("ポート 465（最初から SSL/TLS で接続する方式）には対応していません。STARTTLS のポート（587 など）を使ってください"));
+            ResolveSecurity(config);   // ポートと暗号化方式の誤り
 
             // 送信元は「送信元」、空ならユーザー名。認証なしのサーバーや、ユーザー名がメールアドレスでないサービスでは「送信元」が必要
             string from = string.IsNullOrWhiteSpace(config.MailFrom) ? config.SmtpUser : config.MailFrom;

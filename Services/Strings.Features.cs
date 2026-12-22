@@ -26,8 +26,8 @@ namespace FilesBackup.Services
             d["PC から離れていても気づけるように、SMTP でメールを送ります"] = "Send email via SMTP so you notice even when you're away from the PC";
             d["失敗したときにメールを送る"] = "Send an email when a backup fails";
             d["例: smtp.gmail.com"] = "e.g. smtp.gmail.com";
-            d["暗号化して送る（STARTTLS）"] = "Use encryption (STARTTLS)";
-            d["ポート 587 などの STARTTLS に対応しています。最初から SSL/TLS で接続するポート 465 には対応していません"] = "Supports STARTTLS (such as port 587). Port 465, which connects with SSL/TLS from the start, is not supported";
+            d["暗号化して送る（SSL/TLS）"] = "Use encryption (SSL/TLS)";
+            d["ポート 465 は接続の最初から SSL/TLS、587 などそのほかのポートは STARTTLS で暗号化します"] = "Port 465 uses SSL/TLS from the start; other ports such as 587 use STARTTLS";
             d["ユーザー名（多くはメールアドレス）"] = "User name (usually your email address)";
             d["パスワード"] = "Password";
             d["（保存済み。変える場合だけ入力）"] = "(Saved. Enter only to change it)";
