@@ -210,6 +210,9 @@
             d["パスが不正です"] = "Invalid path";
             d["{0} が見つかりません（ドライブが接続されているか確認してください）"] = "{0} not found (check that the drive is connected)";
             d["{0} の認証が通りません。Windows の「資格情報マネージャー」で、この NAS/共有のユーザー名とパスワードを登録してください"] = "Authentication to {0} failed. Register the user name and password for this NAS/share in Windows Credential Manager";
+            d["{0} の割り当てが、覚えているものと今の Windows の設定で違います（{1}）。ドライブを接続し直してからアプリを開くか、設定のパスを \\\\サーバー\\共有 の形にしてください"] = "The mapping of {0} that was remembered differs from the current Windows setting ({1}). Reconnect the drive and open the app, or enter the path as \\\\server\\share in the settings";
+            d["{0} は、ネットワークドライブ（{1}）にも、この PC のドライブや外付けドライブにも割り当てられているため、どちらか決められません。使うドライブを接続してからアプリを開くか、設定のパスを見直してください"] = "{0} is assigned both to a network drive ({1}) and to a drive on this PC or an external drive, so the app can't tell which one is meant. Connect the drive you want to use and open the app, or review the path in the settings";
+            d["{0} の今の割り当てを確かめられないため、前に覚えた {1} は使いません。ドライブを接続し直すか、設定のパスを \\\\サーバー\\共有 の形にしてください"] = "The current mapping of {0} can't be confirmed, so the remembered {1} is not used. Reconnect the drive, or enter the path as \\\\server\\share in the settings";
             d["{0} に接続できません（NAS の電源やネットワークを確認してください）"] = "Cannot connect to {0} (check the NAS power and the network)";
 
             // RestoreService
