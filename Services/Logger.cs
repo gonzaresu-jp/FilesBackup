@@ -10,9 +10,9 @@ namespace FilesBackup.Services
         private const int LogRetentionDays = 30;        // ログの保持日数
         private const int MaxHistoryEntries = 100;      // 履歴の最大件数
         private const int MaxErrorMessagesPerEntry = 100; // 1回分の履歴に残すエラー数（多すぎると履歴が肥大化する）
-        // 管理者運用モードでは、別のセッションのプロセスとも共有する（データフォルダごとの名前）
-        private static string? _historyMutexName;
-        private static string HistoryMutexName => _historyMutexName ??= SharedMutex.ScopedName("FilesBackupHistoryLock");
+        // データフォルダごとの名前（管理者運用モードでは、別のセッションのプロセスとも共有する）と、以前の版の名前の両方を取る。
+        // テストで差し替える
+        internal static LockNames HistoryLockNames = SharedMutex.NamesFor("FilesBackupHistoryLock");
 
         private static readonly object _lock = new();
 
@@ -146,7 +146,7 @@ namespace FilesBackup.Services
 
         private const int HistoryReadAttempts = 6;   // 合計 1.5 秒ほど待つ
         private static readonly TimeSpan ReadLockTimeout = TimeSpan.FromSeconds(5);
-        private static readonly TimeSpan WriteLockTimeout = TimeSpan.FromSeconds(30);
+        internal static TimeSpan WriteLockTimeout = TimeSpan.FromSeconds(30);
 
         /// <summary>
         /// 他のプロセスと共有するロックを取って action を実行する（実行した場合 true）。
@@ -157,38 +157,16 @@ namespace FilesBackup.Services
         {
             lock (_lock)
             {
-                Mutex? mutex = null;
-                bool acquired = false;
-                try
+                // 別権限のプロセスが既定のセキュリティで作ったロックは開けず、取れなかったことになる（その間は書き込まない）
+                using var held = SharedLock.Acquire(HistoryLockNames, write ? WriteLockTimeout : ReadLockTimeout);
+                if (!held.Acquired && write)
                 {
-                    try
-                    {
-                        mutex = SharedMutex.Open(HistoryMutexName);
-                        try { acquired = mutex.WaitOne(write ? WriteLockTimeout : ReadLockTimeout); }
-                        catch (AbandonedMutexException) { acquired = true; }
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        // 別権限のプロセスが既定のセキュリティで作ったロックは開けない（その間は書き込まない）
-                    }
-
-                    if (!acquired && write)
-                    {
-                        Warn(L.T("履歴のロックを取得できませんでした（別のプロセスが使用中）。今回は履歴を更新しません"));
-                        return false;
-                    }
-
-                    action();
-                    return true;
+                    Warn(L.T("履歴のロックを取得できませんでした（別のプロセスが使用中）。今回は履歴を更新しません"));
+                    return false;
                 }
-                finally
-                {
-                    if (acquired && mutex != null)
-                    {
-                        try { mutex.ReleaseMutex(); } catch (ApplicationException) { }
-                    }
-                    mutex?.Dispose();
-                }
+
+                action();
+                return true;
             }
         }
 

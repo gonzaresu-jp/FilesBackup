@@ -1,18 +1,11 @@
-﻿using System.IO.Pipes;
-using System.Security.AccessControl;
-using System.Security.Principal;
-using FilesBackup.Services;
+﻿using FilesBackup.Services;
 
 namespace FilesBackup
 {
     internal static class Program
     {
-        private const string MutexName = "FilesBackupSingletonMutex";
-        // 名前付きパイプはセッションをまたいで共有される。ウィンドウを1つにするミューテックスはセッションごとなので、
-        // パイプもセッションごとの名前にする（別のユーザーが同時に起動しても、パイプを作れずに失敗し続けないように）
-        private static readonly string PipeName = $"FilesBackupPipe_{System.Diagnostics.Process.GetCurrentProcess().SessionId}";
-        private static readonly TimeSpan PipeReadTimeout = TimeSpan.FromSeconds(2);
-        private const string ShowCommand = "SHOW";
+        // 以前の版と混在しても呼び出せるよう、今の名前と以前の版の名前の両方を使う（AppInstance を参照）
+        private static readonly string[] PipeNames = AppInstance.PipeNames(System.Diagnostics.Process.GetCurrentProcess().SessionId);
 
         /// <summary>README 用の画面写真を保存して終了する（--screenshots フォルダ）</summary>
         private const string ScreenshotsArg = "--screenshots";
@@ -67,7 +60,7 @@ namespace FilesBackup
             Mutex? mutex = null;
             try
             {
-                mutex = new Mutex(true, MutexName, out createdNew);
+                mutex = new Mutex(true, AppInstance.MutexName, out createdNew);
             }
             catch (UnauthorizedAccessException)
             {
@@ -86,7 +79,7 @@ namespace FilesBackup
                     Thread.Sleep(300);
                     try
                     {
-                        mutex = new Mutex(true, MutexName, out createdNew);
+                        mutex = new Mutex(true, AppInstance.MutexName, out createdNew);
                         elevatedOtherRunning = false;
                         break;
                     }
@@ -111,14 +104,7 @@ namespace FilesBackup
                 // サインイン時の自動起動で、すでに起動していれば何もしない
                 if (startInTray) return 0;
 
-                try
-                {
-                    using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-                    client.Connect(1000);
-                    using var writer = new StreamWriter(client) { AutoFlush = true };
-                    writer.WriteLine(ShowCommand);
-                }
-                catch
+                if (!AppInstance.TrySendShow(PipeNames))
                 {
                     string message = elevatedOtherRunning
                         ? L.T("既に管理者権限で起動しています。タスクトレイのアイコンから開いてください。")
@@ -131,8 +117,12 @@ namespace FilesBackup
             if (restarting)
                 Logger.Info($"アプリを再起動しました（権限: {(ShadowCopySet.IsElevated ? "管理者" : "標準")}）");
 
-            var pipeThread = new Thread(PipeServerLoop) { IsBackground = true };
-            pipeThread.Start();
+            AppInstance.Listen(PipeNames, () =>
+            {
+                // 画面がモーダルのダイアログを表示中でも待たないよう、送るだけにする
+                if (_mainForm is { IsHandleCreated: true } form)
+                    form.BeginInvoke(new Action(form.ShowWindow));
+            });
 
             ApplicationConfiguration.Initialize();
             _mainForm = new Form1(startInTray: startInTray);
@@ -258,71 +248,6 @@ namespace FilesBackup
             catch { }
 
             return exitCode;
-        }
-
-        /// <summary>
-        /// 2つ目の起動から「ウィンドウを表示して」を受け取る。
-        /// 接続できるのは同じユーザーのみ。受け付けるのは短い "SHOW" だけで、それ以外は読み捨てる。
-        /// </summary>
-        private static void PipeServerLoop()
-        {
-            int failures = 0;
-            while (true)
-            {
-                try
-                {
-                    using var server = CreatePipeServer();
-                    server.WaitForConnection();
-                    failures = 0;
-
-                    // 長い入力でメモリを使われないよう、先頭の数文字だけ読む。送ってこない接続で待ち続けないよう、時間を区切る
-                    var buffer = new byte[16];
-                    int read = 0;
-                    using (var cts = new CancellationTokenSource(PipeReadTimeout))
-                    {
-                        try
-                        {
-                            while (read < buffer.Length)
-                            {
-                                int n = server.ReadAsync(buffer.AsMemory(read), cts.Token).AsTask().GetAwaiter().GetResult();
-                                if (n == 0) break;
-                                read += n;
-                                if (Array.IndexOf(buffer, (byte)'\n', 0, read) >= 0) break;
-                            }
-                        }
-                        catch (OperationCanceledException) { }
-                    }
-                    string command = System.Text.Encoding.UTF8.GetString(buffer, 0, read).Trim().TrimStart('﻿');
-
-                    // 画面がモーダルのダイアログを表示中でも待たないよう、送るだけにする
-                    if (command == ShowCommand && _mainForm is { IsHandleCreated: true } form)
-                        form.BeginInvoke(new Action(form.ShowWindow));
-                }
-                catch
-                {
-                    // 1回の失敗でサーバーを止めない（次の接続を待つ）。続けて失敗する場合は間隔を広げる
-                    failures++;
-                    Thread.Sleep(TimeSpan.FromMilliseconds(Math.Min(30_000, 500 * (1 << Math.Min(failures - 1, 6)))));
-                }
-            }
-        }
-
-        private static NamedPipeServerStream CreatePipeServer()
-        {
-            try
-            {
-                var security = new PipeSecurity();
-                var user = WindowsIdentity.GetCurrent().User;
-                if (user != null)
-                {
-                    security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-                    return NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.In, 1,
-                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
-                }
-            }
-            catch { }
-
-            return new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         }
     }
 }
