@@ -97,6 +97,12 @@ internal static partial class Program
         string outside = D("vl_outside");
         F(Path.Combine(outside, "precious.bin"), new string('p', 9000));
         Junction(Path.Combine(g3, "link"), outside);
+        // 深い場所のもの、残すべき新しい世代を指すもの、リンク先が無いもの
+        Directory.CreateDirectory(Path.Combine(g2, "sub", "deep"));
+        Junction(Path.Combine(g2, "sub", "deep", "newer"), g1);
+        string missing = D("vl_missing");
+        Junction(Path.Combine(g2, "sub", "dangling"), missing);
+        Directory.Delete(missing);
 
         var r = M(new[] { (src, dst) }, options: LimitOptions(2500)).ExecuteAllWithResult();
         var created = NewGens(dst, g1, g2, g3, legacy, future, notes);
@@ -105,7 +111,8 @@ internal static partial class Program
         Check(created.Count == 1 && new FileInfo(Path.Combine(created[0], "a.bin")).Length == 1000, "この実行で作った世代は残す");
         Check(Directory.Exists(legacy) && Directory.Exists(future) && Directory.Exists(notes),
             "日時を確定できない世代・通常のフォルダは消さず、合計にも数えない");
-        Check(File.Exists(Path.Combine(outside, "precious.bin")), "世代の中のリンクの先は消さない");
+        Check(File.Exists(Path.Combine(outside, "precious.bin")) && File.Exists(Path.Combine(g1, "old.bin")), "世代の中のリンクの先は消さない");
+        Check(!r.TaskResults[0].Message.Contains("削除できない"), "ジャンクションを含む世代も、権限によらず1回で削除できる");
         Check(r.TaskResults[0].Message.Contains("古い世代を 2 件"), "結果に、削除した世代の数を出す");
 
         // 変更が無い実行・プレビュー

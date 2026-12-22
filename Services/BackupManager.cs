@@ -1869,16 +1869,8 @@ namespace FilesBackup.Services
                     !IsPrunableGeneration(dir, DateTime.Now, out _))
                     throw new IOException(L.T("世代フォルダであることを確認できません"));
 
-                // リンクがあっても中身は辿らない（Directory.Delete はリンク自体を消す）
-                try
-                {
-                    Directory.Delete(g.Path, recursive: true);
-                }
-                catch (UnauthorizedAccessException) when (Directory.Exists(g.Path))
-                {
-                    // 標準ユーザーでは、中にジャンクションがあると、リンクを外した後にアクセス拒否になる。もう一度だけ試す
-                    Directory.Delete(g.Path, recursive: true);
-                }
+                RemoveJunctions(dir);
+                Directory.Delete(g.Path, recursive: true);
                 c.VersionsPruned++;
                 c.VersionsPrunedBytes += g.Bytes;
                 Logger.Info(L.F("容量の上限を超えたため、古い版を削除: {0}（{1}）", g.Path, FormatBytes(g.Bytes)));
@@ -1887,6 +1879,25 @@ namespace FilesBackup.Services
             {
                 c.VersionsNotPruned++;
                 Logger.Warn(L.F("古い版を削除できませんでした: {0} - {1}", g.Path, ex.Message));
+            }
+        }
+
+        /// <summary>
+        /// フォルダの中のジャンクションを、リンクだけ外す（リンクの先には触れない）。
+        /// Directory.Delete の再帰削除は、ジャンクションをボリュームのマウント ポイントとしても外そうとして失敗し、
+        /// 中身を消した後に例外になってフォルダが残る（例外の種類は管理者権限の有無で変わる）。先に外しておけば、権限によらず消せる
+        /// </summary>
+        private static void RemoveJunctions(DirectoryInfo root)
+        {
+            var stack = new Stack<DirectoryInfo>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                foreach (var dir in stack.Pop().GetDirectories("*", ListOptions))
+                {
+                    if (!IsLink(dir)) stack.Push(dir);
+                    else if (ReparseTags.Get(dir.FullName) == ReparseTags.MountPoint) Directory.Delete(dir.FullName, recursive: false);
+                }
             }
         }
 
