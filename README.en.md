@@ -135,6 +135,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Drive mappings such as `Z:` are only visible to the signed-in user, so scheduled runs with administrator privileges or runs before sign-in used to fail because `Z:\` could not be found.
   The app remembers the mapping (`Z:` → `\\server\share`) when it starts, and **copies via the UNC path** at run time.
+- A remembered mapping is used only when the current state of Windows confirms it (a connected mapping, or one registered with "Reconnect at sign-in").
+  If the letter now points to another share, has been reused for an external drive, or can't be confirmed, the job is **postponed** with the reason shown, so that nothing is written to an unintended share.
+  If the mapping can't be confirmed (for example, in runs before sign-in), enter the source and destination as `\\server\share`.
 - If the share can't be reached, the job is **postponed** instead of producing an error for every file. Scheduled runs wait up to 10 minutes for the NAS to wake up.
 - If the connection drops during a copy, the app waits up to 5 minutes for it to come back and continues where it left off. If it doesn't, the job is postponed and resumes on the next run.
 - If authentication fails, the app suggests saving the NAS user name and password in Windows Credential Manager.
@@ -246,7 +249,7 @@ The first time the Microsoft Store version starts, it copies the settings, histo
 
 In **administrator mode** (Settings → Storage), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
-Switching modes requires administrator privileges and restarts the app.
+Switching modes requires administrator privileges and restarts the app with standard privileges (it stays elevated if, for example, UAC is disabled or you elevated with a different administrator account).
 
 | File | Contents |
 | --- | --- |

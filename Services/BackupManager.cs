@@ -161,7 +161,8 @@ namespace FilesBackup.Services
             foreach (var p in _ignore.Paths)
             {
                 // ネットワークドライブは UNC パスでも一致するよう、両方の形で持つ
-                try { paths.Add(NormalizePath(p)); } catch { /* 不正なパスは無視 */ }
+                // （行き先を決められない文字は、除外が外れないよう、ありうる場所をすべて除外する）
+                try { paths.AddRange(PossibleNormalizedPaths(p)); } catch { /* 不正なパスは無視 */ }
                 try { paths.Add(Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); } catch { }
             }
 
@@ -312,15 +313,15 @@ namespace FilesBackup.Services
 
                 try
                 {
-                    string src = NetworkPaths.Resolve(task.Source);
-                    string dst = NetworkPaths.Resolve(task.Destination);
+                    bool srcKnown = NetworkPaths.TryResolve(task.Source, out string src, out string srcReason);
+                    bool dstKnown = NetworkPaths.TryResolve(task.Destination, out string dst, out string dstReason);
 
-                    if (NetworkPaths.IsUnc(src) && !NetworkPaths.IsReachable(src, out string srcReason))
+                    if (!srcKnown || (NetworkPaths.IsUnc(src) && !NetworkPaths.IsReachable(src, out srcReason)))
                         warnings.Add(L.F("コピー元に接続できません（実行時は延期します）: {0}（{1}）", task.Source, srcReason));
                     else if (!Directory.Exists(src))
                         warnings.Add(L.F("コピー元が見つかりません（実行時はスキップします）: {0}", task.Source));
 
-                    if (!NetworkPaths.IsReachable(dst, out string dstReason))
+                    if (!dstKnown || !NetworkPaths.IsReachable(dst, out dstReason))
                         errors.Add(L.F("コピー先に接続できません（実行時は延期します）: {0}（{1}）", task.Destination, dstReason));
                     else if (!CanWrite(dst, out string reason))
                         errors.Add(L.F("コピー先に書き込めません: {0}（{1}）", task.Destination, reason));
@@ -684,11 +685,21 @@ namespace FilesBackup.Services
             }
 
             // ネットワークドライブは UNC パスに読み替える（管理者権限のタスクなどでドライブ文字が見えなくても動くように）
-            string src = Path.GetFullPath(NetworkPaths.Resolve(task.Source));
-            string dst = Path.GetFullPath(NetworkPaths.Resolve(task.Destination));
+            // 行き先を決められない（覚えた割り当てが古いかもしれない）ときは、意図しない共有に書いたり、
+            // そこのファイルをミラーで消したりしないよう、何もせずに延期する（#49）
+            string taskLabel = $"{task.Source} → {task.Destination}";
+            bool srcKnown = NetworkPaths.TryResolve(task.Source, out string src, out string srcUnknown);
+            bool dstKnown = NetworkPaths.TryResolve(task.Destination, out string dst, out string dstUnknown);
+            if (!srcKnown || !dstKnown)
+            {
+                Postpone(srcKnown ? task.Destination : task.Source, isSource: !srcKnown, srcKnown ? dstUnknown : srcUnknown);
+                return;
+            }
+
+            src = Path.GetFullPath(src);
+            dst = Path.GetFullPath(dst);
             _globSrcRoot = src;
             _globDstRoot = dst;
-            string taskLabel = $"{task.Source} → {task.Destination}";
             _connectionLost = false;
             _reconnects = 0;
 
@@ -698,6 +709,15 @@ namespace FilesBackup.Services
 
             void ReportStatus(string text) =>
                 progress?.Report(new BackupProgress(BackupPhase.Scanning, taskLabel, 0, estimate, 0, 0, 0, 0, text));
+
+            void Postpone(string path, bool isSource, string reason)
+            {
+                tr.Status = "延期";
+                tr.Message = L.F(isSource ? "コピー元に接続できません: {0}" : "コピー先に接続できません: {0}", reason);
+                tr.Errors++;
+                RecordError($"{taskLabel}: {tr.Message}");
+                Logger.Warn(L.F(isSource ? "延期（コピー元に接続できません）: {0} - {1}" : "延期（コピー先に接続できません）: {0} - {1}", path, reason));
+            }
 
             // つながらないドライブ・共有は、ファイルごとにエラーを出さず「延期」にする
             bool EnsureReachable(string path, bool isSource)
@@ -710,11 +730,7 @@ namespace FilesBackup.Services
                     }))
                     return true;
 
-                tr.Status = "延期";
-                tr.Message = L.F(isSource ? "コピー元に接続できません: {0}" : "コピー先に接続できません: {0}", reason);
-                tr.Errors++;
-                RecordError($"{taskLabel}: {tr.Message}");
-                Logger.Warn(L.F(isSource ? "延期（コピー元に接続できません）: {0} - {1}" : "延期（コピー先に接続できません）: {0} - {1}", path, reason));
+                Postpone(path, isSource, reason);
                 return false;
             }
 
@@ -2455,7 +2471,17 @@ namespace FilesBackup.Services
         public static bool IsSameOrInside(string path, string parent) =>
             IsSameOrInsideNormalized(NormalizePath(path), NormalizePath(parent));
 
-        private static bool Overlaps(string a, string b) => IsSameOrInside(a, b) || IsSameOrInside(b, a);
+        // 行き先を決められないパスは、ありうる場所のどれかが重なれば「重なる」とみなす（ミラーで消さない側に倒す）
+        private static bool Overlaps(string a, string b)
+        {
+            var left = PossibleNormalizedPaths(a);
+            var right = PossibleNormalizedPaths(b);
+            return left.Any(x => right.Any(y => IsSameOrInsideNormalized(x, y) || IsSameOrInsideNormalized(y, x)));
+        }
+
+        private static List<string> PossibleNormalizedPaths(string path) =>
+            NetworkPaths.PossiblePaths(path)
+                .Select(p => Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).ToList();
 
         public static string FormatBytes(long bytes)
         {

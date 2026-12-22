@@ -79,11 +79,16 @@ namespace FilesBackup.Services
             if (string.IsNullOrEmpty(password))
                 return new ArchiveOutcome(source, null, 0, 0, 1, L.T("暗号化アーカイブのパスワードが設定されていない（または、この PC・ユーザーでは読めない）ため作成しませんでした"));
 
-            string src = Path.GetFullPath(NetworkPaths.Resolve(source));
+            // 行き先を決められないネットワークドライブは使わない（覚えた割り当てが古いと、意図しない共有に書くため。#49）
+            if (!NetworkPaths.TryResolve(source, out string src, out string unknown))
+                return new ArchiveOutcome(source, null, 0, 0, 1, L.F("コピー元に接続できません: {0}", unknown));
+            if (!NetworkPaths.TryResolve(folder, out string outDir, out unknown))
+                return new ArchiveOutcome(source, null, 0, 0, 1, L.F("コピー先に接続できません: {0}", unknown));
+            src = Path.GetFullPath(src);
+            outDir = Path.GetFullPath(outDir);
+
             if (!Directory.Exists(src))
                 return new ArchiveOutcome(source, null, 0, 0, 1, L.F("コピー元が見つかりません: {0}", src));
-
-            string outDir = Path.GetFullPath(NetworkPaths.Resolve(folder));
 
             // 保存先がコピー元の中にあると、前に作った ZIP を次の ZIP に取り込み続けて大きくなっていくため作らない
             // （保存先、またはコピー元までの途中のフォルダが除外されていれば、ZIP は取り込まれないので作る）
@@ -244,7 +249,8 @@ namespace FilesBackup.Services
         public static int Prune(string folder, string source, int keep)
         {
             int removed = 0;
-            foreach (var (path, _) in ListArchives(Path.GetFullPath(NetworkPaths.Resolve(folder)), source).Skip(Math.Max(1, keep)))
+            if (!NetworkPaths.TryResolve(folder, out string resolved, out _)) return 0;
+            foreach (var (path, _) in ListArchives(Path.GetFullPath(resolved), source).Skip(Math.Max(1, keep)))
             {
                 try { File.Delete(path); removed++; }
                 catch (Exception ex) { Logger.Warn(L.F("古い暗号化アーカイブを削除できませんでした: {0} - {1}", path, ex.Message)); }
