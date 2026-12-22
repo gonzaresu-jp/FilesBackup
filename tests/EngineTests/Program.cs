@@ -100,6 +100,9 @@ internal static partial class Program
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
             ("#34 テーマ・言語の切り替え前に未保存の入力を確認する", UnsavedInputGuardConfirm),
+            ("#50 再起動：起動方法の選択と引数", RestartRoutes),
+            ("#50 再起動：標準権限に戻せないときの切り替え", RestartFallbacks),
+            ("#50 再起動：子プロセスからの合図", RestartAckSignal),
         };
 
         foreach (var (name, body) in tests)
@@ -2620,6 +2623,137 @@ internal static partial class Program
         finally
         {
             L.Set(english: false);
+        }
+    }
+
+    // ================= #50 管理者から標準権限への再起動 =================
+
+    /// <summary>実際には何も起動しない（UAC も出さない）IRestartPlatform</summary>
+    private sealed class FakeRestartPlatform : IRestartPlatform
+    {
+        public bool IsElevated { get; set; } = true;
+        public string? CurrentUserSid { get; set; } = "S-1-5-21-1";
+        public bool IsDataDirOverridden { get; set; }
+        public Func<ShellIdentity> Shell { get; set; } = () => new ShellIdentity("S-1-5-21-1", false);
+        public Func<string, Task> ViaShell { get; set; } = _ => Task.CompletedTask;
+        public Action OnLaunch { get; set; } = () => { };
+        public List<(string Path, string Args, string Dir)> ShellLaunches { get; } = new();
+        public List<(string Path, string Args, bool RunAs)> Launches { get; } = new();
+
+        public ShellIdentity GetShellIdentity() => Shell();
+
+        public Task LaunchViaShellAsync(string path, string arguments, string workingDirectory)
+        {
+            ShellLaunches.Add((path, arguments, workingDirectory));
+            return ViaShell(arguments);
+        }
+
+        public void Launch(string path, string arguments, bool runAs)
+        {
+            Launches.Add((path, arguments, runAs));
+            OnLaunch();
+        }
+    }
+
+    private const string RestartExe = @"C:\Program Files\Files Backup\FilesBackup.exe";
+
+    private static void RestartRoutes()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        static Task ChildStarts(string args) { RestartAck.SignalFromArgs(args.Split(' ')); return Task.CompletedTask; }
+
+        // 管理者として再起動：シェルは使わない
+        var p = new FakeRestartPlatform { IsElevated = false };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: true, timeout) == RestartMethod.Elevated &&
+              p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", true) }) && p.ShellLaunches.Count == 0, "管理者として再起動は runas で起動");
+
+        // 標準権限から標準権限：これまでどおり直接起動
+        p = new FakeRestartPlatform { IsElevated = false };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, timeout) == RestartMethod.Direct &&
+              p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", false) }) && p.ShellLaunches.Count == 0, "標準権限からの再起動は直接起動");
+
+        // 管理者から標準権限：シェル経由だけで起動する
+        p = new FakeRestartPlatform { ViaShell = ChildStarts };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, timeout) == RestartMethod.ViaShell &&
+              p.ShellLaunches.Count == 1 && p.Launches.Count == 0, "管理者から標準権限へはシェル経由で1回だけ起動");
+        var launched = p.ShellLaunches[0];
+        Check(launched.Path == RestartExe && launched.Dir == @"C:\Program Files\Files Backup", "空白を含むパスと作業フォルダをそのまま渡す");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(launched.Args, "^--restart --restart-ack=[0-9a-f]{32}$"), $"再起動と合図の引数（{launched.Args}）");
+    }
+
+    private static void RestartFallbacks()
+    {
+        void Falls(string name, FakeRestartPlatform p, bool shellCalled, string reason, int timeoutMs = 200)
+        {
+            string log = Logger.GetLogPath();
+            long before = File.Exists(log) ? File.ReadAllText(log).Length : 0;
+            var method = AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromMilliseconds(timeoutMs));
+            string added = File.ReadAllText(Logger.GetLogPath())[(int)before..];
+            Check(method == RestartMethod.FallbackDirect && p.ShellLaunches.Count == (shellCalled ? 1 : 0) &&
+                  p.Launches.SequenceEqual(new[] { (RestartExe, "--restart", false) }), $"{name}：直接起動に1回だけ切り替える");
+            Check(added.Contains("[WARN]") && added.Contains(reason), $"{name}：理由をログに残す（{added.Trim()}）");
+        }
+
+        Falls("保存先の差し替え中", new FakeRestartPlatform { IsDataDirOverridden = true }, false, "環境変数");
+        Falls("シェルも管理者", new FakeRestartPlatform { Shell = () => new("S-1-5-21-1", true) }, false, "シェルも管理者");
+        Falls("別のユーザーで昇格", new FakeRestartPlatform { Shell = () => new("S-1-5-21-2", false) }, false, "ユーザーと違います");
+        Falls("シェルのユーザーが不明", new FakeRestartPlatform { CurrentUserSid = null, Shell = () => new(null, false) }, false, "ユーザーと違います");
+        Falls("シェルを調べられない", new FakeRestartPlatform { Shell = () => throw new InvalidOperationException("シェルが動いていません") }, false, "シェルが動いていません");
+        Falls("COM のエラー", new FakeRestartPlatform { ViaShell = _ => Task.FromException(new System.Runtime.InteropServices.COMException("RPC 失敗")) }, true, "RPC 失敗");
+        Falls("シェルが応答しない", new FakeRestartPlatform { ViaShell = _ => new TaskCompletionSource().Task }, true, "応答しません");
+        Falls("起動の合図が無い", new FakeRestartPlatform(), true, "確認できません");
+
+        // 依頼がエラーになっても、子プロセスが起動していれば二重に起動しない
+        var p = new FakeRestartPlatform
+        {
+            ViaShell = args =>
+            {
+                RestartAck.SignalFromArgs(args.Split(' '));
+                return Task.FromException(new InvalidOperationException("切断"));
+            },
+        };
+        Check(AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromSeconds(5)) == RestartMethod.ViaShell && p.Launches.Count == 0,
+              "エラーになっても起動の合図があれば直接起動しない");
+
+        // 切り替えた後に遅れて起動した子プロセスは、終了する側になる
+        p = new FakeRestartPlatform();
+        AppRestarter.Restart(p, RestartExe, elevated: false, TimeSpan.FromMilliseconds(50));
+        Check(!RestartAck.SignalFromArgs(p.ShellLaunches[0].Args.Split(' ')), "遅れて起動した子プロセスは続行しない");
+        Check(RestartAck.SignalFromArgs(p.Launches[0].Args.Split(' ')), "直接起動した子プロセスは続行する");
+
+        // 直接起動の失敗は呼び出し元に伝える（元のプロセスを終了させない）
+        p = new FakeRestartPlatform { IsDataDirOverridden = true, OnLaunch = () => throw new System.ComponentModel.Win32Exception(2) };
+        bool thrown = false;
+        try { AppRestarter.Restart(p, RestartExe, elevated: false); }
+        catch (System.ComponentModel.Win32Exception) { thrown = true; }
+        Check(thrown, "切り替え後の起動にも失敗したら例外を伝える");
+    }
+
+    private static void RestartAckSignal()
+    {
+        using (var ack = new RestartAck())
+        {
+            Check(!ack.Wait(TimeSpan.Zero), "合図の前は待つ");
+            Check(!RestartAck.SignalFromArgs(new[] { "app.exe", AppRestarter.AckArgPrefix + Guid.NewGuid().ToString("N") }) && !ack.Wait(TimeSpan.Zero),
+                  "別の識別子では合図しない");
+            Check(RestartAck.SignalFromArgs(new[] { "app.exe", AppRestarter.BuildArguments(ack.Id).Split(' ')[1] }) && ack.Wait(TimeSpan.Zero),
+                  "同じ識別子で合図が届く");
+        }
+        Check(RestartAck.SignalFromArgs(new[] { "app.exe" }) && RestartAck.SignalFromArgs(new[] { "app.exe", "--tray" }), "合図の引数が無ければそのまま起動");
+        Check(!RestartAck.SignalFromArgs(new[] { AppRestarter.AckArgPrefix }) && !RestartAck.SignalFromArgs(new[] { AppRestarter.AckArgPrefix + @"..\x" }),
+              "識別子の形でない引数は受け付けない");
+
+        // 実際のトークンの確認（読むだけ。何も起動しない）
+        var real = new RestartPlatform();
+        Check(real.CurrentUserSid?.StartsWith("S-1-") == true, "自分の SID を取得");
+        try
+        {
+            var shell = real.GetShellIdentity();
+            Check(shell.UserSid?.StartsWith("S-1-") == true, $"シェルのユーザーを取得（管理者: {shell.IsElevated}）");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Console.WriteLine($"  （シェルを確認できない環境のため省略: {ex.Message}）");
         }
     }
 }
