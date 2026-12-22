@@ -28,6 +28,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="Program.EngineArchive.cs" />
     <Compile Include="Program.NetworkMapping.cs" />
+    <Compile Include="Program.LockCompat.cs" />
   </ItemGroup>
 
 </Project>

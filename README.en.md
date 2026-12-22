@@ -242,7 +242,7 @@ The first time the Microsoft Store version starts, it copies the settings, histo
 
 In **administrator mode** (Settings → Storage), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
-Switching modes requires administrator privileges and restarts the app.
+Switching modes requires administrator privileges and restarts the app with standard privileges (it stays elevated if, for example, UAC is disabled or you elevated with a different administrator account).
 
 | File | Contents |
 | --- | --- |
