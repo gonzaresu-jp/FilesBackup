@@ -2923,8 +2923,15 @@ namespace FilesBackup
             RestartApp(elevated: true);
         }
 
+        private bool _restarting;
+
+        /// <summary>
+        /// アプリを再起動する。elevated: false なら標準権限で起動し直す
+        /// （管理者として動いているときはシェル経由で標準権限に戻す。戻せなければ管理者のまま再起動し、理由をログに残す）
+        /// </summary>
         private void RestartApp(bool elevated)
         {
+            if (_restarting) return;   // 起動の確認を待っている間の二重の操作
             if (BlockIfBusy(L.T("バックアップ実行中は再起動できません。"))) return;
 
             if (!PackageInfo.LaunchPathExists)
@@ -2933,13 +2940,11 @@ namespace FilesBackup
                 return;
             }
 
+            _restarting = true;
+            UseWaitCursor = true;
             try
             {
-                // 注意: elevated: false でも、管理者として動いているプロセスから起動した子プロセスは
-                // 昇格したトークンを引き継ぐため、標準権限には戻らない（標準権限のプロセスから呼んだときだけ標準権限になる）
-                var psi = new ProcessStartInfo(PackageInfo.LaunchPath, Program.RestartArg) { UseShellExecute = true };
-                if (elevated) psi.Verb = "runas";
-                Process.Start(psi);
+                AppRestarter.Restart(new RestartPlatform(), PackageInfo.LaunchPath, elevated);
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
@@ -2949,6 +2954,11 @@ namespace FilesBackup
             {
                 ShowError(L.T("再起動できませんでした"), ex);
                 return;
+            }
+            finally
+            {
+                UseWaitCursor = false;
+                _restarting = false;
             }
 
             trayIcon.Visible = false;

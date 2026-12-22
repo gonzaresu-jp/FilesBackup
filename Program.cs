@@ -7,9 +7,6 @@ namespace FilesBackup
         // 以前の版と混在しても呼び出せるよう、今の名前と以前の版の名前の両方を使う（AppInstance を参照）
         private static readonly string[] PipeNames = AppInstance.PipeNames(System.Diagnostics.Process.GetCurrentProcess().SessionId);
 
-        /// <summary>アプリ自身による再起動（管理者として再起動・保存先の切り替え）で起動されたことを示す引数</summary>
-        public const string RestartArg = "--restart";
-
         /// <summary>README 用の画面写真を保存して終了する（--screenshots フォルダ）</summary>
         private const string ScreenshotsArg = "--screenshots";
 
@@ -17,6 +14,10 @@ namespace FilesBackup
         static int Main()
         {
             string[] args = Environment.GetCommandLineArgs();
+
+            // 標準権限に戻すためにシェル経由で起動された場合は、元のプロセスに起動できたことを知らせる。
+            // 元のプロセスが待つのをやめていれば、別の方法で起動し直しているので、二重に起動しないよう終了する
+            if (!RestartAck.SignalFromArgs(args)) return 0;
 
             // Microsoft Store 版の初回起動では、以前の版の設定・履歴を引き継ぐ
             AppPaths.MigrateFromDesktopVersion();
@@ -55,7 +56,7 @@ namespace FilesBackup
 
             bool createdNew;
             bool elevatedOtherRunning = false;
-            bool restarting = args.Contains(RestartArg, StringComparer.OrdinalIgnoreCase);
+            bool restarting = args.Contains(AppRestarter.RestartArg, StringComparer.OrdinalIgnoreCase);
             Mutex? mutex = null;
             try
             {
@@ -112,6 +113,9 @@ namespace FilesBackup
                 }
                 return 0;
             }
+
+            if (restarting)
+                Logger.Info($"アプリを再起動しました（権限: {(ShadowCopySet.IsElevated ? "管理者" : "標準")}）");
 
             AppInstance.Listen(PipeNames, () =>
             {
