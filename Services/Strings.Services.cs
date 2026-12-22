@@ -24,7 +24,16 @@
             d["通知の状態を保存できないため、通知メールを送信しませんでした"] = "The notification email was not sent because the notification state cannot be saved";
             d["通知の状態を保存できませんでした: {0}"] = "Could not save the notification state: {0}";
             d["SMTP のポート番号は 1〜65535 で指定してください（{0}）"] = "The SMTP port must be between 1 and 65535 ({0})";
-            d["ポート 465（最初から SSL/TLS で接続する方式）には対応していません。STARTTLS のポート（587 など）を使ってください"] = "Port 465 (connecting with SSL/TLS from the start) is not supported. Use a STARTTLS port such as 587";
+            d["ポート 465 は SSL/TLS での接続専用です。「暗号化して送る」をオンにするか、別のポートを指定してください"] = "Port 465 only accepts SSL/TLS connections. Turn on \"Use encryption\" or use another port";
+            d["英数字以外の文字を含むメールアドレスには対応していません: {0}"] = "Email addresses with non-ASCII characters are not supported: {0}";
+            d["SMTP サーバー（{0}:{1}）が時間内に応答しませんでした。サーバー名とポートを確認してください"] = "The SMTP server ({0}:{1}) did not respond in time. Check the server name and port";
+            d["SMTP サーバー（{0}:{1}）と SSL/TLS で安全に接続できませんでした。サーバー名・ポートと、サーバーの証明書を確認してください: {2}"] = "Could not establish a secure SSL/TLS connection to the SMTP server ({0}:{1}). Check the server name, the port and the server's certificate: {2}";
+            d["SMTP サーバーが、対応している認証方式（PLAIN・LOGIN）を受け付けていません"] = "The SMTP server does not accept a supported authentication method (PLAIN or LOGIN)";
+            d["SMTP サーバーの認証に失敗しました。ユーザー名とパスワードを確認してください: {0}"] = "SMTP authentication failed. Check the user name and password: {0}";
+            d["SMTP サーバーが宛先を拒否しました: {0}"] = "The SMTP server rejected the recipient: {0}";
+            d["SMTP サーバーがエラーを返しました: {0}"] = "The SMTP server returned an error: {0}";
+            d["SMTP サーバーが接続を切りました"] = "The SMTP server closed the connection";
+            d["SMTP サーバーの応答を解釈できませんでした"] = "Could not understand the SMTP server's response";
             d["「送信元」にメールアドレスを設定してください"] = "Set an email address in \"From\"";
             d["送信元がメールアドレスの形式ではありません: {0}\n「送信元」にメールアドレスを設定してください"] = "The sender is not an email address: {0}\nSet an email address in \"From\"";
             d["宛先がメールアドレスの形式ではありません: {0}"] = "The recipient is not an email address: {0}";

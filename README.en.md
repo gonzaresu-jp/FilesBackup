@@ -171,7 +171,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - You get a Windows notification when a backup **fails or is postponed**, and when **there has been no successful backup for a while** (3 days by default).
   The tray icon also shows a warning mark until the next successful run. The same failure isn't reported over and over.
 - By default only postponements, insufficient space and per-job errors count as failures (you can also include per-file errors, such as files in use).
-- Notifications can **also be sent by email** (SMTP; for Gmail, use an app password. Use a STARTTLS port such as 587; port 465, which connects with SSL/TLS from the start, is not supported). You can send a test email to check the setup.
+- Notifications can **also be sent by email** (SMTP; for Gmail, use an app password. Port 465 uses SSL/TLS from the start; other ports such as 587 use STARTTLS). You can send a test email to check the setup.
   The password is encrypted with Windows DPAPI and is not included in exported settings.
 
 #### Encrypted archive (Settings → Encrypted archive)
