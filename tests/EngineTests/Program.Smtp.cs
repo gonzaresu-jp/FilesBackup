@@ -126,6 +126,38 @@ internal static partial class Program
             Check(ex != null && !text.Contains(SmtpTestPassword) && !text.Contains(B64($"\0user@example.com\0{SmtpTestPassword}")), "サーバーが送り返してきても、エラーに認証情報を含めない");
             Check(!s.Commands.Any(c => c.StartsWith("MAIL")), "認証に失敗したらメールを送らない");
         }
+        // 認証情報が返ってくる形：平文・PLAIN の Base64・LOGIN の Base64（ユーザー名とパスワード）・末尾の = なし・小文字
+        string[] secrets =
+        {
+            SmtpTestPassword, B64($"\0user@example.com\0{SmtpTestPassword}"), B64("user@example.com"), B64(SmtpTestPassword),
+        };
+        string echo = string.Join(" ", secrets.Concat(secrets.Select(x => x.TrimEnd('='))).Concat(secrets.Select(x => x.ToLowerInvariant())));
+        // 途中まで残っていないかも見るため、先頭の 6 文字で確かめる
+        bool Leaks(string text) => secrets.Any(x => text.Contains(x[..6], StringComparison.OrdinalIgnoreCase));
+        foreach (var (stage, prefix, method) in new[]
+        {
+            ("AUTH PLAIN", "AUTH", "PLAIN"), ("AUTH LOGIN のパスワード", B64(SmtpTestPassword), "LOGIN"),
+            ("MAIL FROM", "MAIL", "PLAIN"), ("RCPT TO", "RCPT", "LOGIN"), ("DATA", "DATA", "PLAIN"), ("本文の後", ".", "LOGIN"),
+        })
+        {
+            using var s = new FakeSmtpServer(cert, "AUTH " + method) { Respond = c => c.StartsWith(prefix) ? $"550-first {echo}\r\n550 rejected {echo}" : null };
+            var ex = Try(() => AlertService.SendEmail(C(s), "s", "b", SmtpSecurity.ImplicitTls, Trust(cert)));
+            s.Finish();
+            Check(ex?.Message.Contains("550 first ***") == true && ex.Message.Contains("rejected ***") && !Leaks(ex.ToString()), $"{stage} への応答に認証情報が含まれても、すべての形を伏せる");
+        }
+        foreach (var prefix in new[] { "AUTH", "MAIL", "RCPT" })
+        {
+            // 切り詰める 500 文字目を、それぞれの認証情報の途中にする
+            bool safe = true;
+            foreach (var secret in secrets)
+            {
+                using var s = new FakeSmtpServer(cert, "AUTH PLAIN") { Respond = c => c.StartsWith(prefix) ? $"550 {new string('.', 492)}{secret} end" : null };
+                var ex = Try(() => AlertService.SendEmail(C(s), "s", "b", SmtpSecurity.ImplicitTls, Trust(cert)));
+                s.Finish();
+                safe &= ex?.Message.Contains("..***") == true && !Leaks(ex.ToString());
+            }
+            Check(safe, $"{prefix} への応答で、認証情報が 500 文字の切り詰めをまたいでも途中まで残らない");
+        }
         using (var s = new FakeSmtpServer(cert, "AUTH XOAUTH2"))
         {
             var ex = Try(() => AlertService.SendEmail(C(s), "s", "b", SmtpSecurity.ImplicitTls, Trust(cert)));

@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace FilesBackup.Services
 {
@@ -28,6 +29,9 @@ namespace FilesBackup.Services
         private Stream _stream = Stream.Null;
         private readonly byte[] _buffer = new byte[4096];
         private int _bufferPos, _bufferLen;
+
+        /// <summary>応答に含まれていたら伏せる認証情報（認証を始めるときに作る）</summary>
+        private Regex? _secrets;
 
         /// <param name="timeout">接続から送信の完了までの制限時間</param>
         /// <param name="chainPolicy">証明書の検証に使う信頼の設定。null なら Windows の信頼済みルート（テストで専用のルートを使うため）</param>
@@ -125,6 +129,9 @@ namespace FilesBackup.Services
             string user = B64(credentials.UserName), password = B64(credentials.Password);
             string plain = B64($"\0{credentials.UserName}\0{credentials.Password}");
 
+            // 送った内容をそのまま返すサーバーがあっても、画面やログに出さない。これ以降のすべての応答に効く
+            _secrets = SecretPattern(plain, password, user, credentials.Password);
+
             Reply reply;
             if (methods.Contains("PLAIN"))
             {
@@ -142,13 +149,16 @@ namespace FilesBackup.Services
             }
 
             if (reply.Code != 235)
-            {
-                // 送った内容をそのまま返すサーバーがあっても、認証情報を画面やログに出さない
-                string text = reply.ToString();
-                foreach (var secret in new[] { plain, password, credentials.Password })
-                    if (secret.Length > 0) text = text.Replace(secret, "***", StringComparison.Ordinal);
-                throw new SmtpException(L.F("SMTP サーバーの認証に失敗しました。ユーザー名とパスワードを確認してください: {0}", text));
-            }
+                throw new SmtpException(L.F("SMTP サーバーの認証に失敗しました。ユーザー名とパスワードを確認してください: {0}", reply));
+        }
+
+        /// <summary>伏せる文字列のどれかに一致する式。大文字小文字の違いと、Base64 の末尾の = の有無は区別しない</summary>
+        private static Regex? SecretPattern(params string[] secrets)
+        {
+            // 短いものが長いものの一部に先に一致して残りが見えないよう、長い順に並べる
+            var parts = secrets.SelectMany(s => new[] { s, s.TrimEnd('=') })
+                .Where(s => s.Length > 0).Distinct().OrderByDescending(s => s.Length).Select(Regex.Escape).ToList();
+            return parts.Count == 0 ? null : new Regex(string.Join("|", parts), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         // ---- コマンドと応答 ----
@@ -193,7 +203,9 @@ namespace FilesBackup.Services
                 if (line.Length < 3 || !int.TryParse(line.AsSpan(0, 3), NumberStyles.None, CultureInfo.InvariantCulture, out int code) ||
                     (line.Length > 3 && line[3] is not (' ' or '-')))
                     break;
-                lines.Add(line.Length > 4 ? line[4..] : "");
+                // 読んだ時点で伏せる（後で長さを切り詰めるときに、認証情報の途中までが残らないように）
+                string text = line.Length > 4 ? line[4..] : "";
+                lines.Add(_secrets?.Replace(text, "***") ?? text);
                 if (line.Length == 3 || line[3] == ' ')
                     return new Reply(code, lines);
             }
