@@ -2,9 +2,10 @@ namespace FilesBackup.Services
 {
     /// <summary>
     /// プロセス間のロックの名前。3.0.0 以前の版はデータフォルダを含まない名前（Legacy）しか知らないので、
-    /// 更新の途中で版が混在しても排他が効くよう、今の名前（Current）と両方を取る。Legacy が null なら今の名前だけを使う
+    /// 更新の途中で版が混在しても排他が効くよう、今の名前（Current）と両方を取る。Legacy が null なら今の名前だけを使う。
+    /// CurrentIsLegacy は、今の名前が以前の版と同じ（以前の版からも開けるアクセス許可が要る）とき true
     /// </summary>
-    public sealed record LockNames(string Current, string? Legacy);
+    public sealed record LockNames(string Current, string? Legacy, bool CurrentIsLegacy = false);
 
     /// <summary>
     /// 今の名前と以前の版の名前のミューテックスを、両方そろえて取るロック。
@@ -30,7 +31,7 @@ namespace FilesBackup.Services
             long started = Environment.TickCount64;
             try
             {
-                if (!result.TryTake(names.Current, timeout, legacy: false)) return result;
+                if (!result.TryTake(names.Current, timeout, names.CurrentIsLegacy)) return result;
                 if (names.Legacy != null)
                 {
                     var remaining = timeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);

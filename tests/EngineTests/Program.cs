@@ -94,6 +94,7 @@ internal static partial class Program
             ("同時実行ロック：同じスレッドからの確認", RunLockSameThread),
             ("#56 以前の版と共通の名前（ロック・ミューテックス・パイプ）", LegacyNamesPinned),
             ("#56 新旧の名前のロック：相互排他と解放", SharedLockExcludesOldVersions),
+            ("#56 新旧の名前のロック：以前の版が先に作った場合", SharedLockWhenOldVersionCreatedFirst),
             ("#56 新旧の名前のロック：取得順序・待ち時間・異常終了", SharedLockOrderAndTimeout),
             ("#56 新旧の名前のロック：混在して競合してもデッドロックしない", SharedLockMixedContention),
             ("#56 同時実行ロック：以前の版と重ならない", RunLockExcludesOldVersions),

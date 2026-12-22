@@ -97,7 +97,8 @@ internal static partial class Program
               Logger.HistoryLockNames.Current == SharedMutex.ScopedName("FilesBackupHistoryLock"), "ロックの名前の元は以前の版と同じ");
         Check(RunLock.Names.Legacy == null && Logger.HistoryLockNames.Legacy == null,
             "保存先を差し替えているときは、本物のアプリと共有する以前の名前を使わない");
-        Check(SharedMutex.NamesFor("Lock", "Lock", overridden: false).Legacy == null, "今の名前が以前の名前と同じなら二重に取らない");
+        Check(SharedMutex.NamesFor("Lock", "Lock", overridden: false) == new LockNames("Lock", null, CurrentIsLegacy: true),
+            "今の名前が以前の名前と同じなら二重に取らず、以前の版と共有する名前として扱う");
 
         Check(AppInstance.MutexName == "FilesBackupSingletonMutex", "ウィンドウを1つにするミューテックスの名前は以前の版と同じ");
         Check(AppInstance.PipeNames(3).SequenceEqual(new[] { "FilesBackupPipe_3", "FilesBackupPipe" }),
@@ -148,6 +149,79 @@ internal static partial class Program
         again.Dispose();
         again.Dispose();
         Check(OldVersionCanTake(old), "二重に Dispose しても問題ない");
+    }
+
+    /// <summary>今のユーザー自身に全権限があるか（テストが管理者権限で動いていて、管理者として開けるだけの場合と区別する）</summary>
+    private static bool UserHasFullControl(string name, SecurityIdentifier? sid = null)
+    {
+        sid ??= WindowsIdentity.GetCurrent().User!;
+        using var m = MutexAcl.OpenExisting(name, MutexRights.ReadPermissions);
+        return m.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<MutexAccessRule>()
+            .Any(r => r.AccessControlType == AccessControlType.Allow && sid.Equals(r.IdentityReference) && r.MutexRights == MutexRights.FullControl);
+    }
+
+    private static void SharedLockWhenOldVersionCreatedFirst()
+    {
+        // 以前の版が作る → 新しい版が開く → 以前の版が閉じて開き直す（拒否されると、以前の版は履歴をロック無しで書く）
+        string name = NewLockNames().Legacy!;
+        var old = OpenAsOldVersion(name);
+        Check(!UserHasFullControl(name), "（準備）以前の版が作ったものには、ユーザー自身の全権限が無い");
+        using (SharedMutex.Open(name, legacy: true))
+        {
+            old.Dispose();
+            Check(UserHasFullControl(name), "新しい版が開いたら、ユーザー自身の全権限を足す");
+            Exception? error = null;
+            try { OpenAsOldVersion(name).Dispose(); }
+            catch (Exception ex) { error = ex; }
+            Check(error == null, $"以前の版が全権限で開き直せる（{error?.GetType().Name}）");
+        }
+
+        // ロック全体の流れでも同じ。今の名前が以前の名前と同じになった場合も含む
+        var pair = NewLockNames();
+        foreach (var names in new[] { pair, new LockNames(NewLockNames().Legacy!, null, CurrentIsLegacy: true) })
+        {
+            string shared = names.Legacy ?? names.Current;
+            var holder = new Holder(shared);
+            using var acquired = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var waiter = Task.Run(() =>
+            {
+                using var l = SharedLock.Acquire(names, TestWait);
+                acquired.Set();
+                release.Wait();
+                return l.Acquired;
+            });
+            bool upgraded = SpinWait.SpinUntil(() => UserHasFullControl(shared), TestWait);
+            holder.Dispose();
+            acquired.Wait();
+            bool? taken = null;
+            try { taken = OldVersionCanTake(shared); } catch (AggregateException) { }
+            release.Set();
+            Check(upgraded && waiter.Result && taken == false,
+                $"先に使っていた以前の版が開き直しても、拒否されずに待つ（{(names.Legacy != null ? "両方の名前" : "以前と同じ名前だけ")}）");
+        }
+
+        // 別のユーザーに付いている許可は消さない
+        var other = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        name = NewLockNames().Legacy!;
+        var security = new MutexSecurity();
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
+        security.AddAccessRule(new MutexAccessRule(other, MutexRights.FullControl, AccessControlType.Allow));
+        using (MutexAcl.Create(false, name, out _, security))
+        using (SharedMutex.Open(name, legacy: true))
+            Check(UserHasFullControl(name) && UserHasFullControl(name, other), "別のユーザーの許可を残したまま足す");
+
+        // 許可を変えられないもの（昇格した以前の版が作った場合など。所有者の権限を絞って再現する）も、ロックとしては使える
+        name = NewLockNames().Legacy!;
+        security = new MutexSecurity();
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier("S-1-3-4"), MutexRights.ReadPermissions, AccessControlType.Allow));
+        using (MutexAcl.Create(false, name, out _, security))
+        using (var l = SharedLock.Acquire(new LockNames(NewLockNames().Current, name), TimeSpan.Zero))
+            Check(l.Acquired && !UserHasFullControl(name), "許可を変えられなくても、開ければロックは取れる");
+        Check(!MutexExists(name), "そのあとハンドルを残さない");
     }
 
     private static void SharedLockOrderAndTimeout()
@@ -201,9 +275,11 @@ internal static partial class Program
     private static void SharedLockMixedContention()
     {
         var names = NewLockNames();
-        // 以前の版が先に作ると、標準権限の以前の版どうしは開けない（以前の版の制限）。新しい版が作ったものを残しておく
-        using var keep = SharedMutex.Open(names.Legacy!, legacy: true);
-        int inside = 0, overlaps = 0, done = 0;
+        // ミューテックスを残しておかないので、以前の版が先に作る場合も新しい版が先に作る場合も通る。
+        // 以前の版どうしは、新しい版が開いていない間は互いに開けない（以前の版の制限）ので、以前の版は1つにする。
+        // 新しい版が開いてから許可を足すまでのごく短い間は、以前の版が拒否されることがある（ここでは入らずに数えるだけにする。
+        // 許可を足すこと自体は SharedLockWhenOldVersionCreatedFirst で確かめる）
+        int inside = 0, overlaps = 0, done = 0, denied = 0;
         const int perThread = 100;
 
         void Critical()
@@ -214,7 +290,7 @@ internal static partial class Program
             Interlocked.Increment(ref done);
         }
 
-        var threads = Enumerable.Range(0, 6).Select(i => new Thread(() =>
+        var threads = Enumerable.Range(0, 5).Select(i => new Thread(() =>
         {
             for (int n = 0; n < perThread; n++)
             {
@@ -225,17 +301,21 @@ internal static partial class Program
                 }
                 else
                 {
-                    using var m = OpenAsOldVersion(names.Legacy!);        // 以前の版（以前の名前だけ）
-                    if (!m.WaitOne(TestWait)) continue;
-                    Critical();
-                    m.ReleaseMutex();
+                    try
+                    {
+                        using var m = OpenAsOldVersion(names.Legacy!);    // 以前の版（以前の名前だけ）
+                        if (!m.WaitOne(TestWait)) continue;
+                        Critical();
+                        m.ReleaseMutex();
+                    }
+                    catch (UnauthorizedAccessException) { Interlocked.Increment(ref denied); }
                 }
             }
         }) { IsBackground = true }).ToList();
         threads.ForEach(t => t.Start());
         bool finished = threads.All(t => t.Join(TimeSpan.FromSeconds(60)));
         Check(finished, "新旧が混在して競合してもデッドロックしない");
-        Check(overlaps == 0 && done == threads.Count * perThread, $"同時に入らず、全員が取れる（重なり {overlaps}、{done} 回）");
+        Check(overlaps == 0 && done + denied == threads.Count * perThread && done >= 4 * perThread, $"同時に入らず、新しい版は全員が取れる（重なり {overlaps}、{done} 回、拒否 {denied} 回）");
     }
 
     private static void RunLockExcludesOldVersions()
