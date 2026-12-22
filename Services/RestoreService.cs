@@ -47,7 +47,7 @@ namespace FilesBackup.Services
         /// <summary>コピー先から戻せる時点の一覧（今のバックアップ → 新しい版の順）</summary>
         public static List<Snapshot> ListSnapshots(string destination)
         {
-            string dst = Path.GetFullPath(NetworkPaths.Resolve(destination));
+            string dst = Path.GetFullPath(NetworkPaths.ResolveOrThrow(destination));
             var list = new List<Snapshot> { new(L.T("今のバックアップ"), dst, null) };
             string versions = Path.Combine(dst, BackupManager.VersionsFolderName);
             if (!Directory.Exists(versions)) return list;
@@ -262,9 +262,10 @@ namespace FilesBackup.Services
             return new RestoreOutcome(files, bytes, errors, renamed, messages, skippedLinks);
         }
 
+        // 行き先を決められないネットワークドライブは例外にする（意図しない共有に戻さない。#49）。
         // 末尾の区切り文字は除くが、ドライブ直下（E:\）は残す（"E:" はそのドライブの「今のフォルダ」を指してしまうため）
         private static string Normalize(string path) =>
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(NetworkPaths.Resolve(path)));
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(NetworkPaths.ResolveOrThrow(path)));
 
         /// <summary>正規化済みの path が parent と同じ、またはその配下か</summary>
         private static bool IsInside(string path, string parent)

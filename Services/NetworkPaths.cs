@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 
 namespace FilesBackup.Services
@@ -9,20 +8,24 @@ namespace FilesBackup.Services
     ///  - ドライブ文字の割り当てはサインイン中のユーザーにしか見えず、管理者権限のタスクや
     ///    サインイン前の実行では「Z:\ が見つからない」になる。
     ///    そこで、割り当てが見えるときに \\server\share を覚えておき、実行時は UNC パスに読み替える。
+    ///  - 覚えた割り当ては古いことがある（文字を外付けドライブに転用した、別の共有に変えた など）。
+    ///    今の Windows の状態で確かめられたときだけ使い、違う・確かめられないときは使わない（#49）。
     ///  - NAS の電源が切れている・認証が通らないなどで接続できない場合の判定と待機。
     /// </summary>
     public static class NetworkPaths
     {
-        [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
-        private static extern int WNetGetConnection(string localName, StringBuilder remoteName, ref int length);
-
-        private const int NoError = 0;
-        private const int ErrorConnectionUnavail = 1201;   // 割り当てはあるが、今はつながっていない
-
         private static readonly object Gate = new();
         private static Dictionary<string, string>? _remembered;
-        private static readonly Dictionary<char, (string? Unc, long Ticks)> LiveCache = new();
+        private static readonly Dictionary<char, (DriveMappingEvidence Evidence, long Ticks)> LiveCache = new();
         private const long LiveCacheMs = 30_000;
+        private static IDriveMappingSource _source = new WindowsDriveMappingSource();
+
+        /// <summary>ドライブ文字の今の状態の調べ方（テストで差し替える）</summary>
+        internal static IDriveMappingSource Source
+        {
+            get { lock (Gate) return _source; }
+            set { lock (Gate) { _source = value; LiveCache.Clear(); } }
+        }
 
         // 接続が切れたときに読み替える Win32 エラー（ネットワーク名が見つからない・接続が切れた など）
         private static readonly HashSet<int> NetworkErrors = new() { 51, 53, 59, 64, 67, 121, 1222, 1231, 1232, 1236, 2250 };
@@ -43,30 +46,29 @@ namespace FilesBackup.Services
             return true;
         }
 
-        /// <summary>今のユーザーで見えている割り当て（無ければ null）</summary>
-        public static string? GetLiveMapping(char letter)
+        /// <summary>そのドライブ文字について、今の Windows から分かること（短い間は前の結果を使う）</summary>
+        private static DriveMappingEvidence GetEvidence(char letter)
         {
             letter = char.ToUpperInvariant(letter);
+            IDriveMappingSource source;
             lock (Gate)
             {
                 if (LiveCache.TryGetValue(letter, out var hit) && Environment.TickCount64 - hit.Ticks < LiveCacheMs)
-                    return hit.Unc;
+                    return hit.Evidence;
+                source = _source;
             }
 
-            string? unc = null;
-            try
+            var evidence = source.Query(letter);
+            lock (Gate)
             {
-                var sb = new StringBuilder(512);
-                int len = sb.Capacity;
-                int rc = WNetGetConnection($"{letter}:", sb, ref len);
-                if ((rc == NoError || rc == ErrorConnectionUnavail) && sb.Length > 0 && IsUnc(sb.ToString()))
-                    unc = sb.ToString().TrimEnd('\\');
+                if (ReferenceEquals(source, _source))
+                    LiveCache[letter] = (evidence, Environment.TickCount64);
             }
-            catch { }
-
-            lock (Gate) LiveCache[letter] = (unc, Environment.TickCount64);
-            return unc;
+            return evidence;
         }
+
+        /// <summary>今のユーザーで見えていて、つながっている割り当て（無ければ null）</summary>
+        public static string? GetLiveMapping(char letter) => GetEvidence(letter).Connected;
 
         /// <summary>覚えている割り当て（ドライブ文字 → \\server\share）</summary>
         public static IReadOnlyDictionary<string, string> Remembered
@@ -99,6 +101,7 @@ namespace FilesBackup.Services
         /// <summary>今見えているネットワークドライブの割り当てを覚える（変わっていれば保存）</summary>
         public static void Remember()
         {
+            lock (Gate) LiveCache.Clear();   // 古い結果ではなく、今の割り当てを覚える
             var current = Remembered;
             var updated = new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase);
             try
@@ -159,24 +162,77 @@ namespace FilesBackup.Services
         /// <summary>
         /// ネットワークドライブのパスを UNC パスに読み替える（Z:\foo → \\server\share\foo）。
         /// ローカルドライブや、割り当てが分からないパスはそのまま返す。
+        /// 行き先を決められないパスもそのまま返す（覚えている共有には読み替えない）。
+        /// 書き込む・削除する処理では、そのまま進めないよう TryResolve か ResolveOrThrow を使う
         /// </summary>
         public static string Resolve(string path)
         {
-            if (string.IsNullOrWhiteSpace(path) || path.Length < 2 || path[1] != ':' || !char.IsAsciiLetter(path[0]))
-                return path;
+            TryResolve(path, out string resolved, out _);
+            return resolved;
+        }
 
-            char letter = char.ToUpperInvariant(path[0]);
-            string? unc = GetLiveMapping(letter);
+        /// <summary>
+        /// Resolve と同じ読み替えを行う。覚えている割り当てが今の状態と食い違う・確かめられないために
+        /// 行き先を決められなければ false と、その理由を返す（resolved は元のパスのまま）
+        /// </summary>
+        public static bool TryResolve(string path, out string resolved, out string reason)
+        {
+            resolved = path;
+            reason = "";
+            if (!HasDriveLetter(path)) return true;
 
-            if (unc == null)
+            var decision = Decide(path[0]);
+            if (decision.State == DriveMappingState.Mapped)
+                resolved = Join(decision.Unc!, path);
+            if (decision.State != DriveMappingState.Blocked)
+                return true;
+
+            string drive = $"{char.ToUpperInvariant(path[0])}:";
+            string known = string.Join(", ", decision.Candidates);
+            reason = decision.Conflict switch
             {
-                // 割り当てが見えない。そのドライブ文字が実在するなら（ローカルドライブ）そのまま使う
-                bool exists;
-                try { exists = Directory.Exists($"{letter}:\\"); } catch { exists = false; }
-                if (exists || !Remembered.TryGetValue(letter.ToString(), out unc))
-                    return path;
-            }
+                DriveMappingConflict.Mismatch =>
+                    L.F("{0} の割り当てが、覚えているものと今の Windows の設定で違います（{1}）。ドライブを接続し直してからアプリを開くか、設定のパスを \\\\サーバー\\共有 の形にしてください", drive, known),
+                DriveMappingConflict.LocalDrive =>
+                    L.F("{0} は、ネットワークドライブ（{1}）にも、この PC のドライブや外付けドライブにも割り当てられているため、どちらか決められません。使うドライブを接続してからアプリを開くか、設定のパスを見直してください", drive, known),
+                _ =>
+                    L.F("{0} の今の割り当てを確かめられないため、前に覚えた {1} は使いません。ドライブを接続し直すか、設定のパスを \\\\サーバー\\共有 の形にしてください", drive, known),
+            };
+            return false;
+        }
 
+        /// <summary>Resolve と同じ読み替えを行う。行き先を決められなければ例外にする</summary>
+        public static string ResolveOrThrow(string path) =>
+            TryResolve(path, out string resolved, out string reason) ? resolved : throw new IOException(reason);
+
+        /// <summary>
+        /// そのパスが指しているかもしれない場所をすべて返す（行き先が決まっていれば1つだけ）。
+        /// 重なりや除外の確認で、行き先を決められないパスを見落とさないために使う
+        /// </summary>
+        public static IReadOnlyList<string> PossiblePaths(string path)
+        {
+            if (!HasDriveLetter(path)) return new[] { path };
+            var decision = Decide(path[0]);
+            return decision.State switch
+            {
+                DriveMappingState.Mapped => new[] { Join(decision.Unc!, path) },
+                DriveMappingState.Blocked => decision.Candidates.Select(unc => Join(unc, path)).Prepend(path).ToList(),
+                _ => new[] { path },
+            };
+        }
+
+        private static bool HasDriveLetter(string path) =>
+            !string.IsNullOrWhiteSpace(path) && path.Length >= 2 && path[1] == ':' && char.IsAsciiLetter(path[0]);
+
+        private static DriveMappingDecision Decide(char letter)
+        {
+            letter = char.ToUpperInvariant(letter);
+            Remembered.TryGetValue(letter.ToString(), out string? remembered);
+            return DriveMappingDecision.Decide(GetEvidence(letter), remembered);
+        }
+
+        private static string Join(string unc, string path)
+        {
             string rest = path.Substring(2).TrimStart('\\', '/');
             return rest.Length == 0 ? unc + "\\" : unc + "\\" + rest;
         }

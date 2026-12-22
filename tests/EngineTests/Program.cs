@@ -107,6 +107,9 @@ internal static partial class Program
             ("#25 クラウドのフォルダ・ファイルはリンクとして除外しない", CloudPlaceholdersAreNotLinks),
             ("#26 暗号化アーカイブの例外・名前の衝突・保存先・エラー集計", ArchiveRobustness),
             ("#33 差分判定・速さの上限・型の入れ替わり・除外・インポート検証", EngineEdgeCases),
+            ("#49 覚えた割り当ての判定（一致・不一致・未割り当て・転用）", StaleMappingDecision),
+            ("#49 覚えた割り当ての読み替え", StaleMappingResolve),
+            ("#49 古い割り当ての共有に書かない・消さない", StaleMappingBackup),
             ("#34 テーマ・言語の切り替え前に未保存の入力を確認する", UnsavedInputGuardConfirm),
             ("#50 再起動：起動方法の選択と引数", RestartRoutes),
             ("#50 再起動：標準権限に戻せないときの切り替え", RestartFallbacks),
@@ -267,8 +270,11 @@ internal static partial class Program
     {
         char free = UnusedDriveLetter();
         var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var savedSource = NetworkPaths.Source;
         try
         {
+            // 覚えた割り当ては、今の Windows の登録と同じときだけ使う（#49）
+            NetworkPaths.Source = new FakeMappings().Set(free, new(Persistent: @"\\nas-test\share"));
             NetworkPaths.SetRemembered(new Dictionary<string, string> { [free.ToString()] = @"\\nas-test\share" });
             Check(NetworkPaths.Resolve($@"{free}:\photos\2024") == @"\\nas-test\share\photos\2024", "覚えた割り当てで UNC に読み替え");
             Check(NetworkPaths.Resolve($@"{free}:\") == @"\\nas-test\share\", "ドライブ直下");
@@ -278,6 +284,7 @@ internal static partial class Program
         }
         finally
         {
+            NetworkPaths.Source = savedSource;
             NetworkPaths.SetRemembered(saved);
         }
     }
@@ -999,11 +1006,13 @@ internal static partial class Program
         //    バックアップの中のファイル自身を戻す先にしない
         char free = UnusedDriveLetter();
         var saved = NetworkPaths.Remembered.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var savedSource = NetworkPaths.Source;
         string mixedDst = D("rsm_dst"), mixedTarget = D("rsm_target");
         F(Path.Combine(mixedDst, "a.txt"), "backup");
         F(Path.Combine(mixedTarget, "a.txt"), "current");
         try
         {
+            NetworkPaths.Source = new FakeMappings().Set(free, new(Persistent: _root));
             NetworkPaths.SetRemembered(new Dictionary<string, string> { [free.ToString()] = _root });
             var mixed = RestoreService.Restore(new[] { Path.Combine(mixedDst, "a.txt") }, $@"{free}:\rsm_dst", mixedTarget, keepExisting: true, CancellationToken.None);
             Check(File.Exists(Path.Combine(mixedDst, "a.txt")) && File.ReadAllText(Path.Combine(mixedDst, "a.txt")) == "backup" &&
@@ -1013,6 +1022,7 @@ internal static partial class Program
         }
         finally
         {
+            NetworkPaths.Source = savedSource;
             NetworkPaths.SetRemembered(saved);
         }
 
