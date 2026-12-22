@@ -216,6 +216,52 @@ internal static partial class Program
         Check(rn.TaskResults[0].Status == "容量不足" && Directory.Exists(n2) && Directory.Exists(n1) && File.ReadAllText(Path.Combine(dstN, "a.bin")).StartsWith('1'),
             "消しても足りないなら、世代を消さずに容量不足として中断する");
 
+        // ここから、コピーに 2000 必要で、上限 3000 に収めるために消してよいのが g3・g2 の 2 世代（最新の g1 は残す）という状態で確かめる
+        (string Src, string Dst, string G3, string G2, string G1) TwoRemovable(string name)
+        {
+            var (s, d) = Changed(name, 2000, 2000);
+            return (s, d, Gen(d, 3, 1000), Gen(d, 2, 1000), Gen(d, 1, 1000));
+        }
+        static FileStream Hold(string file, FileShare share) => new(file, FileMode.Open, FileAccess.Read, share);
+
+        // 空き 0。g3 が使用中で消せない：g2 を消しても足りないので、g2 には触れない
+        var a = TwoRemovable("vl_stuck");
+        BackupResult ra;
+        using (Hold(Path.Combine(a.G3, "old.bin"), FileShare.Read))
+            ra = Run(a.Src, a.Dst, 3000, 5000);
+        Check(ra.TaskResults[0].Status == "容量不足" && File.ReadAllText(Path.Combine(a.Dst, "a.bin")).StartsWith('1') &&
+              File.Exists(Path.Combine(a.G3, "old.bin")) && Directory.Exists(a.G2) && Directory.Exists(a.G1),
+            "先に消す世代が消せず、残りを消しても足りないなら、残りの世代は消さない");
+        Check(ra.TaskResults[0].Message.Contains("削除できない古い世代が 1 件") && !ra.TaskResults[0].Message.Contains("古い世代を"),
+            $"コピー前の削除の失敗も、合計が上限内でも結果で知らせる（{ra.TaskResults[0].Message}）");
+
+        // 消しても空きが増えない（圧縮・重複除去・ごみ箱のある NAS など）：足りないと分かった時点でやめる
+        var b = TwoRemovable("vl_nogain");
+        var mb = M(new[] { (b.Src, b.Dst) }, options: LimitOptions(3000));
+        mb.FreeSpaceOverride = _ => margin;
+        var rb = mb.ExecuteAllWithResult();
+        Check(rb.TaskResults[0].Status == "容量不足" && !Directory.Exists(b.G3) && Directory.Exists(b.G2) && Directory.Exists(b.G1),
+            $"消しても空きが増えなければ、残りの世代は消さない（{rb.TaskResults[0].Message}）");
+
+        // g3 が消せなくても、予定に入っている g2 を消せば足りるならコピーする。最後の整理で g3 にもう一度失敗しても 1 件と数える
+        var e = TwoRemovable("vl_stuck_ok");
+        BackupResult re;
+        using (Hold(Path.Combine(e.G3, "old.bin"), FileShare.Read))
+            re = Run(e.Src, e.Dst, 3000, 6000);
+        Check(re.TaskResults[0].Status == "完了" && File.ReadAllText(Path.Combine(e.Dst, "a.bin")).StartsWith('2') &&
+              File.Exists(Path.Combine(e.G3, "old.bin")) && !Directory.Exists(e.G2) && Directory.Exists(e.G1) &&
+              re.TaskResults[0].Message.Contains("古い世代を 1 件") && re.TaskResults[0].Message.Contains("削除できない古い世代が 1 件"),
+            $"残りの予定で足りるなら続けてコピーし、同じ世代の失敗を二重に数えない（{re.TaskResults[0].Message}）");
+
+        // g3 だけで足りる：g2 は先に消さない。コピーが成功すると最後の整理で g2 も消えるので、コピー元を使用中にして失敗させ、先行削除だけを見る
+        var o = TwoRemovable("vl_minimum");
+        BackupResult rm;
+        using (Hold(Path.Combine(o.Src, "a.bin"), FileShare.None))
+            rm = Run(o.Src, o.Dst, 3000, 6000);
+        Check(rm.Errors == 1 && File.ReadAllText(Path.Combine(o.Dst, "a.bin")).StartsWith('1') &&
+              !Directory.Exists(o.G3) && Directory.Exists(o.G2) && Directory.Exists(o.G1),
+            $"必要な空きができたら、上限に収める予定の世代が残っていても先行削除をやめる（{rm.TaskResults[0].Message}）");
+
         // 上限なし：空きが足りなくても世代に触れない
         var rz = Run(srcN, dstN, 0, 4000);
         Check(rz.TaskResults[0].Status == "容量不足" && Directory.Exists(n2) && Directory.Exists(n1), "上限なしなら、空きが足りなくても世代を消さない");

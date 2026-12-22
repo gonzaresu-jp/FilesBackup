@@ -166,6 +166,7 @@
             d["古い版の整理に失敗しました: {0} - {1}"] = "Failed to clean up old versions: {0} - {1}";
             d["前の版の大きさを確認できませんでした（容量の上限による削除の対象にしません）: {0} - {1}"] = "Could not determine the size of a previous version (it will not be deleted by the size limit): {0} - {1}";
             d["前の版の上限（{0}）より大きいため、前の版を残さずに上書きしました: {1}（{2}）"] = "Overwritten without keeping the previous version because it is larger than the size limit ({0}): {1} ({2})";
+            d["古い版を削除しても必要な空きを確保できないため、残りの版は削除しません: {0}"] = "Not deleting the remaining versions because that still would not free enough space: {0}";
             d["世代フォルダであることを確認できません"] = "Could not confirm that this is a version folder";
             d["容量の上限を超えたため、古い版を削除: {0}（{1}）"] = "Deleted old version to stay within the size limit: {0} ({1})";
             d["前の版の合計 {0} が上限（{1}）を超えています（最新の世代は残します）"] = "Previous versions total {0}, over the limit of {1} (the latest version is kept)";

@@ -609,8 +609,11 @@ namespace FilesBackup.Services
             public int Scanned, Copied, Skipped, Deleted, Errors, UnreadableDirs, LinksSkipped, UnsupportedNames;
             public int OnlineOnly, Renamed, Versioned, FromShadow, Locked, ScrubChecked, ScrubMismatch;
             public long Bytes, PlannedBytes;
-            public int VersionTooLarge, VersionsPruned, VersionsNotPruned;
+            public int VersionTooLarge, VersionsPruned;
             public long OverwriteVersionBytes, VersionsPrunedBytes;   // 上書きで前の版に移した量、容量の上限で消した量
+
+            /// <summary>容量の上限の整理で、消せなかった・大きさを確認できなかった世代（何度試しても1件と数えるよう、パスで持つ）</summary>
+            public readonly HashSet<string> VersionsNotPruned = new(StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -1164,11 +1167,16 @@ namespace FilesBackup.Services
                 }
 
                 // ---- 古い版の整理 ----
-                if (Options.KeepVersions && !dryRun && !aborted)
+                if (Options.KeepVersions && !dryRun)
                 {
-                    PruneVersions(dst, Options.VersionRetentionDays);
-                    string? overLimit = versionLimit > 0 ? EnforceVersionLimit(dst, versionLimit, c, ct) : null;
-                    AddVersionNotes(dst, versionLimit, overLimit, stoppedForSpace, c, tr, ct);
+                    string? overLimit = null;
+                    if (!aborted)
+                    {
+                        PruneVersions(dst, Options.VersionRetentionDays);
+                        if (versionLimit > 0) overLimit = EnforceVersionLimit(dst, versionLimit, c, ct);
+                    }
+                    // 接続が切れて中断した回でも、それまでに消した・消せなかった世代は結果に出す（空きの見込みは調べない）
+                    AddVersionNotes(dst, versionLimit, overLimit, checkSpace: !stoppedForSpace && !aborted, c, tr, ct);
                 }
 
                 if (string.IsNullOrEmpty(tr.Status))
@@ -1827,9 +1835,9 @@ namespace FilesBackup.Services
         /// 容量の上限で整理できる世代と、その大きさ。日時を確定できない世代フォルダ・リンク・大きさを確認できないものは含めない
         /// （合計にも数えない。消せないもののために、新しい世代を消してしまわないように）
         /// </summary>
-        private List<VersionCapacity.Generation> ListGenerations(string dstRoot, CancellationToken ct, out int unmeasured)
+        private List<VersionCapacity.Generation> ListGenerations(string dstRoot, CancellationToken ct, out List<string> unmeasured)
         {
-            unmeasured = 0;
+            unmeasured = new List<string>();
             var list = new List<VersionCapacity.Generation>();
             var root = new DirectoryInfo(Path.Combine(dstRoot, VersionsFolderName));
             if (!root.Exists) return list;
@@ -1843,7 +1851,7 @@ namespace FilesBackup.Services
                 if (VersionCapacity.Measure(dir.FullName, ct) is { } bytes)
                     list.Add(new VersionCapacity.Generation(dir.FullName, stamp, bytes));
                 else
-                    unmeasured++;
+                    unmeasured.Add(dir.FullName);
             }
             return list;
         }
@@ -1871,13 +1879,14 @@ namespace FilesBackup.Services
 
                 RemoveJunctions(dir);
                 Directory.Delete(g.Path, recursive: true);
+                c.VersionsNotPruned.Remove(g.Path);   // コピーの前には消せなかったが、今は消せた
                 c.VersionsPruned++;
                 c.VersionsPrunedBytes += g.Bytes;
                 Logger.Info(L.F("容量の上限を超えたため、古い版を削除: {0}（{1}）", g.Path, FormatBytes(g.Bytes)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                c.VersionsNotPruned++;
+                c.VersionsNotPruned.Add(g.Path);
                 Logger.Warn(L.F("古い版を削除できませんでした: {0} - {1}", g.Path, ex.Message));
             }
         }
@@ -1903,20 +1912,26 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// コピーに必要な空きが無いとき、これから増える分（incoming）を含めて上限に収めるために消す古い世代を、必要な分だけ先に消す。
-        /// 全部消しても足りないなら、どのみちコピーできないので消さない
+        /// 全部消しても足りないなら、どのみちコピーできないので消さない。消せなかったり、消しても空きが増えなかったりすることもあるので、
+        /// 1つ消すごとに実際の空きを見直し、残りを全部消しても足りないと分かった時点でやめる
         /// </summary>
         private void MakeRoomFromVersions(string dstRoot, long limit, long incoming, long needed, Counters c, CancellationToken ct)
         {
             try
             {
                 var plan = VersionCapacity.PlanRemoval(ListGenerations(dstRoot, ct, out _), limit, incoming, _runVersionDirs, keepPrevious: true);
-                if (plan.Count == 0 || !EnoughSpace(dstRoot, needed - plan.Sum(g => g.Bytes), out _)) return;
-
+                long remaining = plan.Sum(g => g.Bytes);   // まだ試していない世代をすべて消せたときに空く量
                 foreach (var g in plan)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (EnoughSpace(dstRoot, needed, out _)) return;
+                    if (!EnoughSpace(dstRoot, needed - remaining, out _))
+                    {
+                        Logger.Warn(L.F("古い版を削除しても必要な空きを確保できないため、残りの版は削除しません: {0}", Path.Combine(dstRoot, VersionsFolderName)));
+                        return;
+                    }
                     DeleteGeneration(g, c);
+                    remaining -= g.Bytes;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1930,8 +1945,10 @@ namespace FilesBackup.Services
         {
             try
             {
-                var generations = ListGenerations(dstRoot, ct, out int unmeasured);
-                c.VersionsNotPruned = unmeasured;   // コピー前の整理で消せなかったものは、ここでもう一度試すので数え直す
+                var generations = ListGenerations(dstRoot, ct, out var unmeasured);
+                // コピーの前に消せなかった世代は、合計が上限内ならここでは消さないので、記録を残す（保持期間の整理で消えたものは除く）
+                c.VersionsNotPruned.RemoveWhere(path => !Directory.Exists(path));
+                c.VersionsNotPruned.UnionWith(unmeasured);
                 foreach (var g in VersionCapacity.PlanRemoval(generations, limit, 0, _runVersionDirs, keepPrevious: false))
                 {
                     ct.ThrowIfCancellationRequested();
@@ -1952,13 +1969,13 @@ namespace FilesBackup.Services
         }
 
         /// <summary>前の版の整理の結果と、次回に空きが足りなくなりそうなときの警告を、結果のメッセージに加える</summary>
-        private void AddVersionNotes(string dstRoot, long limit, string? overLimit, bool stoppedForSpace, Counters c, TaskResult tr, CancellationToken ct)
+        private void AddVersionNotes(string dstRoot, long limit, string? overLimit, bool checkSpace, Counters c, TaskResult tr, CancellationToken ct)
         {
             var notes = new List<string>();
             if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
 
             // 上書きで前の版が増えた分だけ次回も増えるとみなし、満杯になって失敗する前に知らせる（上限なしの設定でも）
-            if (!stoppedForSpace && c.OverwriteVersionBytes > 0 && !EnoughSpace(dstRoot, c.OverwriteVersionBytes, out long free) &&
+            if (checkSpace && c.OverwriteVersionBytes > 0 && !EnoughSpace(dstRoot, c.OverwriteVersionBytes, out long free) &&
                 !EnoughSpace(dstRoot, c.OverwriteVersionBytes - ReclaimableNextTime(dstRoot, limit, c.OverwriteVersionBytes, ct), out _))
             {
                 tr.LowSpaceWarning = true;
@@ -1971,8 +1988,8 @@ namespace FilesBackup.Services
                 notes.Add(L.F("前の版の上限（{0}）より大きいファイル {1:N0} 件は、前の版を残さずに上書きしました", FormatBytes(limit), c.VersionTooLarge));
             if (c.VersionsPruned > 0)
                 notes.Add(L.F("前の版を上限（{0}）に収めるため、古い世代を {1:N0} 件（{2}）削除", FormatBytes(limit), c.VersionsPruned, FormatBytes(c.VersionsPrunedBytes)));
-            if (c.VersionsNotPruned > 0)
-                notes.Add(L.F("大きさを確認できない、または削除できない古い世代が {0:N0} 件あります（ログを確認してください）", c.VersionsNotPruned));
+            if (c.VersionsNotPruned.Count > 0)
+                notes.Add(L.F("大きさを確認できない、または削除できない古い世代が {0:N0} 件あります（ログを確認してください）", c.VersionsNotPruned.Count));
             if (overLimit != null) notes.Add(overLimit);
             tr.Message = string.Join(" / ", notes);
         }
