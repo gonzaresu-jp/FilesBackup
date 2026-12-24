@@ -6,7 +6,7 @@
         <!--
           設定を %LocalAppData% に保存するようになったため、通常は管理者権限は不要。
           管理者権限が必要なフォルダのバックアップや、最高特権でのスケジュール登録は
-          アプリ内の「管理者として再起動」から行う。
+          アプリ内の「管理者として再起動」から行う（Microsoft Store 版は昇格できないので、これらの機能を使えない）。
         -->
         <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>

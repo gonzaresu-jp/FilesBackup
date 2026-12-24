@@ -120,6 +120,12 @@ internal static partial class Program
             ("#50 再起動：起動方法の選択と引数", RestartRoutes),
             ("#50 再起動：標準権限に戻せないときの切り替え", RestartFallbacks),
             ("#50 再起動：子プロセスからの合図", RestartAckSignal),
+            ("Store 版：昇格が前提の機能の判定", StoreEditionFeatures),
+            ("Store 版：マニフェストの capability", StoreManifestCapabilities),
+            ("Store 版：タスクの権限", StoreScheduleRunLevel),
+            ("Store 版：最高特権の設定の移行（null・true）", StoreScheduleMigration),
+            ("Store 版：使用中のファイル", StoreLockedFiles),
+            ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
         };
 
         foreach (var (name, body) in tests)

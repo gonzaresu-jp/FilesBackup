@@ -100,6 +100,7 @@ namespace FilesBackup
         private ComboBox cmbHour = null!, cmbMinute = null!;
         private RowPanel rowTime = null!, rowDays = null!;
         private DayChips dayChips = null!;
+        private ThemedLabel? lblHighestUnavailable;   // 最高特権を使えない版だけ
         private ToggleSwitch tglHighest = null!, tglAcOnly = null!, tglWake = null!, tglNotify = null!;
         private ModernButton btnSaveSchedule = null!, btnUnregisterSchedule = null!;
 
@@ -304,7 +305,7 @@ namespace FilesBackup
             AddView("settings:archive", BuildSettingsArchive());
             AddView("settings:storage", BuildSettingsStorage());
             AddView("settings:transfer", BuildSettingsTransfer());
-            AddView("settings:privilege", BuildSettingsPrivilege());
+            if (AppEdition.CanRestartElevated) AddView("settings:privilege", BuildSettingsPrivilege());
             AddView("settings:update", BuildSettingsUpdate());
             AddView("settings:about", BuildSettingsAbout());
 
@@ -682,7 +683,8 @@ namespace FilesBackup
                 }
 
                 case "settings":
-                    side.SetEntries(L.T("設定"), new[]
+                {
+                    var entries = new List<SideEntry>
                     {
                         SideEntry.Item("general", Glyph.Brush, L.T("一般")),
                         SideEntry.Item("update", Glyph.Download, L.T("アップデート"), ""),
@@ -693,10 +695,13 @@ namespace FilesBackup
                         SideEntry.Item("archive", Glyph.Shield, L.T("暗号化アーカイブ"), ConfigStore.LoadArchive().Enabled ? "" : L.T("オフ")),
                         SideEntry.Item("storage", Glyph.Storage, L.T("保存先"), AppPaths.IsMachineMode ? L.T("共通") : ""),
                         SideEntry.Item("transfer", Glyph.Export, L.T("インポート/エクスポート")),
-                        SideEntry.Item("privilege", Glyph.Shield, L.T("実行権限"), IsElevated ? L.T("管理者") : ""),
-                        SideEntry.Item("about", Glyph.Info, L.T("バージョン情報")),
-                    }, _sideKey);
+                    };
+                    if (AppEdition.CanRestartElevated)
+                        entries.Add(SideEntry.Item("privilege", Glyph.Shield, L.T("実行権限"), IsElevated ? L.T("管理者") : ""));
+                    entries.Add(SideEntry.Item("about", Glyph.Info, L.T("バージョン情報")));
+                    side.SetEntries(L.T("設定"), entries, _sideKey);
                     break;
+                }
             }
         }
 
@@ -947,7 +952,9 @@ namespace FilesBackup
         private static void ShowSaveError(string message, Exception ex)
         {
             string hint = ex is UnauthorizedAccessException && AppPaths.IsMachineMode
-                ? "\n\n" + L.T("管理者運用モードでは、設定の変更に管理者権限が必要です。「設定」→「実行権限」から管理者として再起動してください。")
+                ? "\n\n" + (AppEdition.CanRestartElevated
+                    ? L.T("管理者運用モードでは、設定の変更に管理者権限が必要です。「設定」→「実行権限」から管理者として再起動してください。")
+                    : L.T("全ユーザー共通の設定（管理者運用モード）は、Microsoft Store 版からは変更できません。変更する場合は、「設定」→「保存先」で、このユーザーの保存先に切り替えてください。"))
                 : "";
             MessageBox.Show($"{message}:\n{ex.Message}{hint}", L.T("エラー"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -1874,7 +1881,18 @@ namespace FilesBackup
             tglAcOnly = Toggle(L.T("AC電源に接続している時だけ実行する"));
             tglWake = Toggle(L.T("スリープ中なら、スリープを解除して実行する"));
             tglNotify = Toggle(L.T("予定の実行が行われていなければ知らせる"), L.T("PC の電源が切れていた場合などに、アプリを開いたときに今すぐ実行するか確認します"));
-            conditions.Add(tglHighest, tglAcOnly, tglWake, tglNotify);
+            // 最高特権を使えない版ではスイッチを出さず、以前の設定で指定されているときだけ理由を知らせる
+            if (AppEdition.CanRunTaskHighest)
+            {
+                conditions.Add(tglHighest);
+            }
+            else
+            {
+                lblHighestUnavailable = Label(L.T("以前の設定の「最高特権で実行する」は、Microsoft Store 版では使えません。標準権限で実行するので、管理者権限が必要なフォルダはバックアップできません"),
+                    ThemedLabel.Style.Small, 40);
+                conditions.Add(lblHighestUnavailable);
+            }
+            conditions.Add(tglAcOnly, tglWake, tglNotify);
             page.Controls.Add(conditions);
 
             btnSaveSchedule = Btn(L.T("スケジュールを保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule());
@@ -1885,7 +1903,7 @@ namespace FilesBackup
             page.Controls.Add(actions);
 
             var status = new Card(L.T("登録状況"));
-            lblScheduleStatus = Label("", ThemedLabel.Style.Body, 74);
+            lblScheduleStatus = Label("", ThemedLabel.Style.Body, AppEdition.CanRunTaskHighest ? 74 : 96);   // Store 版は最高特権の案内の分だけ高くする
             status.Add(lblScheduleStatus);
             page.Controls.Add(status);
 
@@ -1936,7 +1954,8 @@ namespace FilesBackup
             if (cmbHour == null || cmbHour.IsDisposed || cmbHour.SelectedIndex < 0) return;
             _schedule.Time = new TimeSpan(cmbHour.SelectedIndex, Math.Max(0, cmbMinute.SelectedIndex), 0);
             _schedule.DaysOfWeek = _schedule.Frequency == "毎週" ? dayChips.Selected.OrderBy(d => d).ToList() : null;
-            _schedule.RunWithHighestPrivileges = tglHighest.Checked;
+            // 最高特権を使えない版では、保存するまで以前の設定の値を残す（ConfigStore.SaveSchedule で false にする）
+            if (AppEdition.CanRunTaskHighest) _schedule.RunWithHighestPrivileges = tglHighest.Checked;
             _schedule.AcPowerOnly = tglAcOnly.Checked;
             _schedule.WakeToRun = tglWake.Checked;
             _schedule.NotifyMissedRuns = tglNotify.Checked;
@@ -1970,6 +1989,9 @@ namespace FilesBackup
                     return false;
                 }
 
+                // 共通の設定を変更できない版では、先に保存できることを確かめる（タスクだけが新しい内容で登録されないように）
+                if (AppPaths.IsMachineMode && !AppEdition.CanSwitchMachineMode) ConfigStore.SaveSchedule(config);
+
                 SchedulerService.Register(config, PackageInfo.LaunchPath, overwriteOtherUsersTask);
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
@@ -1985,6 +2007,21 @@ namespace FilesBackup
                     L.F("この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？", ex.Owner),
                     L.T("別のユーザーのタスクがあります"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 return answer == DialogResult.Yes && RegisterSchedule(config, showMessage, overwriteOtherUsersTask: true);
+            }
+            catch (UnauthorizedAccessException) when (!AppEdition.CanRestartElevated)
+            {
+                try { ConfigStore.SaveSchedule(config); _scheduleDirty = false; }
+                catch (Exception saveError)
+                {
+                    ShowSaveError(L.T("スケジュールの保存に失敗しました"), saveError);
+                    return false;
+                }
+
+                // 以前の版が管理者として登録したタスクは、標準権限では置き換えられない
+                MessageBox.Show(
+                    L.F("設定は保存しましたが、タスク スケジューラに登録できませんでした。\n以前の版が管理者として登録したタスクが残っていると、Microsoft Store 版からは置き換えられません。\n\nWindows の「タスク スケジューラ」を管理者として開き、次のタスクを削除してから、「スケジュールを保存」をもう一度押してください。\n\n{0}", SchedulerService.TaskName),
+                    L.T("スケジュールを登録できません"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
             }
             catch (UnauthorizedAccessException) when (!IsElevated)
             {
@@ -2055,6 +2092,12 @@ namespace FilesBackup
                 SchedulerService.Unregister();
                 MessageBox.Show(L.T("スケジュールを解除しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+            catch (UnauthorizedAccessException) when (!AppEdition.CanRestartElevated)
+            {
+                MessageBox.Show(
+                    L.F("このタスクは管理者として登録されているため、Microsoft Store 版からは削除できません。\nWindows の「タスク スケジューラ」を管理者として開き、次のタスクを削除してください。\n\n{0}", SchedulerService.GetStatus().TaskName ?? SchedulerService.TaskName),
+                    L.T("スケジュールを解除できませんでした"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
             catch (UnauthorizedAccessException) when (!IsElevated)
             {
                 // 管理者が登録したタスクの削除には管理者権限が必要
@@ -2077,6 +2120,7 @@ namespace FilesBackup
         private void UpdateScheduleStatus()
         {
             if (lblScheduleStatus == null || lblScheduleStatus.IsDisposed) return;
+            if (lblHighestUnavailable != null) lblHighestUnavailable.Visible = _schedule.RequestsHighest;
             var sb = new StringBuilder();
             var status = _taskStatus ?? SchedulerService.GetStatus();
 
@@ -2090,6 +2134,8 @@ namespace FilesBackup
                 if (!string.IsNullOrEmpty(status.ExecutablePath) &&
                     !string.Equals(status.ExecutablePath, PackageInfo.LaunchPath, StringComparison.OrdinalIgnoreCase))
                     sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
+                if (!AppEdition.CanRunTaskHighest && status.RunLevel == "最高特権")
+                    sb.AppendLine(L.T("※ 最高特権で登録されています。Microsoft Store 版では使えないので、「スケジュールを保存」で標準権限のタスクに登録し直してください"));
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     sb.AppendLine(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
                 if (status.LegacyTaskRemaining)
@@ -2551,7 +2597,9 @@ namespace FilesBackup
 
             // ネットワークドライブ
             var network = new Card(L.T("ネットワークドライブ（NAS）"),
-                L.T("Z: などの割り当てを覚えておき、管理者権限の自動実行でも \\\\サーバー\\共有 として使います"));
+                AppEdition.CanRunTaskHighest
+                    ? L.T("Z: などの割り当てを覚えておき、管理者権限の自動実行でも \\\\サーバー\\共有 として使います")
+                    : L.T("Z: などの割り当てを覚えておき、自動実行でも \\\\サーバー\\共有 として使います"));
             var lblDrives = Label("", ThemedLabel.Style.Small, 20);
             void ShowDrives()
             {
@@ -2598,7 +2646,8 @@ namespace FilesBackup
             var locked = new Card(L.T("使用中のファイル"), L.T("Outlook のデータファイルや開いたままの Excel など、ほかのアプリがロックしているファイルです"));
             var tglShadow = Toggle(L.T("使用中のファイルを、スナップショット（ボリューム シャドウ コピー）から読む"),
                 L.T("管理者権限で動くとき（スケジュールの自動実行は最高特権）だけ使えます。ロックされたファイルに出会ったときに作り、終わったら削除します"));
-            locked.Add(tglShadow);
+            if (AppEdition.CanUseShadowCopy) locked.Add(tglShadow);
+            else locked.Add(Label(L.T("ロックされていて読めないファイルはコピーせず、件数を結果に表示します。使用しているアプリを閉じてから実行してください"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(locked);
 
             // 検証
@@ -2704,10 +2753,26 @@ namespace FilesBackup
             var path = new ModernInput { Height = S(38), ReadOnly = true, Value = AppPaths.DataDir };
             var row = new RowPanel { Height = S(40), BackColor = Theme.Card };
             row.AddFill(path).AddRight(Btn(L.T("フォルダを開く"), Glyph.Folder, click: (s, e) => OpenFolder(AppPaths.DataDir)));
-            card.Add(row, Label(AppPaths.IsMachineMode
-                ? L.T("管理者運用モード：全ユーザー共通の保存先を使っています。設定の変更には管理者権限が必要です。")
-                : L.T("ユーザーごとの保存先を使っています。"), ThemedLabel.Style.Small, 20));
+            card.Add(row, Label(!AppPaths.IsMachineMode
+                ? L.T("ユーザーごとの保存先を使っています。")
+                : AppEdition.CanSwitchMachineMode
+                    ? L.T("管理者運用モード：全ユーザー共通の保存先を使っています。設定の変更には管理者権限が必要です。")
+                    : L.T("管理者運用モード：全ユーザー共通の保存先を使っています。Microsoft Store 版からは設定を変更できません。"), ThemedLabel.Style.Small, 20));
             page.Controls.Add(card);
+
+            if (!AppEdition.CanSwitchMachineMode)
+            {
+                // 新しく有効にはできない。すでに有効な PC では、ユーザーごとの保存先へ移ることだけができる
+                if (AppPaths.IsMachineMode)
+                {
+                    var leave = new Card(L.T("管理者運用モード"), L.T("共通の設定をコピーして、このユーザーの保存先に切り替えると、設定を変更できるようになります（管理者権限は不要です）"));
+                    var leaveRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+                    leaveRow.AddLeft(Btn(L.T("このユーザーの保存先に切り替える"), Glyph.Storage, click: (s, e) => LeaveMachineMode()));
+                    leave.Add(leaveRow, Label(L.T("共通の設定（%ProgramData%\\FilesBackup）は変更も削除もしません。ほかのユーザーには影響しません"), ThemedLabel.Style.Small, 20));
+                    page.Controls.Add(leave);
+                }
+                return page;
+            }
 
             var machine = new Card(L.T("管理者運用モード"), L.T("PC の管理者が設定を管理し、全ユーザーで共通の設定を使う場合に使います"));
             tglMachine = Toggle(L.T("全ユーザー共通の保存先（%ProgramData%\\FilesBackup）を使う"), L.T("切り替えには管理者権限が必要です。切り替え後にアプリを再起動します"));
@@ -2716,6 +2781,42 @@ namespace FilesBackup
             machine.Add(tglMachine);
             page.Controls.Add(machine);
             return page;
+        }
+
+        /// <summary>Microsoft Store 版で、このユーザーだけ共通の設定（管理者運用モード）の使用をやめて再起動する</summary>
+        private void LeaveMachineMode()
+        {
+            if (BlockIfBusy(L.T("バックアップ実行中は再起動できません。"))) return;
+            // 共通の設定には保存できないので、未保存の変更は破棄してよいかだけを確かめる
+            if (!ConfirmDiscardChanges()) return;
+            if (!PackageInfo.LaunchPathExists)
+            {
+                MessageBox.Show(AliasMissingMessage(), L.T("再起動できませんでした"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (MessageBox.Show(
+                    L.F("共通の設定をこのユーザーの保存先（{0}）にコピーし、以後はそちらを使います。このユーザーの保存先に以前の設定が残っている場合は、共通の設定で置き換えます。\n共通の設定は、そのまま残ります。\n\n切り替えてアプリを再起動しますか？", AppPaths.UserDataDir),
+                    L.T("管理者運用モード"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            List<string> needReentry;
+            try { needReentry = AppPaths.LeaveMachineMode(); }
+            catch (Exception ex)
+            {
+                ShowError(L.T("切り替えに失敗しました"), ex);
+                return;
+            }
+            WarnPasswordsToReenter(needReentry);
+            RestartApp(elevated: false);
+        }
+
+        /// <summary>暗号化し直せなかった（別のユーザーが作ったなど）パスワードは空にしてあるので、再入力してもらう</summary>
+        private static void WarnPasswordsToReenter(List<string> needReentry)
+        {
+            if (needReentry.Count > 0)
+                MessageBox.Show(L.F("次のパスワードは引き継げませんでした。再起動後に「設定」で入力し直してください。\n\n{0}", string.Join("\n", needReentry)),
+                    L.T("管理者運用モード"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void tglMachine_CheckedChanged(object? sender, EventArgs e)
@@ -2771,11 +2872,7 @@ namespace FilesBackup
                 return;
             }
 
-            // 暗号化し直せなかった（別のユーザーが作ったなど）パスワードは空にしてあるので、再入力してもらう
-            if (needReentry.Count > 0)
-                MessageBox.Show(L.F("次のパスワードは引き継げませんでした。再起動後に「設定」で入力し直してください。\n\n{0}", string.Join("\n", needReentry)),
-                    L.T("管理者運用モード"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-
+            WarnPasswordsToReenter(needReentry);
             RestartApp(elevated: false);
         }
 
@@ -2937,12 +3034,13 @@ namespace FilesBackup
 
         private void ConfirmAndRestartElevated()
         {
-            if ((_tasksDirty || _ignoreDirty || _scheduleDirty) &&
-                MessageBox.Show(L.T("保存されていない変更があります。保存せずに再起動しますか？"), L.T("確認"),
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-            RestartApp(elevated: true);
+            if (ConfirmDiscardChanges()) RestartApp(elevated: true);
         }
+
+        private bool ConfirmDiscardChanges() =>
+            !(_tasksDirty || _ignoreDirty || _scheduleDirty) ||
+            MessageBox.Show(L.T("保存されていない変更があります。保存せずに再起動しますか？"), L.T("確認"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
 
         private bool _restarting;
 
@@ -2952,6 +3050,7 @@ namespace FilesBackup
         /// </summary>
         private void RestartApp(bool elevated)
         {
+            if (elevated && !AppEdition.CanRestartElevated) return;   // 画面に導線は無いが、UAC の確認を出さないことを保証する
             if (_restarting) return;   // 起動の確認を待っている間の二重の操作
             if (BlockIfBusy(L.T("バックアップ実行中は再起動できません。"))) return;
 

@@ -18,6 +18,8 @@ namespace FilesBackup.Services
             d["バックアップ中にエラーが発生しました"] = "An error occurred during the backup";
             d["管理者運用モードでは、設定の変更に管理者権限が必要です。「設定」→「実行権限」から管理者として再起動してください。"] =
                 "In administrator mode, changing settings requires administrator rights. Restart as administrator from Settings > Privileges.";
+            d["全ユーザー共通の設定（管理者運用モード）は、Microsoft Store 版からは変更できません。変更する場合は、「設定」→「保存先」で、このユーザーの保存先に切り替えてください。"] =
+                "Settings shared by all users (admin-managed mode) cannot be changed from the Microsoft Store version. To change them, switch to this user's data folder in Settings > Data location.";
 
             // ナビゲーション
             d["バックアップ"] = "Backup";

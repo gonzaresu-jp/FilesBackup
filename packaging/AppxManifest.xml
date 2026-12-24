@@ -62,7 +62,6 @@
 
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
-    <!-- 管理者権限が必要なフォルダのバックアップ・使用中のファイルのスナップショット・管理者運用モードのため -->
-    <rescap:Capability Name="allowElevation" />
+    <!-- allowElevation は使わない（Store の認定で認められない）。昇格が前提の機能は、Services\AppEdition.cs の判定で Store 版だけ無効にしている -->
   </Capabilities>
 </Package>

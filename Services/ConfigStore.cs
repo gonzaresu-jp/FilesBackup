@@ -54,8 +54,12 @@ namespace FilesBackup.Services
         public static ScheduleConfig? LoadSchedule() =>
             Read<ScheduleConfig>(AppPaths.ScheduleConfigPath);
 
-        public static void SaveSchedule(ScheduleConfig config) =>
+        public static void SaveSchedule(ScheduleConfig config)
+        {
+            // 最高特権を使えない版では、以前の版の設定（null・true）を引き継いでいても、実際の登録内容（標準権限）に合わせて残す
+            if (!AppEdition.CanRunTaskHighest) config.RunWithHighestPrivileges = false;
             Write(AppPaths.ScheduleConfigPath, config);
+        }
 
         public static BackupOptions LoadOptions() =>
             Read<BackupOptions>(AppPaths.OptionsConfigPath) ?? new();
