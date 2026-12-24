@@ -75,12 +75,12 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   "At sign-in" runs every time you sign in (it cannot run before sign-in, when Windows starts).
 - **Remove schedule** deletes the registered task (your time and other settings are kept).
 - The task name (`FilesBackupAutoTask_<your user SID>`) is per user. If the earlier shared `FilesBackupAutoTask` task still exists for you, saving migrates to the new name and removes the old task (another user's task is left untouched).
-- You can choose **Run with highest privileges** (off by default), **Run only on AC power** and **Wake the computer to run**.
+- You can choose **Run only on AC power**, **Wake the computer to run** and **Run with highest privileges** (off by default; GitHub version only, the Microsoft Store version always uses standard privileges).
 - If the PC was off at the scheduled time, the backup runs as soon as it starts.
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
 - If a scheduled run ends abnormally, it is retried every 15 minutes, up to 3 times.
 - Shows the registration status (next and last run, privileges) and the result of the last backup.
-- The Task Scheduler task is named **FilesBackupAutoTask_<your user SID>**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (so does "Restart as administrator").
+- The Task Scheduler task is named **FilesBackupAutoTask_<your user SID>**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (unpackaged versions start the exe directly).
 
 ### Exclusions
 
@@ -110,7 +110,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ### Settings
 
-- Open the storage folder, **import/export settings**, **restart as administrator**, and switch **administrator mode**.
+- Open the storage folder and **import/export settings**. **Restart as administrator** and switching to **administrator mode** are not available in the Microsoft Store version (GitHub version only).
 - **Language**: in Settings → General → Language, choose Auto (follows the Windows display language), 日本語 or English.
 - Settings → Protection and network configures the following (applies to both manual and scheduled runs).
 
@@ -155,10 +155,11 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 #### Files in use
 
 - Files locked by other apps, such as Outlook data files (.pst) or Excel workbooks left open,
-  are copied **by reading them from a Volume Shadow Copy (snapshot)** (on by default).
+  are copied **by reading them from a Volume Shadow Copy (snapshot)** (on by default). **Not available in the Microsoft Store version (GitHub version only).**
 - A snapshot is created once per drive, only when a locked file is encountered, and deleted when the run ends.
 - Creating one requires administrator privileges, which scheduled runs (with highest privileges) have. When you run a backup from the window with standard privileges,
   the result shows how many files were in use.
+- The Microsoft Store version doesn't copy locked files it can't read, and shows how many there were in the result. Close the apps using them and run the backup again.
 
 #### Copy verification
 
@@ -244,12 +245,16 @@ Settings, logs and history are stored in the following data folder.
 | GitHub version (up to 2.6.0) | `%LocalAppData%\FilesBackup` |
 | Administrator mode | `%ProgramData%\FilesBackup` |
 
-The settings files are in the `Config` folder inside the data folder. You can open the data folder from Settings → Storage.
+The settings files are in the `Config` folder inside the data folder. You can open the data folder from Settings → Data location.
 The first time the Microsoft Store version starts, it copies the settings, history and remembered network drive mappings of the earlier version from `%LocalAppData%\FilesBackup`, if they exist (the original files are left in place).
 
-In **administrator mode** (Settings → Storage), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
+In **administrator mode** (Settings → Data location; GitHub version only), settings are stored in `%ProgramData%\FilesBackup`, shared by all users.
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
 Switching modes requires administrator privileges and restarts the app with standard privileges (it stays elevated if, for example, UAC is disabled or you elevated with a different administrator account).
+
+The Microsoft Store version can't turn administrator mode on. On a PC where it is already on, the app reads the shared settings and backs up with them, but can't change them.
+Click **Switch to this user's data folder** in Settings → Data location to copy the shared settings to your own data folder and use that from then on (no administrator privileges needed; the history is copied only if you don't have one yet).
+`%ProgramData%\FilesBackup` is neither changed nor deleted, so other users aren't affected. To go back to the shared settings, delete `left_machine_mode.flag` in the data folder and restart the app.
 
 | File | Contents |
 | --- | --- |
@@ -284,7 +289,7 @@ Settings → Export settings saves all settings to a single JSON file.
     "Frequency": "毎週",                    // 毎日 (daily) / 毎週 (weekly) / 起動時 (at sign-in); the values are always written in Japanese
     "Time": "17:17:00",
     "DaysOfWeek": [0, 3],                   // 0 = Sunday … 6 = Saturday (for weekly)
-    "RunWithHighestPrivileges": false,
+    "RunWithHighestPrivileges": false,      // The Microsoft Store version always uses standard privileges and saves false
     "AcPowerOnly": true,
     "WakeToRun": false,
     "NotifyMissedRuns": true
@@ -301,7 +306,7 @@ Settings → Export settings saves all settings to a single JSON file.
     "DownloadOnlineOnlyFiles": false,       // Also download and copy online-only files
     "FixUnsupportedNames": true,            // Rename files whose names a NAS can't store
     "VerifyAfterCopy": false,               // Verify contents after copying
-    "UseShadowCopy": true,                  // Read files in use from a snapshot
+    "UseShadowCopy": true,                  // Read files in use from a snapshot (not used by the Microsoft Store version)
     "MaxBytesPerSecond": 0,                 // Copy speed limit (bytes per second; 0 = no limit)
     "ScrubCycle": 0                         // Periodic check (covers everything over N runs; 0 = off)
   }
@@ -315,7 +320,17 @@ On import, the format version and dangerous settings (such as a destination insi
 Click "Get" on the [Microsoft Store page](https://apps.microsoft.com/detail/9N6W6DR7ND6F) to install the app.
 After that, the Microsoft Store updates it automatically (you can also check right away under Library in the Microsoft Store app).
 
-The app normally runs without administrator privileges. To back up folders that require them, restart as administrator from Settings → Privileges.
+The app runs without administrator privileges.
+
+#### Features not available in the Microsoft Store version
+
+The Microsoft Store version can't elevate to administrator, so the following features are not available (and not shown) in it.
+Features marked "GitHub version only" in this README work only in the version that was distributed on GitHub (up to 2.6.0) and in unpackaged builds you make from the source in this repository.
+
+- Reading files in use from a Volume Shadow Copy (snapshot)
+- "Run with highest privileges" for schedules
+- "Restart as administrator" (backing up folders that require administrator privileges)
+- Switching to administrator mode (settings shared by all users)
 
 ### Moving from the GitHub version
 
@@ -327,7 +342,9 @@ Follow these steps in order.
    If you used the zip version, exit from the tray and delete the folder.
 3. Start the Microsoft Store version. On first start it copies the earlier version's settings, history and remembered network drive mappings from `%LocalAppData%\FilesBackup` (the original files are left in place).
 4. If you used a schedule, open Schedule and click **Save schedule** again.
-   The task is registered again so that it starts the Microsoft Store version.
+   The task is registered again so that it starts the Microsoft Store version. It runs with standard privileges, even if you used "Run with highest privileges" before.
+   If it can't be registered because a task that the earlier version registered as administrator is still there, open Windows Task Scheduler as administrator, delete the task shown in the message, and save again.
+5. If you used administrator mode, the app reads the shared settings but can't change them. To change settings, click **Switch to this user's data folder** in Settings → Data location (see "Settings files").
 
 ## Uninstallation
 
