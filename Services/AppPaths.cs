@@ -9,6 +9,8 @@ namespace FilesBackup.Services
     ///  - 通常：ユーザー単位の %LocalAppData%\FilesBackup
     ///    （Microsoft Store 版はパッケージ専用の %LocalAppData%\Packages\ファミリ名\LocalState）
     ///  - 管理者運用モード：全ユーザー共通の %ProgramData%\FilesBackup（設定の変更には管理者権限が必要）
+    ///    Microsoft Store 版は昇格できないため、新しく有効にはできない。すでに有効な PC では共有設定を読み取って動き、
+    ///    ユーザーごとに <see cref="LeaveMachineMode()"/> で通常の保存先へ移れる（共有設定には触れない）
     /// 以前は exe と同じフォルダ（例: C:\Program Files\FilesBackup\Config）に保存していたため、起動時に移行する。
     /// </summary>
     public static class AppPaths
@@ -25,6 +27,12 @@ namespace FilesBackup.Services
         /// <summary>このファイルがあれば管理者運用モード</summary>
         public static readonly string MachineModeFlagPath = Path.Combine(MachineDataDir, "machine_mode.flag");
 
+        /// <summary>
+        /// Microsoft Store 版で、このユーザーが管理者運用モードの共有設定の使用をやめた印。
+        /// <see cref="MachineModeFlagPath"/> は管理者しか消せず、ほかのユーザーも使っているので、そちらは残してこれで区別する
+        /// </summary>
+        private const string LeftMachineModeFlagName = "left_machine_mode.flag";
+
         private static readonly string? OverrideDir =
             Environment.GetEnvironmentVariable("FILESBACKUP_DATA_DIR") is { Length: > 0 } d ? d : null;
 
@@ -32,10 +40,48 @@ namespace FilesBackup.Services
         public static bool IsOverridden => OverrideDir != null;
 
         /// <summary>管理者運用モードか（起動時に決まる。切り替えたらアプリを再起動する）</summary>
-        public static readonly bool IsMachineMode = OverrideDir == null && File.Exists(MachineModeFlagPath);
+        public static bool IsMachineMode => MachineModeOverride ?? StartedInMachineMode;
+
+        private static readonly bool StartedInMachineMode = OverrideDir == null && ResolveMachineMode(UserDataDir, MachineDataDir);
+
+        /// <summary>テストで判定を差し替える（null なら実際の状態）。保存先（<see cref="DataDir"/>）は変わらない</summary>
+        internal static bool? MachineModeOverride = null;
+
+        /// <summary>
+        /// Config の設定が読み取り専用か。管理者運用モードを切り替えられない版（Store 版）が、共有設定を読み取って動いているとき。
+        /// %ProgramData% の既定の権限では、標準ユーザーでも Config に無いファイルを新しく作れてしまい、
+        /// 管理者として動いていれば上書きもできるので、権限には頼らずアプリ側で保存を断る
+        /// </summary>
+        public static bool IsConfigReadOnly => IsMachineMode && !AppEdition.CanSwitchMachineMode;
+
+        /// <summary>
+        /// 設定の保存先として書き込んでよいか確かめる。読み取り専用の Config の中なら <see cref="UnauthorizedAccessException"/>。
+        /// フォルダや一時ファイルを作る前に呼ぶ。Config の外（履歴・ログ・ユーザーごとの保存先）は対象外
+        /// </summary>
+        public static void EnsureConfigWritable(string path)
+        {
+            if (IsConfigReadOnly && IsInConfigDir(path))
+                throw new UnauthorizedAccessException(L.F("全ユーザー共通の設定は読み取り専用のため、保存できません: {0}", path));
+        }
+
+        private static bool IsInConfigDir(string path)
+        {
+            string config = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ConfigDir));
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            return full.Equals(config, StringComparison.OrdinalIgnoreCase) ||
+                   full.StartsWith(config + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 管理者運用モードの印があるか。印があっても、Store 版でこのユーザーが使用をやめていれば false
+        /// （やめた印は Store 版だけが見る。パッケージ化していない版の動作は変えない）
+        /// </summary>
+        internal static bool ResolveMachineMode(string userDataDir, string machineDataDir) =>
+            File.Exists(Path.Combine(machineDataDir, "machine_mode.flag")) &&
+            (AppEdition.CanSwitchMachineMode || !File.Exists(Path.Combine(userDataDir, LeftMachineModeFlagName)));
 
         // 環境変数 FILESBACKUP_DATA_DIR で差し替え可能（テストで実際の設定・履歴を汚さないため）
-        public static readonly string DataDir = OverrideDir ?? (IsMachineMode ? MachineDataDir : UserDataDir);
+        public static readonly string DataDir = OverrideDir ?? (StartedInMachineMode ? MachineDataDir : UserDataDir);
 
         public static readonly string ConfigDir = Path.Combine(DataDir, "Config");
         public static readonly string LogDir = Path.Combine(DataDir, "Logs");
@@ -61,7 +107,8 @@ namespace FilesBackup.Services
         /// ネットワークドライブの割り当て（Z: → \\server\share）の控え。
         /// 実行時のコピー元・コピー先を決める情報なので、管理者運用モードでは設定と同じく
         /// 管理者だけが書き込める Config 配下に置く（標準ユーザーが書き換えて、最高特権の自動実行の
-        /// バックアップ先を自分の共有に差し替えられないようにする）
+        /// バックアップ先を自分の共有に差し替えられないようにする）。
+        /// 共有設定が読み取り専用のとき（<see cref="IsConfigReadOnly"/>）は、控えも保存しない
         /// </summary>
         public static string NetworkDrivesPath => IsMachineMode
             ? Path.Combine(ConfigDir, "network_drives.json")
@@ -126,6 +173,7 @@ namespace FilesBackup.Services
 
         public static void MigrateLegacyConfig()
         {
+            if (IsConfigReadOnly) return;   // 共有設定には何も追加しない
             try
             {
                 if (!Directory.Exists(LegacyConfigDir))
@@ -257,6 +305,40 @@ namespace FilesBackup.Services
             var needReentry = SecretsMigration.ReprotectConfigDir(userConfig, DataProtectionScope.CurrentUser);
 
             File.Delete(Path.Combine(machineDataDir, "machine_mode.flag"));
+            return needReentry;
+        }
+
+        /// <summary>
+        /// Microsoft Store 版で、このユーザーだけ管理者運用モードをやめる（管理者権限は不要）。
+        /// 共有設定を今のユーザーの保存先にコピーし、パスワードを今のユーザーで暗号化し直してから、やめた印を付ける。
+        /// %ProgramData% 側は読み取るだけで、変更も削除もしない（ほかのユーザーやほかの版は、そのまま使い続けられる）。
+        /// 共有設定を読めなければ例外にし、印を付けない（空の設定に切り替わらないようにする）。
+        /// 履歴とネットワークドライブの控えは、ユーザー側に無いときだけコピーする。
+        /// 戻り値は、復号できず再入力が必要なパスワード（表示用の名前）。
+        /// </summary>
+        public static List<string> LeaveMachineMode() => LeaveMachineMode(UserDataDir, MachineDataDir);
+
+        internal static List<string> LeaveMachineMode(string userDataDir, string machineDataDir)
+        {
+            string machineConfig = Path.Combine(machineDataDir, "Config");
+            string userConfig = Path.Combine(userDataDir, "Config");
+
+            // File.Exists は読む権限が無いときも false を返すので、一覧を取って確かめる（権限が無ければ例外になる）
+            HashSet<string> shared;
+            try { shared = Directory.GetFiles(machineConfig, "*.json").Select(p => Path.GetFileName(p)).ToHashSet(StringComparer.OrdinalIgnoreCase); }
+            catch (DirectoryNotFoundException) { shared = new(); }   // 印だけが残っていて、共有設定が無い
+
+            Directory.CreateDirectory(userConfig);
+            foreach (var name in ConfigFiles.Where(shared.Contains))
+                File.Copy(Path.Combine(machineConfig, name), Path.Combine(userConfig, name), overwrite: true);
+
+            var needReentry = SecretsMigration.ReprotectConfigDir(userConfig, DataProtectionScope.CurrentUser);
+
+            CopyIfMissing(Path.Combine(machineConfig, "network_drives.json"), Path.Combine(userDataDir, "network_drives.json"));
+            CopyIfMissing(Path.Combine(machineDataDir, "history.json"), Path.Combine(userDataDir, "history.json"));
+
+            File.WriteAllText(Path.Combine(userDataDir, LeftMachineModeFlagName),
+                L.T("このユーザーは、管理者運用モードの共通の設定を使わず、このフォルダの設定を使います。このファイルを削除すると、共通の設定に戻ります。"));
             return needReentry;
         }
     }

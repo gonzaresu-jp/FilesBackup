@@ -51,6 +51,7 @@ namespace FilesBackup.Services
             d["実行の条件"] = "Conditions";
             d["最高特権で実行する"] = "Run with highest privileges";
             d["管理者権限が必要なフォルダがある場合だけオンにします（登録に管理者権限が必要）"] = "Turn on only if some folders require administrator rights (registering requires administrator rights)";
+            d["以前の設定の「最高特権で実行する」は、Microsoft Store 版では使えません。標準権限で実行するので、管理者権限が必要なフォルダはバックアップできません"] = "Your earlier settings use \"Run with highest privileges\", which is not available in the Microsoft Store version. Backups run with standard privileges, so folders that require administrator rights cannot be backed up";
             d["AC電源に接続している時だけ実行する"] = "Run only when on AC power";
             d["スリープ中なら、スリープを解除して実行する"] = "Wake the computer from sleep to run";
             d["予定の実行が行われていなければ知らせる"] = "Notify me about missed runs";
@@ -77,6 +78,9 @@ namespace FilesBackup.Services
             d["※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。"] = "* This task was registered by another user ({0}). Deleting it also stops that user's automatic backups.";
             d["※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします"] = "* This task was registered by another user ({0}). Saving will overwrite it";
             d["タスクの削除に管理者権限が必要です。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを解除」をもう一度押してください。"] = "Deleting the task requires administrator rights. Restart the app as administrator?\nAfter restarting, click \"Remove schedule\" again.";
+            d["設定は保存しましたが、タスク スケジューラに登録できませんでした。\n以前の版が管理者として登録したタスクが残っていると、Microsoft Store 版からは置き換えられません。\n\nWindows の「タスク スケジューラ」を管理者として開き、次のタスクを削除してから、「スケジュールを保存」をもう一度押してください。\n\n{0}"] = "Your settings were saved, but the task could not be registered with Task Scheduler.\nIf an earlier version registered the task as administrator, the Microsoft Store version cannot replace it.\n\nOpen Windows Task Scheduler as administrator, delete the following task, then click \"Save schedule\" again.\n\n{0}";
+            d["このタスクは管理者として登録されているため、Microsoft Store 版からは削除できません。\nWindows の「タスク スケジューラ」を管理者として開き、次のタスクを削除してください。\n\n{0}"] = "This task was registered as administrator, so the Microsoft Store version cannot delete it.\nOpen Windows Task Scheduler as administrator and delete the following task.\n\n{0}";
+            d["※ 最高特権で登録されています。Microsoft Store 版では使えないので、「スケジュールを保存」で標準権限のタスクに登録し直してください"] = "* Registered with highest privileges, which the Microsoft Store version cannot use. Click \"Save schedule\" to register it again with standard privileges";
             d["この PC には、別のユーザー（{0}）が登録した自動バックアップのタスクがあります。\n上書きすると、そのユーザーの自動バックアップは動かなくなります。\n\n上書きして登録しますか？"] = "This PC has an automatic backup task registered by another user ({0}).\nOverwriting it stops that user's automatic backups.\n\nOverwrite and register?";
             d["別のユーザーのタスクがあります"] = "A task from another user exists";
             d["スケジュールを登録できません"] = "Cannot register the schedule";
@@ -89,6 +93,11 @@ namespace FilesBackup.Services
             d["標準権限"] = "standard privileges";
             d["※ 登録されている実行ファイルが、いま開いているものと異なります: {0}"] = "* The registered executable differs from the one currently running: {0}";
             d["※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します"] = "* A task from an earlier version ({0}) is still present. Save schedule to try removing it again";
+            d["※ これは以前の版のタスク（{0}）の状態です。このアプリのタスクは未登録で、「スケジュールを保存」を押すと別に登録されます"] = "* This is the status of a task from an earlier version ({0}). This app's own task is not registered yet; Save schedule registers it separately";
+            d["以前の版のタスクが残っています"] = "A task from an earlier version is still present";
+            d["以前の版のタスク（{0}）が残っています。別の実行ファイルを起動するタスクなので、「スケジュールを保存」を押しても置き換わりません。以前の版がこの PC にあると、以前の設定のまま自動バックアップ（ミラーモードの削除を含む）を続けます。\n以前の版をアンインストールするか、Windows の「タスク スケジューラ」を管理者として開いて、タスク「{0}」を削除してください。\n起動する実行ファイル: {1}"] =
+                "A task from an earlier version ({0}) is still present. It starts a different executable, so \"Save schedule\" does not replace it. While the earlier version is on this PC, it keeps running automatic backups with its old settings, including mirror mode deletions.\nUninstall the earlier version, or open Windows Task Scheduler as administrator and delete the task \"{0}\".\nExecutable it starts: {1}";
+            d["（確認できません）"] = "(could not be determined)";
             d["最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）"] = "Last backup: {0:yyyy/MM/dd HH:mm} ({1}, {2:N0} copied, {3:N0} errors)";
             d["毎週 {0} {1}"] = "Weekly {0} {1}";
             d["サインイン時"] = "At sign-in";
@@ -184,6 +193,8 @@ namespace FilesBackup.Services
             d["「オンラインのみ」のファイル（クラウドにだけあり、PC にはまだ無いファイル）の扱いです"] = "How to handle online-only files (files that are in the cloud but not yet on this PC)";
             d["オンラインのみのファイルもダウンロードしてコピーする"] = "Download and copy online-only files too";
             d["オフ（おすすめ）：スキップします。オン：読むたびにダウンロードが始まるので、ディスクと回線を大量に使うことがあります"] = "Off (recommended): skip them. On: each read starts a download, which may use a lot of disk space and bandwidth";
+            d["Z: などの割り当てを覚えておき、自動実行でも \\\\サーバー\\共有 として使います"] = "Remembers mappings such as Z: so that automatic runs can use them as \\\\server\\share";
+            d["ロックされていて読めないファイルはコピーせず、件数を結果に表示します。使用しているアプリを閉じてから実行してください"] = "Locked files that cannot be read are not copied, and the result shows how many there were. Close the apps using them before running a backup";
             d["使用中のファイル"] = "Files in use";
             d["Outlook のデータファイルや開いたままの Excel など、ほかのアプリがロックしているファイルです"] = "Files locked by other apps, such as Outlook data files or open Excel workbooks";
             d["使用中のファイルを、スナップショット（ボリューム シャドウ コピー）から読む"] = "Read files in use from a snapshot (Volume Shadow Copy)";
@@ -208,6 +219,11 @@ namespace FilesBackup.Services
             d["保存先のフォルダ"] = "Data folder";
             d["フォルダを開く"] = "Open folder";
             d["管理者運用モード：全ユーザー共通の保存先を使っています。設定の変更には管理者権限が必要です。"] = "Admin-managed mode: using a data folder shared by all users. Changing settings requires administrator rights.";
+            d["管理者運用モード：全ユーザー共通の保存先を使っています。Microsoft Store 版からは設定を変更できません。"] = "Admin-managed mode: using a data folder shared by all users. Settings cannot be changed from the Microsoft Store version.";
+            d["共通の設定をコピーして、このユーザーの保存先に切り替えると、設定を変更できるようになります（管理者権限は不要です）"] = "Copy the shared settings and switch to this user's data folder to be able to change them (no administrator rights needed)";
+            d["このユーザーの保存先に切り替える"] = "Switch to this user's data folder";
+            d["共通の設定（%ProgramData%\\FilesBackup）は変更も削除もしません。ほかのユーザーには影響しません"] = "The shared settings (%ProgramData%\\FilesBackup) are not changed or deleted. Other users are not affected";
+            d["共通の設定をこのユーザーの保存先（{0}）にコピーし、以後はそちらを使います。このユーザーの保存先に以前の設定が残っている場合は、共通の設定で置き換えます。\n共通の設定は、そのまま残ります。\n\n切り替えてアプリを再起動しますか？"] = "The shared settings will be copied to this user's data folder ({0}), which will be used from then on. Any earlier settings in this user's data folder will be replaced by the shared settings.\nThe shared settings are left as they are.\n\nSwitch and restart the app?";
             d["ユーザーごとの保存先を使っています。"] = "Using a per-user data folder.";
             d["管理者運用モード"] = "Admin-managed mode";
             d["PC の管理者が設定を管理し、全ユーザーで共通の設定を使う場合に使います"] = "Use this when the PC administrator manages the settings and all users share them";

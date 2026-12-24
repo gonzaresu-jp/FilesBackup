@@ -54,8 +54,13 @@ namespace FilesBackup.Services
         public static ScheduleConfig? LoadSchedule() =>
             Read<ScheduleConfig>(AppPaths.ScheduleConfigPath);
 
-        public static void SaveSchedule(ScheduleConfig config) =>
+        public static void SaveSchedule(ScheduleConfig config)
+        {
+            AppPaths.EnsureConfigWritable(AppPaths.ScheduleConfigPath);   // 保存できないなら、渡された設定も書き換えない
+            // 最高特権を使えない版では、以前の版の設定（null・true）を引き継いでいても、実際の登録内容（標準権限）に合わせて残す
+            if (!AppEdition.CanRunTaskHighest) config.RunWithHighestPrivileges = false;
             Write(AppPaths.ScheduleConfigPath, config);
+        }
 
         public static BackupOptions LoadOptions() =>
             Read<BackupOptions>(AppPaths.OptionsConfigPath) ?? new();
@@ -231,9 +236,11 @@ namespace FilesBackup.Services
             }
         }
 
-        // 書き込み途中で落ちても壊れないよう、一時ファイルに書いてから置き換える
+        // 書き込み途中で落ちても壊れないよう、一時ファイルに書いてから置き換える。
+        // 共有設定が読み取り専用なら、フォルダや一時ファイルを作る前に UnauthorizedAccessException にする
         internal static void Write<T>(string path, T value)
         {
+            AppPaths.EnsureConfigWritable(path);
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             string temp = $"{path}.{Guid.NewGuid():N}.tmp";
             try

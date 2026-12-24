@@ -28,7 +28,6 @@ FilesBackup は、Windows PC のフォルダを定期的にバックアップす
 ・上書き・削除する前のファイルを残す世代管理と、ファイル・フォルダ単位の復元
 ・NAS とネットワークドライブに対応（UNC パスへの読み替え、接続待ち、切断からの再開、NAS で使えない名前の変換）
 ・OneDrive・Google ドライブの「オンラインのみ」のファイルはダウンロードせずにスキップ
-・使用中のファイル（Outlook の .pst など）はボリューム シャドウ コピーから読んでコピー
 ・失敗・延期したときや、しばらく成功していないときに Windows の通知やメールで知らせる
 ・パスワード付きの暗号化 ZIP（AES-256）を定期的に作成
 ・コピー前のプレビュー、事前チェック、一時停止・再開・中止
@@ -65,7 +64,7 @@ FilesBackup は、Windows PC のフォルダを定期的にバックアップす
 2. `上書き・削除する前のファイルを世代として残し、ファイルやフォルダ単位で元の場所や別のフォルダに復元`
 3. `コピー元に無いファイルをコピー先から消すミラーモード（安全のための確認つき）`
 4. `NAS とネットワークドライブに対応。接続を待って再開し、NAS で使えない名前も変換して保存`
-5. `OneDrive・Google ドライブの「オンラインのみ」のファイルをスキップ。使用中のファイルはシャドウ コピーから読み取り`
+5. `OneDrive・Google ドライブの「オンラインのみ」のファイルは、ダウンロードせずにスキップ`
 6. `失敗や延期を Windows の通知とメールで連絡。パスワード付きの暗号化 ZIP（AES-256）も定期的に作成`
 7. `データの収集なし。設定・ログ・履歴はすべて PC の中に保存。日本語と英語の画面`
 
@@ -98,7 +97,6 @@ Key features
 - Versioning of overwritten and deleted files, and restore of files and folders
 - NAS and network drive support (waits for the connection, resumes after a disconnect)
 - Skips OneDrive and Google Drive "online-only" files instead of downloading them
-- Copies files in use (such as Outlook .pst files) by reading them from a Volume Shadow Copy
 - Failure notifications through Windows notifications or email
 - Creates password-protected encrypted ZIP archives (AES-256) on a schedule
 - Preview, pre-run checks, and pause / resume / cancel
@@ -135,7 +133,7 @@ Bug fixes and improvements to schedules and notifications.
 2. `Keeps previous versions before overwriting or deleting, and restores files or folders to the original or another location`
 3. `Mirror mode that removes files no longer in the source, with safety checks`
 4. `Works with NAS and network drives: waits for the connection, resumes after drops, and renames files a NAS can't store`
-5. `Skips OneDrive and Google Drive online-only files, and reads files in use from a Volume Shadow Copy`
+5. `Skips OneDrive and Google Drive online-only files instead of downloading them`
 6. `Failure alerts through Windows notifications and email, plus scheduled encrypted ZIP archives (AES-256)`
 7. `No data collection: settings, logs and history stay on your PC. English and Japanese interface`
 
@@ -164,6 +162,9 @@ scheduled backup
   then check the pixel size of each PNG before uploading.
 - Existing pages that make good Store screenshots: Backup (light and dark), Schedule, Exclusions, History, Settings → Protection and network.
   Capture both a Japanese set (ja-JP listing) and an English set (en-US listing).
+- Capture from the **packaged** app (`packaging/build-msix.ps1 -Register`, then run the `FilesBackup.exe` app execution alias).
+  An unpackaged build also shows features that the Store version doesn't have (snapshots, highest privileges, administrator mode),
+  and so may the images in `docs/`; don't upload those.
 - Store logo (1:1, 300x300): `packaging/store/StoreListingIcon300.png`.
 - Package images (tiles, logos) are generated with
   `FilesBackup.exe --make-store-images packaging\Images`.
@@ -181,12 +182,7 @@ FilesBackup is a Win32 desktop backup app (WinForms, .NET 8) packaged as MSIX. I
 
 runFullTrust: FilesBackup is a full-trust Win32 desktop application. It needs to read the folders the user chooses as backup sources and write to the destinations they choose (local drives, external drives, NAS and network shares), and to register a Windows Task Scheduler task so that backups run on the schedule the user sets.
 
-allowElevation: Elevation is optional and only happens when the user opts in. It is used for:
-1) Scheduled backups with highest privileges: the user can choose "Run with highest privileges" when saving a schedule, so that folders that require administrator rights can be backed up.
-2) "Restart as administrator" in Settings, so that the user can back up such folders manually.
-3) Reading files that are in use (for example Outlook .pst files) through the Volume Shadow Copy Service, which requires administrator rights.
-4) Switching to administrator-managed mode, which stores settings in %ProgramData% so they are shared by all users of the PC and can only be changed by an administrator.
-Every elevation goes through the standard UAC prompt and is never automatic, except for the scheduled task that the user explicitly registered with highest privileges. By default the app runs with standard user privileges.
+No other restricted capability is used. The packaged app never requests elevation: it runs with standard user privileges, and its scheduled task is registered with standard privileges.
 ```
 
 ### 日本語
@@ -196,10 +192,5 @@ FilesBackup は、MSIX でパッケージ化した Win32 デスクトップの�
 
 runFullTrust：FilesBackup は完全信頼の Win32 デスクトップ アプリです。利用者がコピー元に選んだフォルダを読み、利用者が選んだコピー先（内蔵・外付けドライブ、NAS、ネットワーク共有）に書き込むことと、利用者が設定した予定どおりにバックアップを実行するため Windows タスク スケジューラにタスクを登録することに使います。
 
-allowElevation：管理者権限への昇格は任意で、利用者が選んだ場合だけ行います。用途は次のとおりです。
-1) 最高特権でのスケジュール実行：スケジュールを保存するときに利用者が「最高特権で実行」を選ぶと、管理者権限が必要なフォルダもバックアップできます。
-2) 「設定」の「管理者として再起動」：同じようなフォルダを手動でバックアップするために使います。
-3) 使用中のファイル（Outlook の .pst など）を、管理者権限が必要なボリューム シャドウ コピー サービスを通して読むために使います。
-4) 管理者運用モードへの切り替え：設定を %ProgramData% に保存し、PC のすべてのユーザーで共有して、管理者だけが変更できるようにします。
-昇格は必ず通常の UAC の確認を通して行い、自動では行いません。例外は、利用者が明示的に最高特権で登録したスケジュールのタスクだけです。既定では、アプリは標準ユーザーの権限で動きます。
+ほかの制限付き機能は使いません。パッケージ版のアプリが管理者権限への昇格を求めることはなく、標準ユーザーの権限で動き、スケジュールのタスクも標準権限で登録します。
 ```

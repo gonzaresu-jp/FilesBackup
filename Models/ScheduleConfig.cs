@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using FilesBackup.Services;
 
 namespace FilesBackup.Models
 {
@@ -15,6 +16,7 @@ namespace FilesBackup.Models
 
         /// <summary>
         /// 最高特権で実行するか。null は旧バージョンの設定（常に最高特権で登録されていた）なので true として扱う。
+        /// Microsoft Store 版では値によらず標準権限で実行し、スケジュールを保存したときに false にする（読み込んだだけでは書き換えない）。
         /// </summary>
         public bool? RunWithHighestPrivileges { get; set; }
 
@@ -27,7 +29,12 @@ namespace FilesBackup.Models
         /// <summary>アプリを開いたとき、予定の実行が行われていなければ知らせる</summary>
         public bool NotifyMissedRuns { get; set; } = true;
 
+        /// <summary>設定の上で最高特権が指定されているか（この版で使えるかは問わない）</summary>
         [JsonIgnore]
-        public bool EffectiveHighest => RunWithHighestPrivileges ?? true;
+        public bool RequestsHighest => RunWithHighestPrivileges ?? true;
+
+        /// <summary>実際に最高特権で登録するか</summary>
+        [JsonIgnore]
+        public bool EffectiveHighest => AppEdition.CanRunTaskHighest && RequestsHighest;
     }
 }

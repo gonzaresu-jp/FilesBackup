@@ -215,7 +215,7 @@ namespace FilesBackup.Services
                     return;
 
                 string? path = GetTaskExecutablePath(legacy);
-                if (!IsSameExecutable(path, exePath))
+                if (ClassifyLegacyTask(path, exePath) != LegacyTaskKind.SameExecutable)
                 {
                     Logger.Info(L.F("以前のタスクは別の実行ファイルを起動するため削除しません: {0} - {1}", legacyTaskName, path ?? ""));
                     return;
@@ -250,22 +250,37 @@ namespace FilesBackup.Services
             }
         }
 
-        /// <summary>
-        /// 新しいタスクと旧タスクが同じ exe を起動する状態で両方残っているか（旧タスクの削除に失敗した場合）。
-        /// 旧タスクが別の場所の FilesBackup を起動するものなら、二重実行ではないので false。
-        /// </summary>
-        private static bool HasDuplicateLegacyTask(TaskService ts, string legacyTaskName, string exe)
+        /// <summary>このユーザーに残っている、以前の版の PC 共通タスクの種類</summary>
+        public enum LegacyTaskKind
+        {
+            /// <summary>残っていない（別のユーザーのもの・所有者を確認できないものを含む）</summary>
+            None,
+
+            /// <summary>このアプリと同じ実行ファイルを起動する。スケジュールを保存すると、新しい名前のタスクに置き換わる</summary>
+            SameExecutable,
+
+            /// <summary>
+            /// 別の実行ファイル（アンインストールしていない以前の版など）を起動する、または実行ファイルを確認できない。
+            /// 保存しても置き換わらず残るので、利用者に対処してもらう
+            /// </summary>
+            OtherExecutable,
+        }
+
+        /// <summary>このユーザーの旧タスクが起動する実行ファイルから、保存で置き換わるかどうかを決める</summary>
+        internal static LegacyTaskKind ClassifyLegacyTask(string? legacyExecutable, string launchPath) =>
+            IsSameExecutable(legacyExecutable, launchPath) ? LegacyTaskKind.SameExecutable : LegacyTaskKind.OtherExecutable;
+
+        /// <summary>このユーザーのものと確認できる旧タスク（無い・別のユーザーのもの・確認できないときは null）</summary>
+        private static Microsoft.Win32.TaskScheduler.Task? FindOwnLegacyTask(TaskService ts, string legacyTaskName)
         {
             try
             {
                 var legacy = ts.FindTask(legacyTaskName);
-                if (legacy == null || !IsTaskOwnedByCurrentUser(legacy, out _))
-                    return false;
-                return IsSameExecutable(GetTaskExecutablePath(legacy), exe);
+                return legacy != null && IsTaskOwnedByCurrentUser(legacy, out _) ? legacy : null;
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.Runtime.InteropServices.COMException or IOException)
             {
-                return false;
+                return null;
             }
         }
 
@@ -348,9 +363,21 @@ namespace FilesBackup.Services
             }
         }
 
+        /// <param name="LegacyTask">このユーザーに残っている旧タスク（新しいタスクがあるかどうかによらない）</param>
+        /// <param name="LegacyTaskName">その旧タスクの名前</param>
+        /// <param name="LegacyExecutablePath">その旧タスクが起動する実行ファイル（確認できなければ空）</param>
         public record TaskStatusInfo(bool Exists, DateTime? NextRun, DateTime? LastRun, string RunLevel, string ExecutablePath,
                                      string? Error = null, string? OtherUserOwner = null, string? TaskName = null,
-                                     bool LegacyTaskRemaining = false);
+                                     LegacyTaskKind LegacyTask = LegacyTaskKind.None, string LegacyTaskName = "",
+                                     string LegacyExecutablePath = "")
+        {
+            /// <summary>新しいタスクが無く、この情報が旧タスクのものか</summary>
+            public bool IsLegacyTask => LegacyTask != LegacyTaskKind.None &&
+                string.Equals(TaskName, LegacyTaskName, StringComparison.OrdinalIgnoreCase);
+
+            /// <summary>旧タスクの削除に失敗して、同じ実行ファイルのタスクが新旧 2 つ残っているか</summary>
+            public bool LegacyTaskRemaining => LegacyTask == LegacyTaskKind.SameExecutable && !IsLegacyTask;
+        }
 
         public static TaskStatusInfo GetStatus(string? taskName = null) =>
             GetStatus(taskName, taskName == null ? LegacyTaskName : null);
@@ -360,20 +387,21 @@ namespace FilesBackup.Services
             try
             {
                 using var ts = new TaskService();
-                bool useDefault = taskName == null;
                 string name = taskName ?? TaskName;
                 var task = ts.FindTask(name);
 
-                // 以前の版の PC 共通タスクがこのユーザーのものとして残っていれば、その状態を返す
-                // （別のユーザーの旧タスクはこのユーザーの登録としては扱わない）
-                if (task == null && useDefault && legacyTaskName != null)
+                // 以前の版の PC 共通タスク（別のユーザーの旧タスクはこのユーザーの登録としては扱わない）。
+                // 保存で置き換わるかどうかは、保存するときに登録する実行ファイルと比べて決める
+                var legacy = legacyTaskName == null || string.Equals(name, legacyTaskName, StringComparison.OrdinalIgnoreCase)
+                    ? null : FindOwnLegacyTask(ts, legacyTaskName);
+                string legacyExe = legacy == null ? "" : GetTaskExecutablePath(legacy) ?? "";
+                var legacyKind = legacy == null ? LegacyTaskKind.None : ClassifyLegacyTask(legacyExe, PackageInfo.LaunchPath);
+
+                // 新しいタスクが無ければ、旧タスクの状態を返す
+                if (task == null && legacy != null)
                 {
-                    var legacy = ts.FindTask(legacyTaskName);
-                    if (legacy != null && IsTaskOwnedByCurrentUser(legacy, out _))
-                    {
-                        task = legacy;
-                        name = legacyTaskName;
-                    }
+                    task = legacy;
+                    name = legacyTaskName!;
                 }
 
                 if (task == null)
@@ -384,19 +412,50 @@ namespace FilesBackup.Services
                 // 訳さずに持ち、表示するときに L.T で訳す（言語を切り替えた後も、前の言語のまま残らないように）
                 string level = task.Definition.Principal.RunLevel == TaskRunLevel.Highest ? "最高特権" : "標準権限";
                 string exe = GetTaskExecutablePath(task) ?? "";
-                // 旧タスクの削除に失敗して、同じ exe を起動するタスクが新旧 2 つ残っている場合に知らせる
-                bool legacyRemaining = legacyTaskName != null &&
-                    !string.Equals(name, legacyTaskName, StringComparison.OrdinalIgnoreCase) &&
-                    HasDuplicateLegacyTask(ts, legacyTaskName, exe);
                 string? owner = null;
                 try { owner = FindOtherUserOwner(ts, name); } catch { }
                 return new TaskStatusInfo(true, next, last, level, exe, OtherUserOwner: owner, TaskName: name,
-                                          LegacyTaskRemaining: legacyRemaining);
+                                          LegacyTask: legacyKind, LegacyTaskName: legacy == null ? "" : legacyTaskName!,
+                                          LegacyExecutablePath: legacyExe);
             }
             catch (Exception ex)
             {
                 return new TaskStatusInfo(false, null, null, "", "", ex.Message);
             }
+        }
+
+        /// <summary>
+        /// 別の実行ファイルを起動する旧タスクが残っているときの警告（無ければ null）。
+        /// 保存する前・保存した直後・スケジュール画面の表示で、同じものを使う
+        /// </summary>
+        public static string? LegacyTaskWarning(TaskStatusInfo status) =>
+            status.LegacyTask != LegacyTaskKind.OtherExecutable ? null :
+            L.F("以前の版のタスク（{0}）が残っています。別の実行ファイルを起動するタスクなので、「スケジュールを保存」を押しても置き換わりません。以前の版がこの PC にあると、以前の設定のまま自動バックアップ（ミラーモードの削除を含む）を続けます。\n以前の版をアンインストールするか、Windows の「タスク スケジューラ」を管理者として開いて、タスク「{0}」を削除してください。\n起動する実行ファイル: {1}",
+                status.LegacyTaskName, status.LegacyExecutablePath.Length > 0 ? status.LegacyExecutablePath : L.T("（確認できません）"));
+
+        /// <summary>登録済みのタスクについての注意書き（<see cref="LegacyTaskWarning"/> の内容は含めない）</summary>
+        public static List<string> StatusNotes(TaskStatusInfo status)
+        {
+            var notes = new List<string>();
+            if (!status.Exists) return notes;
+
+            if (status.IsLegacyTask && status.LegacyTask == LegacyTaskKind.OtherExecutable)
+            {
+                // 保存しても置き換わらないタスクなので、「保存で登録し直してください」とは案内しない
+                notes.Add(L.F("※ これは以前の版のタスク（{0}）の状態です。このアプリのタスクは未登録で、「スケジュールを保存」を押すと別に登録されます", status.LegacyTaskName));
+                return notes;
+            }
+
+            if (!string.IsNullOrEmpty(status.ExecutablePath) &&
+                !string.Equals(status.ExecutablePath, PackageInfo.LaunchPath, StringComparison.OrdinalIgnoreCase))
+                notes.Add(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
+            if (!AppEdition.CanRunTaskHighest && status.RunLevel == "最高特権")
+                notes.Add(L.T("※ 最高特権で登録されています。Microsoft Store 版では使えないので、「スケジュールを保存」で標準権限のタスクに登録し直してください"));
+            if (!string.IsNullOrEmpty(status.OtherUserOwner))
+                notes.Add(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
+            if (status.LegacyTaskRemaining)
+                notes.Add(L.F("※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します", status.LegacyTaskName));
+            return notes;
         }
 
         /// <summary>now 以前で直近の予定実行時刻（起動時トリガーや不正な設定なら null）</summary>

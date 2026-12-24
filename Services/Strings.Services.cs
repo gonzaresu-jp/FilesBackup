@@ -135,6 +135,7 @@
             d["使用中のファイル {0:N0} 件をスナップショットから取得"] = "Read {0:N0} in-use files from a snapshot";
             d["使用中でコピーできなかったファイル {0:N0} 件"] = "{0:N0} files could not be copied because they were in use";
             d["（管理者権限で動く自動実行では、スナップショットから取得します）"] = " (scheduled runs with administrator rights read them from a snapshot)";
+            d["（使用しているアプリを閉じてから、もう一度実行してください）"] = " (close the apps using them and run the backup again)";
             d["（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"] = " (turn on \"Read in-use files from a snapshot\" to copy them)";
             d["定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました"] = "Verification: {0:N0} files checked, {1:N0} with different content were copied again";
             d["定期検証 {0:N0} 件：すべて一致"] = "Verification: {0:N0} files checked, all match";
@@ -259,6 +260,11 @@
             d["スケジュール設定内容が不完全です（毎週の場合は曜日を選んでください）。"] = "The schedule is incomplete (for weekly, choose the days of the week).";
             d["最高特権"] = "Highest privileges";
             d["標準権限"] = "Standard privileges";
+
+            d["このユーザーは、管理者運用モードの共通の設定を使わず、このフォルダの設定を使います。このファイルを削除すると、共通の設定に戻ります。"] = "This user uses the settings in this folder instead of the shared settings of admin-managed mode. Delete this file to go back to the shared settings.";
+
+            // AppPaths
+            d["全ユーザー共通の設定は読み取り専用のため、保存できません: {0}"] = "The settings shared by all users are read-only, so they can't be saved: {0}";
 
             // ShadowCopySet
             d["使用中のファイルがありますが、管理者権限ではないためスナップショットを作れません: {0}"] = "Some files are in use, but a snapshot cannot be created without administrator rights: {0}";

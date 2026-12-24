@@ -404,7 +404,7 @@ namespace FilesBackup.Services
             var estimates = EstimateScanCounts();
 
             _runToken = ct;
-            _shadow = Options.UseShadowCopy && !dryRun ? new ShadowCopySet() : null;
+            _shadow = Options.UseShadowCopy && AppEdition.CanUseShadowCopy && !dryRun ? new ShadowCopySet() : null;
             _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
             if (_limiter != null)
                 Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
@@ -1209,7 +1209,7 @@ namespace FilesBackup.Services
                     notes.Add(L.F("使用中のファイル {0:N0} 件をスナップショットから取得", c.FromShadow));
                 if (c.Locked > 0)
                     notes.Add(L.F("使用中でコピーできなかったファイル {0:N0} 件", c.Locked) +
-                              (Options.UseShadowCopy ? L.T("（管理者権限で動く自動実行では、スナップショットから取得します）") : L.T("（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）")));
+                              LockedFilesHint(Options.UseShadowCopy));
                 if (c.ScrubChecked > 0)
                     notes.Add(c.ScrubMismatch > 0
                         ? L.F("定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました", c.ScrubChecked, c.ScrubMismatch)
@@ -1388,6 +1388,12 @@ namespace FilesBackup.Services
             }
             return bad.ToList();
         }
+
+        /// <summary>使用中でコピーできなかったファイルの件数に添える案内（この版でできることだけを書く）</summary>
+        internal static string LockedFilesHint(bool useShadowCopy) =>
+            !AppEdition.CanUseShadowCopy ? L.T("（使用しているアプリを閉じてから、もう一度実行してください）") :
+            useShadowCopy ? L.T("（管理者権限で動く自動実行では、スナップショットから取得します）") :
+            L.T("（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）");
 
         /// <summary>コピー先で使えない名前のファイルの一覧を、ログのフォルダに書き出す（書き出したパス）</summary>
         private string? WriteBadNameReport(string src, string dst)
