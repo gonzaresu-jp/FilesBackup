@@ -96,7 +96,8 @@ namespace FilesBackup
 
         // ---- スケジュール ----
         private PageHeader scheduleHeader = null!;
-        private ThemedLabel lblFrequency = null!, lblScheduleStatus = null!;
+        private ThemedLabel lblFrequency = null!, lblScheduleStatus = null!, lblLegacyTask = null!;
+        private Card bannerLegacyTask = null!;
         private ComboBox cmbHour = null!, cmbMinute = null!;
         private RowPanel rowTime = null!, rowDays = null!;
         private DayChips dayChips = null!;
@@ -573,6 +574,7 @@ namespace FilesBackup
                     _sideKey = _schedule.Frequency;
                     LoadScheduleUi();
                     ShowView("schedule");
+                    _ = RefreshTaskStatusAsync();   // 以前の版のアンインストールなど、アプリの外での変更を反映する
                     break;
 
                 case "ignore":
@@ -1861,6 +1863,15 @@ namespace FilesBackup
             scheduleHeader = new PageHeader(L.T("スケジュール"), L.T("Windows のタスク スケジューラに登録して、自動でバックアップします"));
             page.Controls.Add(scheduleHeader);
 
+            // 以前の版のタスクが残っている間は、開くたびに見えるよう、いちばん上に出し続ける
+            bannerLegacyTask = new Card(L.T("以前の版のタスクが残っています")) { FillColor = Theme.DangerSoft, BorderColor = Theme.DangerSoft };
+            bannerLegacyTask.Body.BackColor = Theme.DangerSoft;
+            lblLegacyTask = Label("", height: 100);
+            lblLegacyTask.SizeChanged += (s, e) => FitLegacyTaskLabel();
+            bannerLegacyTask.Add(lblLegacyTask);
+            bannerLegacyTask.Visible = false;
+            page.Controls.Add(bannerLegacyTask);
+
             var timing = new Card(L.T("実行のタイミング"), L.T("実行頻度は左の一覧で選びます"));
             lblFrequency = Label("", ThemedLabel.Style.Body, 24);
             cmbHour = Combo(Enumerable.Range(0, 24).Select(h => h.ToString("00")), 80);
@@ -1989,14 +2000,18 @@ namespace FilesBackup
                     return false;
                 }
 
-                // 共通の設定を変更できない版では、先に保存できることを確かめる（タスクだけが新しい内容で登録されないように）
-                if (AppPaths.IsMachineMode && !AppEdition.CanSwitchMachineMode) ConfigStore.SaveSchedule(config);
+                // 共通の設定が読み取り専用なら、登録する前にやめる（タスクだけが新しい内容で登録されないように）
+                AppPaths.EnsureConfigWritable(AppPaths.ScheduleConfigPath);
 
                 SchedulerService.Register(config, PackageInfo.LaunchPath, overwriteOtherUsersTask);
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
-                if (showMessage)
-                    MessageBox.Show(L.T("スケジュールを保存し、タスクに登録しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                RefreshScheduleStatus();
+                string done = L.T("スケジュールを保存し、タスクに登録しました。");
+                if (_taskStatus != null && SchedulerService.LegacyTaskWarning(_taskStatus) is string legacyWarning)
+                    MessageBox.Show(done + "\n\n" + legacyWarning, L.T("以前の版のタスクが残っています"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else if (showMessage)
+                    MessageBox.Show(done, L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return true;
             }
             catch (SchedulerService.TaskOwnedByOtherUserException ex)
@@ -2124,6 +2139,11 @@ namespace FilesBackup
             var sb = new StringBuilder();
             var status = _taskStatus ?? SchedulerService.GetStatus();
 
+            string? legacyWarning = SchedulerService.LegacyTaskWarning(status);
+            lblLegacyTask.Text = legacyWarning ?? "";
+            FitLegacyTaskLabel();
+            bannerLegacyTask.Visible = legacyWarning != null;
+
             if (!string.IsNullOrEmpty(status.Error))
                 sb.AppendLine(L.F("タスクの状態を取得できませんでした（{0}）", status.Error));
             else if (!status.Exists)
@@ -2131,15 +2151,8 @@ namespace FilesBackup
             else
             {
                 sb.AppendLine(L.F("登録済み（{0}）　次回: {1}　前回: {2}", L.T(status.RunLevel), FormatDate(status.NextRun), FormatDate(status.LastRun)));
-                if (!string.IsNullOrEmpty(status.ExecutablePath) &&
-                    !string.Equals(status.ExecutablePath, PackageInfo.LaunchPath, StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine(L.F("※ 登録されている実行ファイルが、いま開いているものと異なります: {0}", status.ExecutablePath));
-                if (!AppEdition.CanRunTaskHighest && status.RunLevel == "最高特権")
-                    sb.AppendLine(L.T("※ 最高特権で登録されています。Microsoft Store 版では使えないので、「スケジュールを保存」で標準権限のタスクに登録し直してください"));
-                if (!string.IsNullOrEmpty(status.OtherUserOwner))
-                    sb.AppendLine(L.F("※ 別のユーザー（{0}）が登録したタスクです。保存すると上書きします", status.OtherUserOwner));
-                if (status.LegacyTaskRemaining)
-                    sb.AppendLine(L.F("※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します", SchedulerService.LegacyTaskName));
+                foreach (string note in SchedulerService.StatusNotes(status))
+                    sb.AppendLine(note);
             }
             if (!PackageInfo.LaunchPathExists)
                 sb.AppendLine(L.T("※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"));
@@ -2151,6 +2164,15 @@ namespace FilesBackup
             lblScheduleStatus.Text = sb.ToString().TrimEnd();
             if (btnUnregisterSchedule != null && !btnUnregisterSchedule.IsDisposed)
                 btnUnregisterSchedule.Enabled = status.Exists || !string.IsNullOrEmpty(status.Error);
+        }
+
+        /// <summary>警告の全文が見えるように、文言と幅に合わせて高さを決める</summary>
+        private void FitLegacyTaskLabel()
+        {
+            if (lblLegacyTask.IsDisposed || lblLegacyTask.Text.Length == 0) return;
+            int height = TextRenderer.MeasureText(lblLegacyTask.Text, lblLegacyTask.Font, new Size(lblLegacyTask.Width, int.MaxValue),
+                TextFormatFlags.WordBreak).Height + S(6);
+            if (lblLegacyTask.Height != height) lblLegacyTask.Height = height;
         }
 
         private static string ScheduleSummary(ScheduleConfig s)
@@ -3199,7 +3221,11 @@ namespace FilesBackup
                 _taskStatus = status;
                 if (!_uiBuilt) return;
                 UpdateTiles();
-                if (_page == "schedule") UpdateScheduleStatus();
+                if (_page == "schedule")
+                {
+                    UpdateScheduleStatus();
+                    RefreshSide();
+                }
             }
             catch { }
         }

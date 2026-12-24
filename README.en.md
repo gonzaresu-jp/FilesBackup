@@ -74,7 +74,8 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - Choose how often (daily, weekly, at sign-in) and at what time, then **Save schedule** to register it with Task Scheduler.
   "At sign-in" runs every time you sign in (it cannot run before sign-in, when Windows starts).
 - **Remove schedule** deletes the registered task (your time and other settings are kept).
-- The task name (`FilesBackupAutoTask_<your user SID>`) is per user. If the earlier shared `FilesBackupAutoTask` task still exists for you, saving migrates to the new name and removes the old task (another user's task is left untouched).
+- The task name (`FilesBackupAutoTask_<your user SID>`) is per user. If the earlier shared `FilesBackupAutoTask` task still exists for you and starts the same executable as the FilesBackup you are using, saving migrates to the new name and removes the old task (another user's task is left untouched).
+  If it starts a different executable (such as an earlier version you haven't uninstalled), the old task remains after saving. The app shows a warning while it remains; uninstall the earlier version, or delete `FilesBackupAutoTask` in Task Scheduler.
 - You can choose **Run only on AC power**, **Wake the computer to run** and **Run with highest privileges** (off by default; GitHub version only, the Microsoft Store version always uses standard privileges).
 - If the PC was off at the scheduled time, the backup runs as soon as it starts.
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
@@ -252,7 +253,7 @@ In **administrator mode** (Settings → Data location; GitHub version only), set
 Changing settings then requires administrator privileges, and logs and history are made writable by scheduled runs with standard privileges.
 Switching modes requires administrator privileges and restarts the app with standard privileges (it stays elevated if, for example, UAC is disabled or you elevated with a different administrator account).
 
-The Microsoft Store version can't turn administrator mode on. On a PC where it is already on, the app reads the shared settings and backs up with them, but can't change them.
+The Microsoft Store version can't turn administrator mode on. On a PC where it is already on, the app reads the shared settings and backs up with them, but can't change them (it doesn't write to the shared `Config` folder even when running as administrator; logs and history are still recorded in the shared data folder).
 Click **Switch to this user's data folder** in Settings → Data location to copy the shared settings to your own data folder and use that from then on (no administrator privileges needed; the history is copied only if you don't have one yet).
 `%ProgramData%\FilesBackup` is neither changed nor deleted, so other users aren't affected. To go back to the shared settings, delete `left_machine_mode.flag` in the data folder and restart the app.
 
@@ -265,7 +266,7 @@ Click **Switch to this user's data folder** in Settings → Data location to cop
 | `alert_config.json` | Notification and email settings (the password is encrypted with DPAPI and not included in exports) |
 | `archive_config.json` | Encrypted archive settings (the password is encrypted with DPAPI and not included in exports) |
 
-Remembered network drive mappings are stored in `network_drives.json` in the data folder (in admin-managed mode, in `%ProgramData%\FilesBackup\Config`, which only administrators can write to).
+Remembered network drive mappings are stored in `network_drives.json` in the data folder (in administrator mode, in `%ProgramData%\FilesBackup\Config`, which only administrators can write to; the Microsoft Store version only reads them there and doesn't save them).
 
 ### Import/export format
 
@@ -339,12 +340,13 @@ Follow these steps in order.
 1. Install the Microsoft Store version.
 2. Uninstall the earlier version from Windows Settings → Apps → Installed apps.
    This also removes the sign-in startup entry and the Task Scheduler task that the earlier version registered (settings, logs and history are kept).
-   If you used the zip version, exit from the tray and delete the folder.
+   If you used the zip version, exit from the tray, delete the folder, and also delete the `FilesBackupAutoTask` task in Task Scheduler.
 3. Start the Microsoft Store version. On first start it copies the earlier version's settings, history and remembered network drive mappings from `%LocalAppData%\FilesBackup` (the original files are left in place).
 4. If you used a schedule, open Schedule and click **Save schedule** again.
-   The task is registered again so that it starts the Microsoft Store version. It runs with standard privileges, even if you used "Run with highest privileges" before.
+   A task that starts the Microsoft Store version is registered under a new name. It runs with standard privileges, even if you used "Run with highest privileges" before.
+   Saving does not replace the earlier version's `FilesBackupAutoTask` task. While that task remains, the earlier version keeps running with its old settings, so the app shows a warning on the Schedule page and when you save. Uninstall the earlier version, or open Windows Task Scheduler as administrator and delete that task.
    If it can't be registered because a task that the earlier version registered as administrator is still there, open Windows Task Scheduler as administrator, delete the task shown in the message, and save again.
-5. If you used administrator mode, the app reads the shared settings but can't change them. To change settings, click **Switch to this user's data folder** in Settings → Data location (see "Settings files").
+5. If you used administrator mode, the app reads the shared settings but can't change them or save a schedule. To change settings, click **Switch to this user's data folder** in Settings → Data location (see "Settings files").
 
 ## Uninstallation
 

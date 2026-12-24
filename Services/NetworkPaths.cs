@@ -138,6 +138,8 @@ namespace FilesBackup.Services
                 _remembered = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
                 try
                 {
+                    // 共有設定が読み取り専用なら保存しない（例外になり、このプロセスの中でだけ使う）
+                    AppPaths.EnsureConfigWritable(AppPaths.NetworkDrivesPath);
                     Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.NetworkDrivesPath)!);
                     string json = JsonSerializer.Serialize(
                         _remembered.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => kv.Value),

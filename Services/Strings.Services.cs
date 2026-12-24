@@ -263,6 +263,9 @@
 
             d["このユーザーは、管理者運用モードの共通の設定を使わず、このフォルダの設定を使います。このファイルを削除すると、共通の設定に戻ります。"] = "This user uses the settings in this folder instead of the shared settings of admin-managed mode. Delete this file to go back to the shared settings.";
 
+            // AppPaths
+            d["全ユーザー共通の設定は読み取り専用のため、保存できません: {0}"] = "The settings shared by all users are read-only, so they can't be saved: {0}";
+
             // ShadowCopySet
             d["使用中のファイルがありますが、管理者権限ではないためスナップショットを作れません: {0}"] = "Some files are in use, but a snapshot cannot be created without administrator rights: {0}";
             d["スナップショットを作れないドライブです（固定ディスクではありません）: {0}"] = "Snapshots are not supported on this drive (not a fixed disk): {0}";

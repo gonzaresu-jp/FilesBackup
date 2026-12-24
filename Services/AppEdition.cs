@@ -25,7 +25,7 @@ namespace FilesBackup.Services
         /// <summary>
         /// 管理者運用モード（%ProgramData% の共有設定）を切り替えられるか。
         /// Store 版では有効にできない。すでに有効な PC では、共有設定を読み取り、ユーザー単位の保存先へ移ることだけができる
-        /// （<see cref="AppPaths.LeaveMachineMode()"/>）
+        /// （<see cref="AppPaths.LeaveMachineMode()"/>）。共有設定への保存は <see cref="AppPaths.EnsureConfigWritable"/> で断る
         /// </summary>
         public static bool CanSwitchMachineMode => !IsStore;
     }

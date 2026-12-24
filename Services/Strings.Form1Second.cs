@@ -93,6 +93,11 @@ namespace FilesBackup.Services
             d["標準権限"] = "standard privileges";
             d["※ 登録されている実行ファイルが、いま開いているものと異なります: {0}"] = "* The registered executable differs from the one currently running: {0}";
             d["※ 以前の版のタスク（{0}）がまだ残っています。「スケジュールを保存」で削除を再試行します"] = "* A task from an earlier version ({0}) is still present. Save schedule to try removing it again";
+            d["※ これは以前の版のタスク（{0}）の状態です。このアプリのタスクは未登録で、「スケジュールを保存」を押すと別に登録されます"] = "* This is the status of a task from an earlier version ({0}). This app's own task is not registered yet; Save schedule registers it separately";
+            d["以前の版のタスクが残っています"] = "A task from an earlier version is still present";
+            d["以前の版のタスク（{0}）が残っています。別の実行ファイルを起動するタスクなので、「スケジュールを保存」を押しても置き換わりません。以前の版がこの PC にあると、以前の設定のまま自動バックアップ（ミラーモードの削除を含む）を続けます。\n以前の版をアンインストールするか、Windows の「タスク スケジューラ」を管理者として開いて、タスク「{0}」を削除してください。\n起動する実行ファイル: {1}"] =
+                "A task from an earlier version ({0}) is still present. It starts a different executable, so \"Save schedule\" does not replace it. While the earlier version is on this PC, it keeps running automatic backups with its old settings, including mirror mode deletions.\nUninstall the earlier version, or open Windows Task Scheduler as administrator and delete the task \"{0}\".\nExecutable it starts: {1}";
+            d["（確認できません）"] = "(could not be determined)";
             d["最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）"] = "Last backup: {0:yyyy/MM/dd HH:mm} ({1}, {2:N0} copied, {3:N0} errors)";
             d["毎週 {0} {1}"] = "Weekly {0} {1}";
             d["サインイン時"] = "At sign-in";
