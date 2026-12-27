@@ -21,7 +21,10 @@ namespace FilesBackup.Services
         long BytesCopied,
         long BytesPlanned,
         int Deleted,
-        string Current);
+        string Current,
+        int Errors = 0,
+        int TaskIndex = 0,
+        int TaskCount = 0);
 
     public record ValidationReport(List<string> Errors, List<string> Warnings);
 
@@ -428,7 +431,7 @@ namespace FilesBackup.Services
                     {
                         estimates.TryGetValue(Key(task), out int estimate);
                         bool mirror = Options.MirrorMode && !mirrorBlocked.Contains(i);
-                        RunTask(task, tr, mirror, dryRun, estimate, progress, ct);
+                        RunTask(task, tr, mirror, dryRun, estimate, i + 1, Tasks.Count, progress, ct);
                     }
                     catch (OperationCanceledException)
                     {
@@ -545,7 +548,8 @@ namespace FilesBackup.Services
                         f => !IsFileExcluded(f, new Counters()) && !IsOnlineOnly(f.Attributes),
                         d => !IsDirExcluded(d, new Counters()) && !d.Name.Equals(VersionsFolderName, StringComparison.OrdinalIgnoreCase),
                         ct,
-                        s => progress?.Report(new BackupProgress(BackupPhase.Copying, label, 0, 0, 0, 0, 0, 0, s)),
+                        s => progress?.Report(new BackupProgress(BackupPhase.Copying, label, 0, 0, 0, 0, 0, 0, s,
+                            Volatile.Read(ref _errorCount), Tasks.Count, Tasks.Count)),
                         _limiter,
                         token => _running.Wait(token));
                     outcomes?.Add(outcome);
@@ -608,13 +612,16 @@ namespace FilesBackup.Services
         private sealed class Counters
         {
             public int Scanned, Copied, Skipped, Deleted, Errors, UnreadableDirs, LinksSkipped, UnsupportedNames;
-            public int OnlineOnly, Renamed, Versioned, FromShadow, Locked, ScrubChecked, ScrubMismatch;
+            public int OnlineOnly, Renamed, Versioned, FromShadow, Locked, ScrubChecked, ScrubMismatch, DstAccessDenied;
             public long Bytes, PlannedBytes;
             public int VersionTooLarge, VersionsPruned;
             public long OverwriteVersionBytes, VersionsPrunedBytes;   // 上書きで前の版に移した量、容量の上限で消した量
 
             /// <summary>容量の上限の整理で、消せなかった・大きさを確認できなかった世代（何度試しても1件と数えるよう、パスで持つ）</summary>
             public readonly HashSet<string> VersionsNotPruned = new(StringComparer.OrdinalIgnoreCase);
+
+            /// <summary>書き込み権限が無くて失敗したコピー先の代表的なフォルダ（結果の案内に載せる）</summary>
+            public readonly ConcurrentDictionary<string, byte> DstAccessDeniedFolders = new(StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -663,7 +670,7 @@ namespace FilesBackup.Services
         private enum ConnectionState { Fine, Recovered, Lost }
 
         private void RunTask(BackupTask task, TaskResult tr, bool mirror, bool dryRun, int estimate,
-                             IProgress<BackupProgress>? progress, CancellationToken ct)
+                             int taskIndex, int taskCount, IProgress<BackupProgress>? progress, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
             {
@@ -708,7 +715,8 @@ namespace FilesBackup.Services
                 Logger.Info(L.F("ネットワークドライブを UNC パスで扱います: {0} -> {1}", src, dst));
 
             void ReportStatus(string text) =>
-                progress?.Report(new BackupProgress(BackupPhase.Scanning, taskLabel, 0, estimate, 0, 0, 0, 0, text));
+                progress?.Report(new BackupProgress(BackupPhase.Scanning, taskLabel, 0, estimate, 0, 0, 0, 0, text,
+                    Volatile.Read(ref _errorCount), taskIndex, taskCount));
 
             void Postpone(string path, bool isSource, string reason)
             {
@@ -803,8 +811,12 @@ namespace FilesBackup.Services
                 if (!force && now - Interlocked.Read(ref _lastProgressTicks) < ProgressInterval.TotalMilliseconds) return;
                 Interlocked.Exchange(ref _lastProgressTicks, now);
                 progress.Report(new BackupProgress(phase, taskLabel, c.Scanned, estimate,
-                    Volatile.Read(ref c.Copied), Interlocked.Read(ref c.Bytes), Interlocked.Read(ref c.PlannedBytes), c.Deleted, current));
+                    Volatile.Read(ref c.Copied), Interlocked.Read(ref c.Bytes), Interlocked.Read(ref c.PlannedBytes), c.Deleted, current,
+                    Volatile.Read(ref _errorCount), taskIndex, taskCount));
             }
+
+            // タスク開始をすぐ画面へ伝える（最初のフォルダ読み取りに時間がかかっても「準備中...」で止まらないように）
+            Report(BackupPhase.Scanning, src, force: true);
 
             // コピー予定をまとめてコピーする。容量不足なら false
             bool Flush()
@@ -1210,6 +1222,15 @@ namespace FilesBackup.Services
                 if (c.Locked > 0)
                     notes.Add(L.F("使用中でコピーできなかったファイル {0:N0} 件", c.Locked) +
                               LockedFilesHint(Options.UseShadowCopy));
+                if (c.DstAccessDenied > 0)
+                {
+                    var sampleFolders = c.DstAccessDeniedFolders.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).Take(3).ToList();
+                    string sampleNote = sampleFolders.Count > 0 ? L.F("。例: {0}", string.Join(", ", sampleFolders)) : "";
+                    notes.Add(L.F(NetworkPaths.IsUnc(dst)
+                            ? "コピー先へのアクセスが拒否されたファイル {0:N0} 件（NAS などのフォルダの所有者や書き込み権限を確認してください{1}）"
+                            : "コピー先へのアクセスが拒否されたファイル {0:N0} 件（コピー先フォルダの書き込み権限や読み取り専用の設定を確認してください{1}）",
+                        c.DstAccessDenied, sampleNote));
+                }
                 if (c.ScrubChecked > 0)
                     notes.Add(c.ScrubMismatch > 0
                         ? L.F("定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました", c.ScrubChecked, c.ScrubMismatch)
@@ -1235,6 +1256,7 @@ namespace FilesBackup.Services
                             (c.OnlineOnly > 0 ? L.F(", オンラインのみ{0}件", c.OnlineOnly) : "") +
                             (c.Renamed > 0 ? L.F(", 名前変換{0}件", c.Renamed) : "") +
                             (c.FromShadow > 0 ? L.F(", スナップショットから{0}件", c.FromShadow) : "") +
+                            (c.DstAccessDenied > 0 ? L.F(", 書込権限エラー{0}件", c.DstAccessDenied) : "") +
                             (c.ScrubChecked > 0 ? L.F(", 定期検証{0}件（不一致{1}件）", c.ScrubChecked, c.ScrubMismatch) : "") +
                             (dryRun ? L.T("（プレビュー）") : ""));
             }
@@ -1264,6 +1286,35 @@ namespace FilesBackup.Services
             return code == 123 /* ERROR_INVALID_NAME */ || code == 206 /* ERROR_FILENAME_EXCED_RANGE */;
         }
 
+        /// <summary>
+        /// コピー先への書き込み・フォルダ作成でアクセスが拒否されたエラーか。
+        /// NAS（Linux/Samba）の所有者不一致や、コピー先フォルダの権限不足を結果で案内するために判定する。
+        /// </summary>
+        public static bool IsDestinationAccessDenied(Exception ex, string dstRoot)
+        {
+            if (ex is not UnauthorizedAccessException) return false;
+            string msg = ex.Message ?? "";
+            if (msg.Contains(TempFilePrefix, StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.IsNullOrWhiteSpace(dstRoot)) return false;
+
+            string root = Path.TrimEndingDirectorySeparator(dstRoot);
+            if (root.Length == 0) return false;
+
+            int idx = msg.IndexOf(root, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            if (root[^1] is '\\' or '/') return true;
+            int after = idx + root.Length;
+            // "E:\Backup" が "E:\Backup2" に誤一致しないよう、直後がパス区切りまたは引用符・終端であることを確認する
+            return after >= msg.Length || msg[after] is '\\' or '/' or '\'' or '"' or ' ' or ':' or '）';
+        }
+
+        private static string DestinationAccessFolderSample(string dstRoot, string dstRelative)
+        {
+            string trimmed = dstRelative.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            int sep = trimmed.IndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+            return sep > 0 ? Path.Combine(dstRoot, trimmed[..sep]) : dstRoot;
+        }
+
         private void CopyChunk(string srcRoot, string dstRoot, string? versionDir, List<PlanItem> items, int dop, Counters c,
                                CancellationToken ct, Action<BackupPhase, string, bool> report)
         {
@@ -1274,6 +1325,8 @@ namespace FilesBackup.Services
             };
 
             void Status(string text) => report(BackupPhase.Copying, text, true);
+            if (items.Count > 0)
+                report(BackupPhase.Copying, Path.Combine(srcRoot, items[0].SrcRelative), true);
 
             try
             {
@@ -1330,6 +1383,12 @@ namespace FilesBackup.Services
                             else if (IsSharingViolation(ex))
                             {
                                 Interlocked.Increment(ref c.Locked);
+                            }
+                            else if (IsDestinationAccessDenied(ex, dstRoot))
+                            {
+                                Interlocked.Increment(ref c.DstAccessDenied);
+                                if (c.DstAccessDeniedFolders.Count < 8)
+                                    c.DstAccessDeniedFolders.TryAdd(DestinationAccessFolderSample(dstRoot, item.DstRelative), 0);
                             }
                             RecordError($"{s} -> {(badName ? L.T("コピー先で使えない名前: ") : "")}{ex.Message}");
 
