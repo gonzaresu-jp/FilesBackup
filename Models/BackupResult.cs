@@ -1,5 +1,24 @@
+using System.Text.Json.Serialization;
+
 namespace FilesBackup.Models
 {
+    /// <summary>エラーが発生した対象の範囲（除外候補の絞り込みに使用）</summary>
+    public enum BackupErrorScope
+    {
+        Unknown = 0,
+        SourceFile = 1,
+        DestinationItem = 2,
+        Task = 3,
+    }
+
+    /// <summary>構造化されたエラー詳細（フォルダと発生範囲を文字列パース無しで保持する）</summary>
+    public class BackupErrorDetail
+    {
+        public string Message { get; set; } = "";
+        public string? Folder { get; set; }
+        public BackupErrorScope Scope { get; set; }
+    }
+
     public class BackupResult
     {
         public DateTime Timestamp { get; set; }
@@ -23,6 +42,11 @@ namespace FilesBackup.Models
 
         /// <summary>エラー内容（多すぎると履歴が肥大化するため先頭の一部のみ保存）</summary>
         public List<string> ErrorMessages { get; set; } = new();
+
+        /// <summary>構造化されたエラー詳細（旧バージョンの履歴 JSON には含まれない）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<BackupErrorDetail>? ErrorDetails { get; set; }
+
         public List<TaskResult> TaskResults { get; set; } = new();
     }
 

@@ -137,6 +137,11 @@ internal static partial class Program
             ("実行中進捗の共有と中止要求", BackupStatusSharingAndCancel),
             ("進捗通知のタスク番号とフェーズ", ProgressTaskIndexAndErrors),
             ("コピー先のアクセス拒否の分類と案内", DestinationAccessDeniedClassificationAndHint),
+            ("#73 履歴詳細・結果：該当日ログのパス解決", ResultDetailLogPathResolution),
+            ("#73 履歴詳細・結果：エラー集計（件数順・同数時の安定性・大量件数）", ResultDetailErrorAggregation),
+            ("#73 履歴詳細・結果：除外フォルダ追加の判定と二重追加防止", ResultDetailExclusionAddition),
+            ("#73 回帰(B1)：コピー元自体・設定単位エラーを除外候補にしない", ResultDetailB1SourceExclusionSafety),
+            ("#73 回帰(B2/NB2)：括弧・ハイフン含むパス抽出と途中切断分類", ResultDetailB2PathDelimiters),
         };
 
         foreach (var (name, body) in tests)
