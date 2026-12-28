@@ -27,6 +27,12 @@ namespace FilesBackup.Services
             set { lock (Gate) { _source = value; LiveCache.Clear(); } }
         }
 
+        /// <summary>ドライブ文字の割り当てキャッシュを破棄し、次回問い合わせ時に最新の Windows 状態を読み直す</summary>
+        internal static void ClearLiveCache()
+        {
+            lock (Gate) LiveCache.Clear();
+        }
+
         // 接続が切れたときに読み替える Win32 エラー（ネットワーク名が見つからない・接続が切れた など）
         private static readonly HashSet<int> NetworkErrors = new() { 51, 53, 59, 64, 67, 121, 1222, 1231, 1232, 1236, 2250 };
 

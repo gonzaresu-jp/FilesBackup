@@ -451,6 +451,45 @@ namespace FilesBackup.Services
             return BuildSharedVersionPolicy(targetKey, entries, out conflictMessages);
         }
 
+        private static SharedVersionPolicy MergeMorePermissivePolicy(SharedVersionPolicy a, SharedVersionPolicy b)
+        {
+            int retentionDays = Math.Max(Math.Max(1, a.RetentionDays), Math.Max(1, b.RetentionDays));
+            long maxVersionBytes = (a.MaxVersionBytes <= 0 || b.MaxVersionBytes <= 0)
+                ? 0
+                : Math.Max(a.MaxVersionBytes, b.MaxVersionBytes);
+            return new SharedVersionPolicy(
+                retentionDays,
+                maxVersionBytes,
+                a.HasRetentionConflict || b.HasRetentionConflict,
+                a.HasLimitConflict || b.HasLimitConflict);
+        }
+
+        private SharedVersionPolicy ResolveEffectiveSharedVersionPolicy(
+            int taskIndex,
+            string resolvedDestination,
+            IReadOnlyDictionary<string, SharedVersionPolicy>? initialPolicies,
+            SharedVersionPolicy baseline,
+            HashSet<string>? loggedVersionConflicts,
+            bool refreshDriveMappings)
+        {
+            if (refreshDriveMappings && Tasks.Count > 1)
+                NetworkPaths.ClearLiveCache();
+
+            var policy = baseline;
+            string dstKey = NormalizeFullPath(resolvedDestination);
+            if (initialPolicies != null && initialPolicies.TryGetValue(dstKey, out var initialPolicy))
+                policy = MergeMorePermissivePolicy(policy, initialPolicy);
+
+            var runtimePolicy = ResolveSharedVersionPolicyForDestination(Tasks, Options, taskIndex, resolvedDestination, out var runtimeConflicts);
+            policy = MergeMorePermissivePolicy(policy, runtimePolicy);
+            foreach (string msg in runtimeConflicts)
+            {
+                if (loggedVersionConflicts == null || loggedVersionConflicts.Add(msg))
+                    Logger.Warn(msg);
+            }
+            return policy;
+        }
+
         private static SharedVersionPolicy BuildSharedVersionPolicy(
             string dstKey,
             List<(int Index, BackupTask Task, BackupOptions Effective)> entries,
@@ -621,7 +660,7 @@ namespace FilesBackup.Services
             foreach (var m in mirrorConflicts)
                 Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
 
-            ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+            var initialVersionPolicies = ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
             var loggedVersionConflicts = new HashSet<string>(StringComparer.Ordinal);
             foreach (var m in versionConflicts)
             {
@@ -656,7 +695,7 @@ namespace FilesBackup.Services
                     {
                         estimates.TryGetValue(Key(task), out int estimate);
                         bool mirror = TaskOptionsResolver.Resolve(Options, task).MirrorMode && !mirrorBlocked.Contains(i);
-                        RunTask(i, task, tr, mirror, dryRun, estimate, progress, ct, loggedVersionConflicts);
+                        RunTask(i, task, tr, mirror, dryRun, estimate, progress, ct, loggedVersionConflicts, initialVersionPolicies);
                     }
                     catch (OperationCanceledException)
                     {
@@ -892,7 +931,8 @@ namespace FilesBackup.Services
 
         private void RunTask(int taskIndex, BackupTask task, TaskResult tr, bool mirror, bool dryRun, int estimate,
                              IProgress<BackupProgress>? progress, CancellationToken ct,
-                             HashSet<string>? loggedVersionConflicts = null)
+                             HashSet<string>? loggedVersionConflicts = null,
+                             IReadOnlyDictionary<string, SharedVersionPolicy>? initialVersionPolicies = null)
         {
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
             {
@@ -1016,19 +1056,17 @@ namespace FilesBackup.Services
             int sourceFiles = 0;
 
             var effective = TaskOptionsResolver.Resolve(Options, task);
-            int effectiveRetentionDays = Math.Max(1, effective.VersionRetentionDays);
-            long effectiveMaxVersionBytes = Math.Max(0, effective.MaxVersionBytes);
+            var activePolicy = new SharedVersionPolicy(
+                Math.Max(1, effective.VersionRetentionDays),
+                Math.Max(0, effective.MaxVersionBytes),
+                false,
+                false);
             if (effective.KeepVersions)
             {
-                var sharedPolicy = ResolveSharedVersionPolicyForDestination(Tasks, Options, taskIndex, dst, out var runtimeConflicts);
-                effectiveRetentionDays = sharedPolicy.RetentionDays;
-                effectiveMaxVersionBytes = sharedPolicy.MaxVersionBytes;
-                foreach (string msg in runtimeConflicts)
-                {
-                    if (loggedVersionConflicts == null || loggedVersionConflicts.Add(msg))
-                        Logger.Warn(msg);
-                }
+                activePolicy = ResolveEffectiveSharedVersionPolicy(
+                    taskIndex, dst, initialVersionPolicies, activePolicy, loggedVersionConflicts, refreshDriveMappings: taskIndex > 0);
             }
+            long effectiveMaxVersionBytes = activePolicy.MaxVersionBytes;
 
             // 世代管理：上書き・削除する前のファイルを移す先（この実行の日時のフォルダ）
             string? versionDir = effective.KeepVersions && !dryRun
@@ -1429,14 +1467,19 @@ namespace FilesBackup.Services
                 // ---- 古い版の整理 ----
                 if (effective.KeepVersions && !dryRun)
                 {
+                    long copyVersionLimit = versionLimit;
+                    long pruneVersionLimit = versionLimit;
                     string? overLimit = null;
                     if (!aborted)
                     {
-                        PruneVersions(dst, effectiveRetentionDays);
-                        if (versionLimit > 0) overLimit = EnforceVersionLimit(dst, versionLimit, c, ct);
+                        var prunePolicy = ResolveEffectiveSharedVersionPolicy(
+                            taskIndex, dst, initialVersionPolicies, activePolicy, loggedVersionConflicts, refreshDriveMappings: true);
+                        pruneVersionLimit = prunePolicy.MaxVersionBytes;
+                        PruneVersions(dst, prunePolicy.RetentionDays);
+                        if (pruneVersionLimit > 0) overLimit = EnforceVersionLimit(dst, pruneVersionLimit, c, ct);
                     }
                     // 接続が切れて中断した回でも、それまでに消した・消せなかった世代は結果に出す（空きの見込みは調べない）
-                    AddVersionNotes(dst, versionLimit, overLimit, checkSpace: !stoppedForSpace && !aborted, c, tr, ct);
+                    AddVersionNotes(dst, pruneVersionLimit, copyVersionLimit, overLimit, checkSpace: !stoppedForSpace && !aborted, c, tr, ct);
                 }
 
                 if (string.IsNullOrEmpty(tr.Status))
@@ -2251,7 +2294,7 @@ namespace FilesBackup.Services
         }
 
         /// <summary>前の版の整理の結果と、次回に空きが足りなくなりそうなときの警告を、結果のメッセージに加える</summary>
-        private void AddVersionNotes(string dstRoot, long limit, string? overLimit, bool checkSpace, Counters c, TaskResult tr, CancellationToken ct)
+        private void AddVersionNotes(string dstRoot, long limit, long copyLimit, string? overLimit, bool checkSpace, Counters c, TaskResult tr, CancellationToken ct)
         {
             var notes = new List<string>();
             if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
@@ -2269,10 +2312,10 @@ namespace FilesBackup.Services
             if (c.VersionTooLarge > 0)
             {
                 tr.HasAttentionNotice = true;
-                notes.Add(L.F("前の版の上限（{0}）より大きいファイル {1:N0} 件は、前の版を残さずに上書きしました", FormatBytes(limit), c.VersionTooLarge));
+                notes.Add(L.F("前の版の上限（{0}）より大きいファイル {1:N0} 件は、前の版を残さずに上書きしました", FormatBytes(copyLimit), c.VersionTooLarge));
             }
             if (c.VersionsPruned > 0)
-                notes.Add(L.F("前の版を上限（{0}）に収めるため、古い世代を {1:N0} 件（{2}）削除", FormatBytes(limit), c.VersionsPruned, FormatBytes(c.VersionsPrunedBytes)));
+                notes.Add(L.F("前の版を上限（{0}）に収めるため、古い世代を {1:N0} 件（{2}）削除", FormatBytes(limit > 0 ? limit : copyLimit), c.VersionsPruned, FormatBytes(c.VersionsPrunedBytes)));
             if (c.VersionsNotPruned.Count > 0)
             {
                 tr.HasAttentionNotice = true;

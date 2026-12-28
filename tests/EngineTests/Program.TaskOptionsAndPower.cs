@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using System.Text.Json;
 using FilesBackup.Models;
 using FilesBackup.Services;
@@ -798,6 +799,252 @@ internal static partial class Program
             "N-d: 通常の前の版保存のメッセージだけでは HasAttentionNotice を立てない");
         Check(resNd.TaskResults[1].HasAttentionNotice,
             "N-d: 上限超えで前の版を残さなかった場合は HasAttentionNotice を立てる");
+
+        // NB-1-A / NB-1-B / NB-1-C: 実行中に Z: を別共有へ付け替え / 外付けドライブに転用 / 未確定から別共有へ接続しても、
+        // 開始時の警告どおり最も残す側の保持期間・容量上限で世代を守る
+        static string ReadNewLogText(string logPath, long startOffset)
+        {
+            if (!File.Exists(logPath)) return "";
+            using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (startOffset < 0 || startOffset > fs.Length) startOffset = 0;
+            fs.Seek(startOffset, SeekOrigin.Begin);
+            using var sr = new StreamReader(fs);
+            return sr.ReadToEnd();
+        }
+
+        void RunNb1MidRunChange(
+            string tag,
+            string? initialRemembered,
+            DriveMappingEvidence initialEvidence,
+            DriveMappingEvidence midRunEvidence,
+            string expectedZStatus)
+        {
+            string share = D($"nb1_{tag}_share");
+            string dstShare = Path.Combine(share, "bk");
+            string src1 = D($"nb1_{tag}_src1"), dst1 = D($"nb1_{tag}_dst1");
+            string src2 = D($"nb1_{tag}_src2"), src3 = D($"nb1_{tag}_src3");
+            F(Path.Combine(src1, "trigger.txt"), "go");
+            F(Path.Combine(src2, "a.txt"), "a", oldTime);
+            F(Path.Combine(src3, "b.txt"), "b", oldTime);
+            string gen100 = Gen(dstShare, 100, 800);
+            string gen10 = Gen(dstShare, 10, 800);
+
+            WithMapping(z, initialRemembered, initialEvidence, () =>
+            {
+                string logPath = Logger.GetLogPath();
+                long logOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+                bool changedMidRun = false;
+                var mgr = new BackupManager
+                {
+                    Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                    Tasks =
+                    {
+                        new BackupTask { Source = src1, Destination = dst1 },
+                        new BackupTask { Source = src2, Destination = dstShare, VersionRetentionDays = 7, MaxVersionBytes = 1000 },
+                        new BackupTask { Source = src3, Destination = $@"{z}:\bk", VersionRetentionDays = 365, MaxVersionBytes = 0 },
+                    },
+                    FreeSpaceOverride = dstPath =>
+                    {
+                        if (!changedMidRun && dstPath.Equals(Path.GetFullPath(dst1), StringComparison.OrdinalIgnoreCase))
+                        {
+                            changedMidRun = true;
+                            NetworkPaths.Source = new FakeMappings().Set(z, midRunEvidence);
+                        }
+                        return 100L << 30;
+                    },
+                };
+                var res = mgr.ExecuteAllWithResult();
+                string newLog = ReadNewLogText(logPath, logOffset);
+                Check(changedMidRun, $"NB-1({tag}): （前提）タスク 1 の実行中に Z: の割り当てが変化した");
+                Check(newLog.Contains("365 日を適用") && newLog.Contains("上限なしを適用"),
+                    $"NB-1({tag}): 開始時の警告ログに 365 日・上限なしの適用が記録される");
+                Check(res.TaskResults[1].Status == "完了" && res.TaskResults[2].Status == expectedZStatus,
+                    $"NB-1({tag}): 共有パス側は完了し Z: 側は期待どおり（{res.TaskResults[1].Status}, {res.TaskResults[2].Status}）");
+                Check(Directory.Exists(gen100) && Directory.Exists(gen10),
+                    $"NB-1({tag}): 実行中に Z: の行き先が変わっても警告どおり 365 日・上限なしが適用され、100 日前・上限超え世代が残る");
+            });
+        }
+
+        RunNb1MidRunChange(
+            "rebind_other",
+            initialRemembered: null,
+            initialEvidence: new(Connected: D("nb1_rebind_other_share")),
+            midRunEvidence: new(Connected: D("nb1_other_a")),
+            expectedZStatus: "完了");
+        RunNb1MidRunChange(
+            "external_drive",
+            initialRemembered: null,
+            initialEvidence: new(Connected: D("nb1_external_drive_share")),
+            midRunEvidence: new(InUse: true),
+            expectedZStatus: "延期");
+        RunNb1MidRunChange(
+            "unconfirmed_to_other",
+            initialRemembered: D("nb1_unconfirmed_to_other_share"),
+            initialEvidence: new(),
+            midRunEvidence: new(Connected: D("nb1_other_c")),
+            expectedZStatus: "完了");
+
+        // NB-2 後半（＋NB-5 実行時新規警告）: 開始時に未記憶・未接続の Z: が 1 件目のコピー中に接続された場合、
+        // 整理直前の再集計（キャッシュ更新込み）で 365 日・上限なしを適用し、警告をログに記録する
+        string nb2Share = D("nb2_midcopy_share");
+        string nb2DstShare = Path.Combine(nb2Share, "bk");
+        string nb2Src1 = D("nb2_midcopy_src1"), nb2Src2 = D("nb2_midcopy_src2");
+        F(Path.Combine(nb2Src1, "a.txt"), "a", oldTime);
+        F(Path.Combine(nb2Src2, "b.txt"), "b", oldTime);
+        string nb2Gen100 = Gen(nb2DstShare, 100, 800);
+        string nb2Gen10 = Gen(nb2DstShare, 10, 800);
+
+        WithMapping(z, null, new(), () =>
+        {
+            var dynamicMappings = new FakeMappings().Set(z, new());
+            NetworkPaths.Source = dynamicMappings;
+            string logPath = Logger.GetLogPath();
+            long logOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+            bool connectedDuringCopy = false;
+
+            var mNb2 = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = nb2Src1, Destination = nb2DstShare, VersionRetentionDays = 7, MaxVersionBytes = 1000 },
+                    new BackupTask { Source = nb2Src2, Destination = $@"{z}:\bk", VersionRetentionDays = 365, MaxVersionBytes = 0 },
+                },
+                FreeSpaceOverride = dstPath =>
+                {
+                    // 1 件目のコピー中に Z: が接続される（Source 再代入なしでキャッシュ越しの再集計も検証）
+                    if (!connectedDuringCopy && dstPath.Equals(Path.GetFullPath(nb2DstShare), StringComparison.OrdinalIgnoreCase))
+                    {
+                        connectedDuringCopy = true;
+                        dynamicMappings.Set(z, new(Connected: nb2Share));
+                    }
+                    return 100L << 30;
+                },
+            };
+            var resNb2 = mNb2.ExecuteAllWithResult();
+            string newLog = ReadNewLogText(logPath, logOffset);
+            Check(connectedDuringCopy && resNb2.Errors == 0 && resNb2.TaskResults.All(t => t.Status == "完了"),
+                $"NB-2 後半: 1 件目のコピー中に Z: が接続され両タスク完了する（errors={resNb2.Errors}）");
+            Check(Directory.Exists(nb2Gen100) && Directory.Exists(nb2Gen10),
+                "NB-2 後半: コピー中に Z: が接続された場合、整理直前の再集計で 100 日前および上限超えの世代が残る");
+            Check(newLog.Contains("365 日を適用") && newLog.Contains("上限なしを適用"),
+                "NB-5/NB-2 後半: 実行中に新しく判明した共有の食い違い警告がログに記録される");
+        });
+
+        // 残しすぎ防止の確認: 単体設定・別フォルダ・世代管理オフ・付け替え後の次回実行では期待どおり 7 日で整理される
+        string nrSingleSrc = D("nr_single_src"), nrSingleDst = D("nr_single_dst");
+        F(Path.Combine(nrSingleSrc, "a.txt"), "a", oldTime);
+        string nrSingle100 = Gen(nrSingleDst, 100, 100);
+        string nrSingle3 = Gen(nrSingleDst, 3, 100);
+        var mNrSingle = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks = { new BackupTask { Source = nrSingleSrc, Destination = nrSingleDst, VersionRetentionDays = 7 } },
+        };
+        var resNrSingle = mNrSingle.ExecuteAllWithResult();
+        Check(resNrSingle.Errors == 0 && !Directory.Exists(nrSingle100) && Directory.Exists(nrSingle3),
+            "残しすぎ防止: 単体設定（7 日）では 100 日前が削除され 3 日前が残る");
+
+        string nrShare = D("nr_share"), nrOtherShare = D("nr_other_share");
+        string nrDiffDst1 = Path.Combine(nrShare, "bk1");
+        string nrDiffSrc1 = D("nr_diff_src1"), nrDiffSrc2 = D("nr_diff_src2");
+        F(Path.Combine(nrDiffSrc1, "a.txt"), "a", oldTime);
+        F(Path.Combine(nrDiffSrc2, "b.txt"), "b", oldTime);
+        string nrDiff100 = Gen(nrDiffDst1, 100, 100);
+        WithMapping(z, nrShare, new(Connected: nrShare), () =>
+        {
+            var mNrDiff = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = nrDiffSrc1, Destination = nrDiffDst1, VersionRetentionDays = 7 },
+                    new BackupTask { Source = nrDiffSrc2, Destination = $@"{z}:\bk2", VersionRetentionDays = 365 },
+                },
+            };
+            var resNrDiff = mNrDiff.ExecuteAllWithResult();
+            Check(resNrDiff.Errors == 0 && !Directory.Exists(nrDiff100),
+                "残しすぎ防止: 別フォルダ（bk1 と Z:\\bk2）では bk1 の 100 日前が 7 日設定どおり削除される");
+        });
+
+        string nrOffDst = Path.Combine(nrShare, "bk_off");
+        string nrOffSrc1 = D("nr_off_src1"), nrOffSrc2 = D("nr_off_src2");
+        F(Path.Combine(nrOffSrc1, "a.txt"), "a", oldTime);
+        F(Path.Combine(nrOffSrc2, "b.txt"), "b", oldTime);
+        string nrOff100 = Gen(nrOffDst, 100, 100);
+        WithMapping(z, nrShare, new(Connected: nrShare), () =>
+        {
+            var mNrOff = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = nrOffSrc1, Destination = nrOffDst, VersionRetentionDays = 7 },
+                    new BackupTask { Source = nrOffSrc2, Destination = $@"{z}:\bk_off", KeepVersions = false, VersionRetentionDays = 365 },
+                },
+            };
+            var resNrOff = mNrOff.ExecuteAllWithResult();
+            Check(resNrOff.Errors == 0 && !Directory.Exists(nrOff100),
+                "残しすぎ防止: Z: 側の世代管理がオフなら共有パス側の 100 日前は 7 日設定どおり削除される");
+        });
+
+        string nrNextDst = Path.Combine(nrShare, "bk_next");
+        string nrNextSrc1 = D("nr_next_src1"), nrNextSrc2 = D("nr_next_src2");
+        F(Path.Combine(nrNextSrc1, "a.txt"), "a", oldTime);
+        F(Path.Combine(nrNextSrc2, "b.txt"), "b", oldTime);
+        string nrNext100 = Gen(nrNextDst, 100, 100);
+        WithMapping(z, nrShare, new(Connected: nrOtherShare), () =>
+        {
+            var mNrNext = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = nrNextSrc1, Destination = nrNextDst, VersionRetentionDays = 7 },
+                    new BackupTask { Source = nrNextSrc2, Destination = $@"{z}:\bk_next", VersionRetentionDays = 365 },
+                },
+            };
+            var resNrNext = mNrNext.ExecuteAllWithResult();
+            Check(resNrNext.Errors == 0 && !Directory.Exists(nrNext100),
+                "残しすぎ防止: 開始時から別共有へ付け替え済みの次回実行では、元の共有の 100 日前は 7 日設定どおり削除される");
+        });
+
+        // NB-5 補強: 未確定ドライブ文字と候補 UNC の両方に同じ設定の組が属するとき、重複警告を 1 件にまとめる
+        string dupShare = D("nb5_dup_share");
+        WithMapping(z, dupShare, new(), () =>
+        {
+            var dupTasks = new List<BackupTask>
+            {
+                new() { Source = D("nb5_dup_s1"), Destination = $@"{z}:\bk", VersionRetentionDays = 7 },
+                new() { Source = D("nb5_dup_s2"), Destination = $@"{z}:\bk", VersionRetentionDays = 365 },
+            };
+            BackupManager.ResolveSharedVersionPolicies(dupTasks, new BackupOptions { KeepVersions = true }, out var dupConflicts, out var dupTaskWarns);
+            Check(dupConflicts.Count == 1 && dupTaskWarns.Count == 2 && !dupTaskWarns[0].Contains('\n'),
+                $"NB-5: 未確定 Z: と候補 UNC で同じ設定の組が重複するとき警告を 1 件にまとめる（count={dupConflicts.Count}）");
+        });
+
+        // NB-5 補強: 読み取れないフォルダをスキップした場合は HasAttentionNotice を立てる
+        string urSrc = D("nb5_ur_src"), urDst = D("nb5_ur_dst");
+        F(Path.Combine(urSrc, "ok.txt"), "ok");
+        string urLocked = Path.Combine(urSrc, "locked");
+        F(Path.Combine(urLocked, "inner.txt"), "inner");
+        AddDeny(urLocked, FileSystemRights.ListDirectory);
+        try
+        {
+            var mUr = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = false, UseShadowCopy = false },
+                Tasks = { new BackupTask { Source = urSrc, Destination = urDst } },
+            };
+            var resUr = mUr.ExecuteAllWithResult();
+            Check(resUr.Errors == 0 && resUr.TaskResults[0].HasAttentionNotice &&
+                  resUr.TaskResults[0].Message.Contains("読み取れないフォルダ 1 件"),
+                "NB-5: 読み取れないフォルダをスキップした場合はエラー 0 件のまま HasAttentionNotice を立てる");
+        }
+        finally
+        {
+            RemoveDeny(urLocked, FileSystemRights.ListDirectory);
+        }
     }
 
     private static void PostBackupPowerDecision()
