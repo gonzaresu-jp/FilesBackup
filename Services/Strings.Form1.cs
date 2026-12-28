@@ -158,8 +158,23 @@ namespace FilesBackup.Services
             d["次の問題があります。"] = "The following problems were found.";
             d["このまま実行しますか？（問題のある設定はスキップまたはエラーになります）"] = "Run anyway? (Jobs with problems will be skipped or fail)";
             d["実行中..."] = "Running...";
+            d["自動実行中..."] = "Auto running...";
             d["プレビュー中..."] = "Previewing...";
+            d["プレビュー中"] = "Previewing";
             d["準備中..."] = "Preparing...";
+            d["バックアップ中"] = "Backing up";
+            d["自動バックアップ中"] = "Auto backup";
+            d["自動バックアップ実行中"] = "Automatic backup in progress";
+            d["一時停止中"] = "Paused";
+            d["詳細を見る"] = "Show details";
+            d["経過 {0}"] = "Elapsed {0}";
+            d["残り {0}"] = "Remaining {0}";
+            d["中止を要求しています..."] = "Requesting cancellation...";
+            d["実行中の自動バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"] = "Cancel the running automatic backup? (Files already copied will be kept)";
+            d["中止の要求を送れませんでした。しばらく待ってからもう一度お試しください。"] = "Couldn't send the cancel request. Please try again in a moment.";
+            d["FilesBackup - {0} {1}%（{2}）"] = "FilesBackup - {0} {1}% ({2})";
+            d["FilesBackup - {0}（{1}）"] = "FilesBackup - {0} ({1})";
+            d["バックアップを中止しました"] = "Backup cancelled";
             d["確認中"] = "Scanning";
             d["コピー中"] = "Copying";
             d["ミラー削除中"] = "Mirror deleting";
@@ -198,6 +213,27 @@ namespace FilesBackup.Services
             d["復元または暗号化アーカイブの作成中は、バックアップを開始できません。終わってから、もう一度お試しください。"] = "Can't start a backup while a restore or encrypted archive is in progress. Please try again when it finishes.";
             d["アプリの設定の保存に失敗しました（次回の起動では元の設定に戻ります）"] = "Failed to save the app settings (the previous settings will be used next time)";
             d["割り当てを読み込めませんでした: {0}"] = "Couldn't reload the drive mappings: {0}";
+
+            // #70 設定ごとの有効/無効切替と単体実行・単体プレビュー
+            d["この設定を有効にする"] = "Enable this job";
+            d["オフにすると、全体実行・事前チェック・スケジュール自動実行でスキップします"] = "When off, this job is skipped in full runs, pre-checks, and scheduled automatic runs";
+            d["{0}（無効）"] = "{0} (disabled)";
+            d["設定 {0} / {1}（無効・全体実行ではスキップします）"] = "Job {0} of {1} (disabled; skipped in full runs)";
+            d["この設定だけ実行"] = "Run this job";
+            d["ほかの設定は実行せず、この設定だけを対象にします"] = "Runs only this job without running other jobs";
+            d["この設定だけプレビュー"] = "Preview this job";
+            d["この設定は保存されていないため実行できません。コピー元とコピー先を入力して「変更を保存」してください。"] = "This job has not been saved and cannot be run. Enter the source and destination, then click Save changes.";
+            d["この設定は無効になっています。このまま、この設定だけプレビューを実行しますか？"] = "This job is disabled. Preview only this job anyway?";
+            d["この設定は無効になっています。このまま、この設定だけバックアップを実行しますか？"] = "This job is disabled. Run only this job anyway?";
+
+            // #75 ドラッグ＆ドロップ対応とコピー先空き容量の可視化
+            d["コピー先の空き容量"] = "Destination free space";
+            d["有効な設定のコピー先の空き容量・総容量を非同期で表示します"] = "Shows free and total space for enabled destinations asynchronously";
+            d["確認中..."] = "Checking...";
+            d["再取得"] = "Refresh";
+            d["有効なバックアップ設定のコピー先がありません。"] = "No enabled backup destinations.";
+            d["コピー先の空き容量を確認中..."] = "Checking destination free space...";
+            d["コピー先の空き容量: 確認中..."] = "Destination free space: checking...";
         }
     }
 }

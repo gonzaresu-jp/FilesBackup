@@ -134,6 +134,10 @@
             d["。一覧: {0}"] = ". List: {0}";
             d["使用中のファイル {0:N0} 件をスナップショットから取得"] = "Read {0:N0} in-use files from a snapshot";
             d["使用中でコピーできなかったファイル {0:N0} 件"] = "{0:N0} files could not be copied because they were in use";
+            d["。例: {0}"] = ". Example: {0}";
+            d["コピー先へのアクセスが拒否されたファイル {0:N0} 件（NAS などのフォルダの所有者や書き込み権限を確認してください{1}）"] = "{0:N0} files were denied access at the destination (check folder ownership and write permissions on the NAS or share{1})";
+            d["コピー先へのアクセスが拒否されたファイル {0:N0} 件（コピー先フォルダの書き込み権限や読み取り専用の設定を確認してください{1}）"] = "{0:N0} files were denied access at the destination (check write permissions and read-only settings on the destination folder{1})";
+            d[", 書込権限エラー{0}件"] = ", {0} permission errors";
             d["（管理者権限で動く自動実行では、スナップショットから取得します）"] = " (scheduled runs with administrator rights read them from a snapshot)";
             d["（使用しているアプリを閉じてから、もう一度実行してください）"] = " (close the apps using them and run the backup again)";
             d["（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"] = " (turn on \"Read in-use files from a snapshot\" to copy them)";
@@ -284,6 +288,20 @@
             d["ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"] = "The downloaded file is corrupted (hash mismatch).";
             d["更新ファイルに FilesBackup.exe が含まれていません。"] = "The update file does not contain FilesBackup.exe.";
             d["アップデートを開始します: {0} → {1}（{2}）"] = "Starting update: {0} → {1} ({2})";
+
+            // #70 設定ごとの有効/無効切替と単体実行
+            d["有効なバックアップ設定がありません（すべて無効です）。"] = "No enabled backup entries (all entries are disabled).";
+            d["無効な設定が {0} 件あります（全体実行ではスキップします）。"] = "{0} disabled entry(ies) will be skipped in full runs.";
+            d["設定が無効のためスキップしました"] = "Skipped because this entry is disabled";
+            d["スキップ（無効な設定）: {0} -> {1}"] = "Skipped (disabled entry): {0} -> {1}";
+
+            // #75 コピー先空き容量の可視化
+            d["コピー先の空き容量: 応答がないため取得できませんでした"] = "Destination free space: unavailable (no response)";
+            d["コピー先の空き容量: 取得できません"] = "Destination free space: unavailable";
+            d["コピー先の空き容量: {0} / 総容量 {1}（空き {2:0}%）"] = "Destination free space: {0} / total {1} ({2:0}% free)";
+            d["{0}　空き {1} / {2}（空き {3:0}%）"] = "{0}  Free {1} / {2} ({3:0}% free)";
+            d["{0}　応答がないため取得できませんでした"] = "{0}  Unavailable (no response)";
+            d["{0}　取得できません"] = "{0}  Unavailable";
         }
     }
 }

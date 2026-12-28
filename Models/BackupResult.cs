@@ -27,6 +27,9 @@ namespace FilesBackup.Models
         /// <summary>"auto"（スケジュール実行）または "manual"（画面から実行）。旧バージョンの履歴では空</summary>
         public string Trigger { get; set; } = "";
 
+        /// <summary>1つの設定だけを指定した単体実行か（旧バージョンの履歴では false）</summary>
+        public bool SingleTask { get; set; }
+
         /// <summary>ユーザーにより中止された</summary>
         public bool Cancelled { get; set; }
 

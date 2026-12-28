@@ -36,6 +36,8 @@ namespace FilesBackup
         private Action? _balloonAction;             // 通知をクリックしたときの動作
         private readonly System.Windows.Forms.Timer _startupTimer = new() { Interval = 1500 };
         private readonly System.Windows.Forms.Timer _trimTimer = new() { Interval = 60 * 60 * 1000 };
+        private readonly System.Windows.Forms.Timer _runUiTimer = new() { Interval = 1000 };
+        private readonly System.Windows.Forms.Timer _externalPollTimer = new() { Interval = 2000 };
 
         // ---- アプリ設定 ----
         private AppSettings _appSettings = new();
@@ -71,15 +73,23 @@ namespace FilesBackup
         private CancellationTokenSource? _cts;
         private BackupManager? _currentManager;
         private RunLock? _runLock;
+        private readonly Stopwatch _totalRunWatch = new();
         private readonly Stopwatch _etaWatch = new();
         private string _etaTask = "";
+        private BackupProgress? _lastManualProgress;
+        private BackupRunStatus? _externalStatus;
+
+        // ---- 上部の実行中バナー（どの画面を開いていても見える）----
+        private Panel runBanner = null!;
+        private ThinProgress bannerProgress = null!;
+        private ThemedLabel lblBannerText = null!;
 
         // ---- 概要 ----
         private Card bannerUnsaved = null!;
         private ModernButton btnCheck = null!, btnPreview = null!, btnPause = null!, btnCancel = null!, btnStart = null!;
         private StackPanel runPanel = null!;
         private ThinProgress progress = null!;
-        private ThemedLabel lblRunMain = null!, lblRunFile = null!, lblRunBytes = null!;
+        private ThemedLabel lblRunHeader = null!, lblRunMain = null!, lblRunFile = null!, lblRunBytes = null!;
         private StatTile tileLast = null!, tileCopied = null!, tileErrors = null!, tileNext = null!;
         private ToggleSwitch tglMirror = null!, tglHash = null!;
         private ComboBox cmbParallel = null!;
@@ -149,9 +159,13 @@ namespace FilesBackup
                 _startupTimer.Tick += StartupTimer_Tick;
                 _startupTimer.Start();
                 // 待機中に増えたメモリをときどき返す
-                _trimTimer.Tick += (s, e) => { if (!Visible && !_backupRunning) MemoryTrimmer.Trim(); };
+                _trimTimer.Tick += (s, e) => { if (!Visible && !IsAnyBackupRunning) MemoryTrimmer.Trim(); };
                 _trimTimer.Start();
+                _runUiTimer.Tick += (s, e) => RefreshRunningPresentation();
+                _externalPollTimer.Tick += (s, e) => PollExternalBackup();
+                _externalPollTimer.Start();
                 StartHealthMonitor();
+                PollExternalBackup();
             }
         }
 
@@ -162,6 +176,9 @@ namespace FilesBackup
         }
 
         private int S(int v) => (int)Math.Round(v * DeviceDpi / 96f);
+
+        /// <summary>この画面、または別プロセス（自動実行）でバックアップが実行中か</summary>
+        private bool IsAnyBackupRunning => _backupRunning || _externalStatus != null;
 
         /// <summary>バックアップ・復元・暗号化アーカイブのどれかを実行中か（同時に実行しない。画面の作り直し・終了・再起動も止める）</summary>
         private bool IsBusy => _backupRunning || _startingBackup || _restoring || _archiving;
@@ -185,7 +202,10 @@ namespace FilesBackup
 
             _startupTimer.Dispose();
             _trimTimer.Dispose();
+            _runUiTimer.Dispose();
+            _externalPollTimer.Dispose();
             _healthTimer.Dispose();
+            CancelSpaceProbes();
             if (trayIcon != null)
             {
                 var menu = trayIcon.ContextMenuStrip;
@@ -194,6 +214,7 @@ namespace FilesBackup
                 menu?.Dispose();
             }
             _restoreCts?.Dispose();
+            _runningIcon?.Dispose();
             _warnIcon?.Dispose();
             _appIcon.Dispose();
         }
@@ -260,6 +281,7 @@ namespace FilesBackup
 
         private void BuildUi()
         {
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -310,13 +332,19 @@ namespace FilesBackup
             AddView("settings:update", BuildSettingsUpdate());
             AddView("settings:about", BuildSettingsAbout());
 
+            // どの画面を開いていてもバックアップ中と経過時間・進捗が分かる上部バナー
+            runBanner = BuildRunningBanner();
+            surface.Controls.Add(runBanner);
+            runBanner.SendToBack();   // Dock.Top を Dock.Fill より先に配置する
+
             ResumeLayout(true);
             ApplyDwmDarkMode();
             _uiBuilt = true;
 
             UpdateTiles();
-            SetRunningUi(_backupRunning, _runningDryRun);
+            SetRunningUi(IsAnyBackupRunning, _backupRunning && _runningDryRun);
             Navigate(_page, _sideKey);
+            RefreshRunningPresentation();
         }
 
         /// <summary>
@@ -330,6 +358,7 @@ namespace FilesBackup
             if (_unsavedInput.HasUnsavedInput) return;
 
             CaptureScheduleUi();
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -368,6 +397,7 @@ namespace FilesBackup
         {
             foreach (var (k, v) in _views)
                 v.Visible = k == key;
+            UpdateRunningBannerVisibility();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -544,6 +574,7 @@ namespace FilesBackup
                         _sideKey = "overview";
                         _taskIndex = -1;
                         ShowView("overview");
+                        _ = RefreshOverviewSpaceAsync();
                     }
                     break;
 
@@ -602,21 +633,26 @@ namespace FilesBackup
                 {
                     var entries = new List<SideEntry>
                     {
-                        SideEntry.Item("overview", Glyph.Home, L.T("概要"), _tasksDirty ? L.T("未保存") : "", countColor: _tasksDirty ? Theme.Accent : null),
+                        SideEntry.Item("overview", Glyph.Home, L.T("概要"),
+                            IsAnyBackupRunning ? L.T("実行中") : (_tasksDirty ? L.T("未保存") : ""),
+                            countColor: IsAnyBackupRunning || _tasksDirty ? Theme.Accent : null),
                         SideEntry.Separator(),
                         SideEntry.Header(L.T("設定（上から順に実行）")),
                     };
                     for (int i = 0; i < _tasks.Count; i++)
                     {
-                        var (glyph, color) = TaskStatusGlyph(_tasks[i]);
+                        var task = _tasks[i];
+                        var (glyph, color) = TaskStatusGlyph(task);
                         entries.Add(new SideEntry
                         {
                             Key = $"task:{i}",
                             Glyph = glyph,
                             GlyphColor = color,
-                            Text = ShortTaskLabel(_tasks[i]),
-                            Count = $"{i + 1}",
-                            Tooltip = TaskLabel(_tasks[i]),
+                            Text = ShortTaskLabel(task),
+                            TextColor = task.Enabled ? null : Theme.TextMuted,
+                            Count = task.Enabled ? $"{i + 1}" : L.T("無効"),
+                            CountColor = task.Enabled ? null : Theme.TextMuted,
+                            Tooltip = task.Enabled ? TaskLabel(task) : L.F("{0}（無効）", TaskLabel(task)),
                         });
                     }
                     entries.Add(SideEntry.Add("add-task", L.T("設定を追加")));
@@ -809,11 +845,13 @@ namespace FilesBackup
             runRow.AddLeft(btnCheck).AddLeft(btnPreview).AddRight(btnPause).AddRight(btnCancel).AddRight(btnStart);
 
             runPanel = new StackPanel { AutoHeight = true, Gap = 6, BackColor = Theme.Card, Visible = false, Padding = new Padding(0, S(6), 0, 0) };
-            progress = new ThinProgress { Height = S(6) };
+            lblRunHeader = new ThemedLabel(ThemedLabel.Style.CardTitle) { Height = S(24), OverrideColor = Theme.Accent };
+            lblRunHeader.ApplyTheme();
+            progress = new ThinProgress { Height = S(8) };
             lblRunMain = Label("", height: 24);
             lblRunFile = Label("", ThemedLabel.Style.Small, 20);
             lblRunBytes = Label("", ThemedLabel.Style.Small, 20);
-            runPanel.Controls.AddRange(new Control[] { progress, lblRunMain, lblRunFile, lblRunBytes });
+            runPanel.Controls.AddRange(new Control[] { lblRunHeader, progress, lblRunMain, lblRunFile, lblRunBytes });
             run.Add(runRow, runPanel);
             page.Controls.Add(run);
 
@@ -837,6 +875,8 @@ namespace FilesBackup
             parallelRow.AddFill(Label(L.T("自動：コピー元・コピー先のドライブの種類から決めます（HDD は 1、SSD・NAS は 4）"), ThemedLabel.Style.Small, 20));
             opt.Add(tglMirror, tglHash, parallelRow);
             page.Controls.Add(opt);
+
+            page.Controls.Add(BuildOverviewSpaceCard());
 
             _loading = true;
             tglMirror.Checked = _options.MirrorMode;
@@ -881,7 +921,7 @@ namespace FilesBackup
                 var done = _history.LastOrDefault(h => !h.Cancelled) ?? last;
                 tileCopied.Value = L.F("{0:N0} 件", done.FilesCopied);
                 tileCopied.Sub = $"{FormatBytes(done.BytesCopied)} ・ {done.Timestamp:MM/dd}";
-                int attention = done.TaskResults.Count(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
+                int attention = done.TaskResults.Count(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || (t.Status.StartsWith("スキップ") && t.Status != BackupManager.DisabledSkipStatus));
                 tileErrors.Value = L.F("{0:N0} 件", done.Errors);
                 tileErrors.ValueColor = done.Errors > 0 ? Theme.Danger : Theme.Success;
                 tileErrors.Sub = attention > 0 ? L.F("要確認の設定 {0} 件", attention) : L.T("問題はありません");
@@ -972,12 +1012,27 @@ namespace FilesBackup
             page.Controls.Add(taskHeader);
 
             var folders = new Card(L.T("フォルダ"), L.T("コピー元の中身を、コピー先に同じ構成でコピーします"));
+            tglTaskEnabled = Toggle(L.T("この設定を有効にする"),
+                L.T("オフにすると、全体実行・事前チェック・スケジュール自動実行でスキップします"));
+            tglTaskEnabled.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
+                _tasks[_taskIndex].Enabled = tglTaskEnabled.Checked;
+                MarkTasksDirty();
+                UpdateTaskHeader();
+                UpdateTaskWarning();
+                UpdateArchiveTargets();
+                RefreshSide();
+            };
             inSrc = new ModernInput { Height = S(38), Placeholder = L.T(@"例: D:\Photos") };
             inDst = new ModernInput { Height = S(38), Placeholder = L.T(@"例: E:\Backup\Photos") };
             var rowSrc = new RowPanel { Height = S(40), BackColor = Theme.Card };
             rowSrc.AddFill(inSrc).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inSrc)));
             var rowDst = new RowPanel { Height = S(40), BackColor = Theme.Card };
             rowDst.AddFill(inDst).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inDst)));
+            lblTaskSpace = Label("", ThemedLabel.Style.Small, 20);
+            lblTaskSpace.Visible = false;
+            barTaskSpace = new ThinProgress { Height = S(6), Visible = false };
             lblTaskWarn = Label("", height: 22);
             lblTaskInfo = Label("", ThemedLabel.Style.Small, 20);
             tglTaskArchive = Toggle(L.T("暗号化 ZIP でも保存する"),
@@ -989,8 +1044,10 @@ namespace FilesBackup
                 MarkTasksDirty();
                 UpdateArchiveTargets();
             };
-            folders.Add(Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskWarn, lblTaskInfo, tglTaskArchive);
+            folders.Add(tglTaskEnabled, Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskSpace, barTaskSpace, lblTaskWarn, lblTaskInfo, tglTaskArchive);
             page.Controls.Add(folders);
+
+            page.Controls.Add(BuildSingleTaskRunCard());
 
             var last = new Card(L.T("前回の結果"));
             lblTaskLast = Label("", height: 72);
@@ -1008,7 +1065,9 @@ namespace FilesBackup
             inSrc.ValueChanged += (s, e) => OnTaskEdited(src: true);
             inDst.ValueChanged += (s, e) => OnTaskEdited(src: false);
             inSrc.Box.Leave += (s, e) => UpdateTaskInfo();
-            inDst.Box.Leave += (s, e) => UpdateTaskInfo();
+            inDst.Box.Leave += (s, e) => { UpdateTaskInfo(); _ = RefreshTaskSpaceAsync(); };
+            EnableFolderDrop(inSrc, isDestination: false);
+            EnableFolderDrop(inDst, isDestination: true);
 
             return page;
         }
@@ -1018,6 +1077,7 @@ namespace FilesBackup
             _taskIndex = index;
             var task = _tasks[index];
             _loading = true;
+            tglTaskEnabled.Checked = task.Enabled;
             inSrc.Value = task.Source;
             inDst.Value = task.Destination;
             tglTaskArchive.Checked = task.Archive;
@@ -1026,6 +1086,7 @@ namespace FilesBackup
             UpdateTaskHeader();
             UpdateTaskWarning();
             UpdateTaskInfo();
+            _ = RefreshTaskSpaceAsync();
 
             btnTaskUp.Enabled = index > 0;
             btnTaskDown.Enabled = index < _tasks.Count - 1;
@@ -1061,7 +1122,9 @@ namespace FilesBackup
             taskHeader.TitleLabel.Text = string.IsNullOrWhiteSpace(task.Source) && string.IsNullOrWhiteSpace(task.Destination)
                 ? L.T("新しい設定")
                 : TaskLabel(task);
-            taskHeader.SubLabel.Text = L.F("設定 {0} / {1}（上から順に実行します）", _taskIndex + 1, _tasks.Count);
+            taskHeader.SubLabel.Text = task.Enabled
+                ? L.F("設定 {0} / {1}（上から順に実行します）", _taskIndex + 1, _tasks.Count)
+                : L.F("設定 {0} / {1}（無効・全体実行ではスキップします）", _taskIndex + 1, _tasks.Count);
         }
 
         private void OnTaskEdited(bool src)
@@ -1069,7 +1132,12 @@ namespace FilesBackup
             if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
             var task = _tasks[_taskIndex];
             if (src) task.Source = inSrc.Value.Trim();
-            else task.Destination = inDst.Value.Trim();
+            else
+            {
+                task.Destination = inDst.Value.Trim();
+                if (string.IsNullOrWhiteSpace(task.Destination))
+                    _ = RefreshTaskSpaceAsync();
+            }
             MarkTasksDirty();
             UpdateTaskHeader();
             UpdateTaskWarning();
@@ -1131,6 +1199,8 @@ namespace FilesBackup
             {
                 input.Value = dialog.SelectedPath;
                 UpdateTaskInfo();
+                if (ReferenceEquals(input, inDst))
+                    _ = RefreshTaskSpaceAsync();
             }
         }
 
@@ -1276,6 +1346,7 @@ namespace FilesBackup
                 _currentManager.Resume();
                 btnPause.Text = L.T("一時停止");
                 btnPause.Glyph = Glyph.Pause;
+                _totalRunWatch.Start();
                 _etaWatch.Start();
             }
             else
@@ -1283,26 +1354,49 @@ namespace FilesBackup
                 _currentManager.Pause();
                 btnPause.Text = L.T("再開");
                 btnPause.Glyph = Glyph.Play;
+                _totalRunWatch.Stop();
                 _etaWatch.Stop();
             }
             btnPause.Width = btnPause.PreferredWidth();
             btnPause.Parent?.PerformLayout();
+            RefreshRunningPresentation();
         }
 
         private void btnCancel_Click(object? sender, EventArgs e)
         {
-            var cts = _cts;
-            if (cts == null) return;
-            if (MessageBox.Show(L.T("バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"), L.T("確認"),
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
+            if (_backupRunning && _cts != null)
+            {
+                var cts = _cts;
+                if (MessageBox.Show(L.T("バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"), L.T("確認"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
 
-            // 確認している間にバックアップが終わった（または次の実行が始まった）ときは、何もしない
-            if (!_backupRunning || !ReferenceEquals(_cts, cts)) return;
-            _currentManager?.Resume();   // 一時停止中でも中止できるように
-            cts.Cancel();
-            if (!btnCancel.IsDisposed) btnCancel.Enabled = false;
-            if (!lblRunMain.IsDisposed) lblRunMain.Text = L.T("中止しています...");
+                // 確認している間にバックアップが終わった（または次の実行が始まった）ときは、何もしない
+                if (!_backupRunning || !ReferenceEquals(_cts, cts)) return;
+                _currentManager?.Resume();   // 一時停止中でも中止できるように
+                cts.Cancel();
+                if (!btnCancel.IsDisposed) btnCancel.Enabled = false;
+                if (!lblRunMain.IsDisposed) lblRunMain.Text = L.T("中止しています...");
+                return;
+            }
+
+            if (_externalStatus is { } ext)
+            {
+                if (MessageBox.Show(L.T("実行中の自動バックアップを中止しますか？（コピー済みのファイルはそのまま残ります）"), L.T("確認"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                if (_externalStatus == null || _externalStatus.ProcessId != ext.ProcessId) return;
+                if (!BackupStatusStore.RequestCancel(ext.ProcessId))
+                {
+                    MessageBox.Show(L.T("中止の要求を送れませんでした。しばらく待ってからもう一度お試しください。"), L.T("エラー"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                _externalStatus.CancelRequested = true;
+                if (!btnCancel.IsDisposed) btnCancel.Enabled = false;
+                RefreshRunningPresentation();
+            }
         }
 
         private static BackupManager CreateManager()
@@ -1345,13 +1439,14 @@ namespace FilesBackup
             btnStart.Enabled = enabled;
             btnPreview.Enabled = enabled;
             btnCheck.Enabled = enabled;
+            SetTaskRunButtonsEnabled(enabled);
         }
 
-        private async Task RunBackupAsync(bool dryRun)
+        private async Task RunBackupAsync(bool dryRun, int? targetTaskIndex = null, bool skipUnsavedCheck = false)
         {
             if (_backupRunning || _startingBackup) return;
             if (BlockIfRestoringOrArchiving()) return;
-            if (!ConfirmUnsavedTasks()) return;
+            if (!skipUnsavedCheck && !ConfirmUnsavedTasks()) return;
             // 確認している間に（トレイのメニューなどから）別の処理が始まっていないか、もう一度確かめる
             if (_backupRunning || _startingBackup || BlockIfRestoringOrArchiving()) return;
 
@@ -1378,7 +1473,7 @@ namespace FilesBackup
 
                 if (!dryRun)
                 {
-                    var report = await Task.Run(manager.Validate);
+                    var report = await Task.Run(() => manager.Validate(targetTaskIndex));
                     if (report.Errors.Count > 0)
                     {
                         var answer = MessageBox.Show(
@@ -1413,10 +1508,17 @@ namespace FilesBackup
             _runLock = runLock;
             _backupRunning = true;
             _runningDryRun = dryRun;
+            _externalStatus = null;
             _cts = new CancellationTokenSource();
             _currentManager = manager;
             _etaTask = "";
+            _lastManualProgress = null;
+            _totalRunWatch.Restart();
+            _etaWatch.Restart();
+            _runUiTimer.Start();
             SetRunningUi(true, dryRun);
+            RefreshSide();
+            RefreshRunningPresentation();
 
             var progressReporter = new Progress<BackupProgress>(UpdateProgressUi);
             var token = _cts.Token;
@@ -1424,7 +1526,7 @@ namespace FilesBackup
 
             try
             {
-                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual"));
+                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual", targetTaskIndex));
             }
             catch (Exception ex)
             {
@@ -1438,8 +1540,13 @@ namespace FilesBackup
                 _cts = null;
                 _runLock?.Dispose();
                 _runLock = null;
+                _lastManualProgress = null;
+                _totalRunWatch.Reset();
                 _etaWatch.Reset();
-                SetRunningUi(false, dryRun);
+                if (!IsAnyBackupRunning) _runUiTimer.Stop();
+                SetRunningUi(IsAnyBackupRunning, false);
+                RefreshSide();
+                RefreshRunningPresentation();
             }
 
             if (result != null)
@@ -1450,6 +1557,8 @@ namespace FilesBackup
                     UpdateTiles();
                     RefreshSide();
                     _ = CheckHealthAsync();
+                    if (_page == "backup" && _sideKey == "overview")
+                        _ = RefreshOverviewSpaceAsync();
                 }
                 await ShowResultAsync(result, dryRun);
             }
@@ -1459,83 +1568,334 @@ namespace FilesBackup
             else ReleaseUiIfIdle();
         }
 
+        private Panel BuildRunningBanner()
+        {
+            var host = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = S(58),
+                BackColor = Theme.AccentSoft,
+                Padding = new Padding(S(24), S(8), S(24), S(8)),
+                Visible = false,
+            };
+            host.Paint += (s, e) =>
+            {
+                using var pen = new Pen(Theme.Separator);
+                e.Graphics.DrawLine(pen, 0, host.Height - 1, host.Width, host.Height - 1);
+            };
+
+            var row = new RowPanel { Dock = DockStyle.Top, Height = S(30), BackColor = Theme.AccentSoft };
+            lblBannerText = new ThemedLabel(ThemedLabel.Style.Body) { Height = S(26), OverrideColor = Theme.Text };
+            lblBannerText.ApplyTheme();
+            var btnShow = Btn(L.T("詳細を見る"), Glyph.Home, click: (s, e) => Navigate("backup", "overview"));
+            btnShow.Height = S(28);
+            btnShow.Width = btnShow.PreferredWidth();
+            row.AddRight(btnShow).AddFill(lblBannerText);
+
+            var barHost = new Panel { Dock = DockStyle.Bottom, Height = S(8), BackColor = Theme.AccentSoft };
+            bannerProgress = new ThinProgress { Dock = DockStyle.Fill, Height = S(6) };
+            barHost.Controls.Add(bannerProgress);
+
+            host.Controls.Add(barHost);
+            host.Controls.Add(row);
+            return host;
+        }
+
+        private void UpdateRunningBannerVisibility()
+        {
+            if (!_uiBuilt || runBanner == null || runBanner.IsDisposed) return;
+            bool show = IsAnyBackupRunning && !(_page == "backup" && _sideKey == "overview");
+            if (runBanner.Visible != show)
+                runBanner.Visible = show;
+        }
+
         private void SetRunningUi(bool running, bool dryRun)
         {
+            if (trayCancelItem != null)
+                trayCancelItem.Enabled = running && !(_externalStatus?.CancelRequested ?? false);
+
             if (btnStart == null || btnStart.IsDisposed) return;
+
+            bool externalOnly = !_backupRunning && _externalStatus != null;
 
             btnStart.Enabled = !running;
             btnPreview.Enabled = !running;
             btnCheck.Enabled = !running;
-            btnPause.Enabled = running;
-            btnCancel.Enabled = running;
-            btnPause.Text = L.T("一時停止");
-            btnPause.Glyph = Glyph.Pause;
+            SetTaskRunButtonsEnabled(!running);
+            btnPause.Enabled = _backupRunning;
+            btnCancel.Enabled = running && !(externalOnly && (_externalStatus?.CancelRequested ?? false));
+            btnPause.Text = _currentManager is { IsPaused: true } ? L.T("再開") : L.T("一時停止");
+            btnPause.Glyph = _currentManager is { IsPaused: true } ? Glyph.Play : Glyph.Pause;
             btnPause.Width = btnPause.PreferredWidth();
-            trayCancelItem.Enabled = running;
 
-            btnStart.Text = running && !dryRun ? L.T("実行中...") : L.T("バックアップ開始");
+            btnStart.Text = externalOnly
+                ? L.T("自動実行中...")
+                : (running && !dryRun ? L.T("実行中...") : L.T("バックアップ開始"));
+            btnStart.Width = Math.Max(btnStart.PreferredWidth(), S(170));
             btnPreview.Text = running && dryRun ? L.T("プレビュー中...") : L.T("プレビュー");
             btnPreview.Width = btnPreview.PreferredWidth();
             btnStart.Parent?.PerformLayout();
 
             runPanel.Visible = running;
+            UpdateRunningBannerVisibility();
+
             if (running)
             {
-                progress.Indeterminate = true;
-                lblRunMain.Text = L.T("準備中...");
-                lblRunFile.Text = "";
-                lblRunBytes.Text = "";
+                if (_lastManualProgress == null && _externalStatus == null)
+                {
+                    progress.Indeterminate = true;
+                    bannerProgress.Indeterminate = true;
+                    lblRunHeader.Text = dryRun ? L.T("プレビュー中") : L.T("バックアップ中");
+                    lblRunMain.Text = L.T("準備中...");
+                    lblRunFile.Text = "";
+                    lblRunBytes.Text = "";
+                }
             }
             else
             {
                 progress.Indeterminate = false;
+                bannerProgress.Indeterminate = false;
             }
         }
 
         private void UpdateProgressUi(BackupProgress p)
         {
-            if (!_backupRunning || lblRunMain.IsDisposed) return;
+            if (!_backupRunning) return;
 
             if (p.TaskLabel != _etaTask)
             {
                 _etaTask = p.TaskLabel;
                 _etaWatch.Restart();
             }
+            _lastManualProgress = p;
+            RefreshRunningPresentation();
+        }
 
-            string phase = p.Phase switch
+        /// <summary>別プロセス（タスク スケジューラ）で動く自動バックアップの進捗を監視する</summary>
+        private void PollExternalBackup()
+        {
+            if (IsDisposed || _backupRunning) return;
+
+            bool hadExternal = _externalStatus != null;
+            // 待機中は File.Exists だけで抜ける（メモリ・ロック取得の負荷をかけない）
+            if (!hadExternal && !File.Exists(AppPaths.RunningStatusPath))
+                return;
+
+            var status = BackupStatusStore.TryReadActive(ignoreProcessId: Environment.ProcessId);
+            if (status != null)
             {
-                BackupPhase.Scanning => L.T("確認中"),
-                BackupPhase.Copying => L.T("コピー中"),
-                BackupPhase.Mirroring => L.T("ミラー削除中"),
-                _ => ""
-            };
-
-            string eta = "";
-            if (p.EstimatedTotal > 0)
-            {
-                float fraction = Math.Min(0.99f, (float)p.Scanned / p.EstimatedTotal);
-                progress.Indeterminate = false;
-                progress.Value = fraction;
-
-                var elapsed = _etaWatch.Elapsed;
-                if (fraction > 0.02f && elapsed.TotalSeconds > 5)
+                _externalStatus = status;
+                if (!hadExternal)
                 {
-                    var remaining = TimeSpan.FromSeconds(elapsed.TotalSeconds * (1 - fraction) / fraction);
-                    eta = L.F("　この設定の残り {0}", FormatEta(remaining));
+                    _externalPollTimer.Interval = 1000;
+                    _runUiTimer.Start();
+                    SetRunningUi(true, status.DryRun);
+                    RefreshSide();
                 }
+                else if (btnCancel != null && !btnCancel.IsDisposed)
+                {
+                    btnCancel.Enabled = !status.CancelRequested;
+                    if (trayCancelItem != null) trayCancelItem.Enabled = !status.CancelRequested;
+                }
+                RefreshRunningPresentation();
+            }
+            else if (hadExternal)
+            {
+                _externalStatus = null;
+                _externalPollTimer.Interval = 2000;
+                if (!_backupRunning) _runUiTimer.Stop();
+                SetRunningUi(false, false);
+
+                if (_uiBuilt)
+                {
+                    _history = Logger.LoadHistory();
+                    UpdateTiles();
+                    RefreshSide();
+                    if (_page == "history") FillHistory();
+                    else if (_page == "backup" && _taskIndex >= 0 && _taskIndex < _tasks.Count)
+                        UpdateTaskLastResult(_tasks[_taskIndex]);
+                }
+
+                RefreshRunningPresentation();
+                _ = CheckHealthAsync();
+                _ = RefreshTaskStatusAsync();
+            }
+        }
+
+        /// <summary>概要パネル・上部バナー・ウィンドウタイトル・トレイアイコンの実行中表示を最新の状態と経過時間で更新する</summary>
+        private void RefreshRunningPresentation()
+        {
+            if (IsDisposed) return;
+
+            if (!IsAnyBackupRunning)
+            {
+                if (Text != "FilesBackup") Text = "FilesBackup";
+                RestoreIdleTrayIcon();
+                UpdateRunningBannerVisibility();
+                return;
+            }
+
+            bool isExternal = !_backupRunning && _externalStatus != null;
+            bool dryRun = !isExternal && _runningDryRun;
+            bool paused = !isExternal && _currentManager is { IsPaused: true };
+            bool cancelling = isExternal
+                ? (_externalStatus?.CancelRequested ?? false)
+                : (_cts?.IsCancellationRequested ?? false);
+
+            BackupPhase phase;
+            string taskLabel;
+            int taskIndex, taskCount, scanned, estimatedTotal, copied, deleted, errors;
+            long bytesCopied, bytesPlanned;
+            string current;
+            TimeSpan totalElapsed, taskElapsed;
+
+            if (isExternal)
+            {
+                var ext = _externalStatus!;
+                phase = ext.Phase;
+                taskLabel = ext.TaskLabel;
+                taskIndex = ext.TaskIndex;
+                taskCount = ext.TaskCount;
+                scanned = ext.Scanned;
+                estimatedTotal = ext.EstimatedTotal;
+                copied = ext.Copied;
+                bytesCopied = ext.BytesCopied;
+                bytesPlanned = ext.BytesPlanned;
+                deleted = ext.Deleted;
+                errors = ext.Errors;
+                current = ext.Current;
+                var nowUtc = DateTime.UtcNow;
+                totalElapsed = ext.StartedAtUtc > DateTime.MinValue ? nowUtc - ext.StartedAtUtc : TimeSpan.Zero;
+                taskElapsed = ext.TaskStartedAtUtc > DateTime.MinValue ? nowUtc - ext.TaskStartedAtUtc : totalElapsed;
+            }
+            else if (_lastManualProgress is { } p)
+            {
+                phase = p.Phase;
+                taskLabel = p.TaskLabel;
+                taskIndex = p.TaskIndex;
+                taskCount = p.TaskCount;
+                scanned = p.Scanned;
+                estimatedTotal = p.EstimatedTotal;
+                copied = p.Copied;
+                bytesCopied = p.BytesCopied;
+                bytesPlanned = p.BytesPlanned;
+                deleted = p.Deleted;
+                errors = p.Errors;
+                current = p.Current;
+                totalElapsed = _totalRunWatch.Elapsed;
+                taskElapsed = _etaWatch.Elapsed;
+            }
+            else
+            {
+                phase = BackupPhase.Scanning;
+                taskLabel = "";
+                taskIndex = 0;
+                taskCount = _tasks.Count;
+                scanned = estimatedTotal = copied = deleted = errors = 0;
+                bytesCopied = bytesPlanned = 0;
+                current = L.T("準備中...");
+                totalElapsed = _totalRunWatch.Elapsed;
+                taskElapsed = _etaWatch.Elapsed;
+            }
+
+            string elapsedText = FormatElapsed(totalElapsed);
+            float? fraction = null;
+            int? percent = null;
+            string etaShort = "";
+            if (estimatedTotal > 0 && scanned > 0)
+            {
+                float f = Math.Min(0.99f, (float)scanned / estimatedTotal);
+                fraction = f;
+                percent = Math.Clamp((int)Math.Floor(f * 100), 0, 99);
+                if (!paused && f > 0.02f && taskElapsed.TotalSeconds > 5)
+                {
+                    var remaining = TimeSpan.FromSeconds(taskElapsed.TotalSeconds * (1 - f) / f);
+                    etaShort = FormatEta(remaining);
+                }
+            }
+
+            string stateTitle = cancelling
+                ? (isExternal ? L.T("中止を要求しています...") : L.T("中止しています..."))
+                : paused
+                    ? L.T("一時停止中")
+                    : isExternal
+                        ? L.T("自動バックアップ実行中")
+                        : dryRun ? L.T("プレビュー中") : L.T("バックアップ中");
+
+            string shortState = paused
+                ? L.T("一時停止中")
+                : isExternal
+                    ? L.T("自動バックアップ中")
+                    : dryRun ? L.T("プレビュー中") : L.T("バックアップ中");
+
+            string taskProgress = taskIndex > 0 && taskCount > 0 ? $" ({taskIndex}/{taskCount})" : "";
+            string pctText = percent.HasValue ? $"　{percent.Value}%" : "";
+            string etaHeader = etaShort.Length > 0 ? "　" + L.F("残り {0}", etaShort) : "";
+
+            // ウィンドウタイトルとトレイアイコンを更新
+            Text = percent.HasValue
+                ? L.F("FilesBackup - {0} {1}%（{2}）", shortState, percent.Value, elapsedText)
+                : L.F("FilesBackup - {0}（{1}）", shortState, elapsedText);
+            ApplyTrayRunningState(shortState, percent, elapsedText);
+
+            if (!_uiBuilt || lblRunMain == null || lblRunMain.IsDisposed) return;
+
+            // 進捗バー
+            if (fraction.HasValue)
+            {
+                progress.Indeterminate = false;
+                progress.Value = fraction.Value;
+                bannerProgress.Indeterminate = false;
+                bannerProgress.Value = fraction.Value;
             }
             else
             {
                 progress.Indeterminate = true;
+                bannerProgress.Indeterminate = true;
             }
 
-            string total = p.EstimatedTotal > 0 ? L.F(" / 約{0:N0}", p.EstimatedTotal) : "";
-            lblRunMain.Text = L.F("{0}: {1}　確認済み {2:N0}{3} 件{4}", phase, p.TaskLabel, p.Scanned, total, eta);
-            lblRunFile.Text = string.IsNullOrEmpty(p.Current) ? "" : p.Current;
-            string copied = _runningDryRun ? L.T("コピー予定") : L.T("コピー済み");
-            string planned = !_runningDryRun && p.BytesPlanned > p.BytesCopied ? L.F(" / 予定 {0}", FormatBytes(p.BytesPlanned)) : "";
-            lblRunBytes.Text = L.F("{0}: {1:N0} 件（{2}{3}）", copied, p.Copied, FormatBytes(p.BytesCopied), planned) +
-                               (p.Deleted > 0 ? L.F("　{0}: {1:N0} 件", _runningDryRun ? L.T("削除予定") : L.T("削除"), p.Deleted) : "");
+            // 概要パネル
+            lblRunHeader.Text = $"{stateTitle}{taskProgress}{pctText}　{L.F("経過 {0}", elapsedText)}{etaHeader}";
+
+            if (string.IsNullOrEmpty(taskLabel))
+            {
+                lblRunMain.Text = current;
+                lblRunFile.Text = "";
+                lblRunBytes.Text = "";
+            }
+            else
+            {
+                string phaseLabel = phase switch
+                {
+                    BackupPhase.Scanning => L.T("確認中"),
+                    BackupPhase.Copying => L.T("コピー中"),
+                    BackupPhase.Mirroring => L.T("ミラー削除中"),
+                    _ => ""
+                };
+                string total = estimatedTotal > 0 ? L.F(" / 約{0:N0}", estimatedTotal) : "";
+                lblRunMain.Text = L.F("{0}: {1}　確認済み {2:N0}{3} 件{4}", phaseLabel, taskLabel, scanned, total, "");
+                lblRunFile.Text = string.IsNullOrEmpty(current) ? "" : current;
+                string copiedLabel = dryRun ? L.T("コピー予定") : L.T("コピー済み");
+                string planned = !dryRun && bytesPlanned > bytesCopied ? L.F(" / 予定 {0}", FormatBytes(bytesPlanned)) : "";
+                lblRunBytes.Text = L.F("{0}: {1:N0} 件（{2}{3}）", copiedLabel, copied, FormatBytes(bytesCopied), planned) +
+                                   (deleted > 0 ? L.F("　{0}: {1:N0} 件", dryRun ? L.T("削除予定") : L.T("削除"), deleted) : "") +
+                                   (errors > 0 ? L.F("　エラー: {0:N0} 件", errors) : "");
+            }
+
+            // 上部の常時表示バナー
+            string bannerTask = string.IsNullOrEmpty(taskLabel) ? "" : $" — {taskLabel}";
+            string bannerErr = errors > 0 ? L.F("　エラー: {0:N0} 件", errors) : "";
+            lblBannerText.Text = $"{stateTitle}{taskProgress}{bannerTask}{pctText}　{L.F("経過 {0}", elapsedText)}{bannerErr}";
+            UpdateRunningBannerVisibility();
+        }
+
+        private static string FormatElapsed(TimeSpan t)
+        {
+            if (t < TimeSpan.Zero) t = TimeSpan.Zero;
+            int totalHours = (int)t.TotalHours;
+            return totalHours > 0
+                ? $"{totalHours:00}:{t.Minutes:00}:{t.Seconds:00}"
+                : $"{t.Minutes:00}:{t.Seconds:00}";
         }
 
         private static string FormatEta(TimeSpan t)
@@ -1574,17 +1934,9 @@ namespace FilesBackup
             if (dryRun)
             {
                 sb.AppendLine();
-                // 接続できなかった（延期した）コピー先は問い合わせない。NAS の応答待ちで画面が固まらないよう、
-                // 空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
-                var targets = new List<(string Root, string Path)>();
-                var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in result.TaskResults)
-                {
-                    if (string.IsNullOrWhiteSpace(t.Destination) || t.Status == "延期") continue;
-                    string resolved = NetworkPaths.Resolve(t.Destination);
-                    string? root = SafeRoot(resolved);
-                    if (root != null && seenRoots.Add(root)) targets.Add((root, resolved));
-                }
+                // 接続できなかった（延期した）コピー先や無効スキップのコピー先は問い合わせない。
+                // NAS の応答待ちで画面が固まらないよう、空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
+                var targets = DestinationSpaceProbe.CollectPreviewSpaceTargets(result.TaskResults);
 
                 if (targets.Count > 0)
                 {
@@ -1615,16 +1967,6 @@ namespace FilesBackup
                 dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
                 sb.ToString(),
                 result);
-        }
-
-        private static string? SafeRoot(string path)
-        {
-            try
-            {
-                string? root = Path.GetPathRoot(Path.GetFullPath(path));
-                return string.IsNullOrEmpty(root) ? null : root;
-            }
-            catch { return null; }
         }
 
         // ================================================================
@@ -1695,12 +2037,7 @@ namespace FilesBackup
             TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.Small, Rectangle.Inflate(e.Bounds, -S(6), 0), Theme.TextMuted, flags);
         }
 
-        private static string HistoryState(BackupResult h)
-        {
-            if (h.Cancelled) return "cancel";
-            bool attention = h.Errors > 0 || h.TaskResults.Any(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
-            return attention ? "warn" : "ok";
-        }
+        private static string HistoryState(BackupResult h) => HistoryDisplay.HistoryState(h);
 
         private void FillHistory()
         {
@@ -1750,19 +2087,7 @@ namespace FilesBackup
             }
         }
 
-        private static string SummaryStatus(BackupResult h)
-        {
-            if (h.Cancelled) return L.T("中止");
-            int capacity = h.TaskResults.Count(t => t.Status == "容量不足");
-            int postponed = h.TaskResults.Count(t => t.Status == "延期");
-            int skipped = h.TaskResults.Count(t => t.Status.StartsWith("スキップ"));
-            if (capacity > 0) return L.F("容量不足（{0}件）", capacity);
-            if (postponed > 0) return L.F("延期（{0}件）", postponed);
-            if (skipped > 0) return L.F("スキップあり（{0}件）", skipped);
-            if (h.Errors > 0) return L.T("エラーあり");
-            if (h.TaskResults.Any(t => t.LowSpaceWarning)) return L.T("完了（空き容量わずか）");
-            return L.T("完了");
-        }
+        private static string SummaryStatus(BackupResult h) => HistoryDisplay.SummaryStatus(h);
 
         private void lvHistory_DoubleClick(object? sender, EventArgs e)
         {
@@ -2200,9 +2525,10 @@ namespace FilesBackup
             lstIgnore.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) RemoveSelectedIgnore(); };
             lstIgnore.HandleCreated += (s, e) => DarkScrollbars(lstIgnore);
             var listActions = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            listActions.AddLeft(Label(L.T("Delete キーでも削除できます"), ThemedLabel.Style.Small, 20, 260));
+            listActions.AddFill(Label(L.T("Delete キーでも削除できます（ファイル・フォルダのドラッグ＆ドロップで追加）"), ThemedLabel.Style.Small, 20));
             listActions.AddRight(Btn(L.T("選択した項目を削除"), Glyph.Delete, ButtonKind.Danger, (s, e) => RemoveSelectedIgnore()));
             cardIgnoreList.Add(lstIgnore, listActions);
+            EnableIgnoreListDrop(lstIgnore, cardIgnoreList, cardIgnoreList.Body);
             page.Controls.Add(cardIgnoreList);
 
             btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
@@ -3135,7 +3461,24 @@ namespace FilesBackup
                 Navigate("backup", "overview");
                 await RunBackupAsync(dryRun: false);
             });
-            trayCancelItem = new ToolStripMenuItem(L.T("バックアップを中止"), null, (s, e) => { _currentManager?.Resume(); _cts?.Cancel(); }) { Enabled = _backupRunning };
+            trayCancelItem = new ToolStripMenuItem(L.T("バックアップを中止"), null, (s, e) =>
+            {
+                if (_backupRunning)
+                {
+                    _currentManager?.Resume();
+                    _cts?.Cancel();
+                }
+                else if (_externalStatus is { CancelRequested: false } ext)
+                {
+                    if (BackupStatusStore.RequestCancel(ext.ProcessId))
+                    {
+                        ext.CancelRequested = true;
+                        if (btnCancel != null && !btnCancel.IsDisposed) btnCancel.Enabled = false;
+                        trayCancelItem.Enabled = false;
+                        RefreshRunningPresentation();
+                    }
+                }
+            }) { Enabled = IsAnyBackupRunning && !(_externalStatus?.CancelRequested ?? false) };
             menu.Items.Add(trayCancelItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L.T("終了"), null, (s, e) => ExitApp());
@@ -3175,6 +3518,9 @@ namespace FilesBackup
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             BringToFront();
             Activate();
+
+            PollExternalBackup();
+            RefreshRunningPresentation();
 
             if (!_backupRunning)
                 _ = RefreshTaskStatusAsync();
@@ -3437,20 +3783,14 @@ namespace FilesBackup
             return $"{src} → {dst}";
         }
 
-        private (BackupResult, TaskResult)? LastResultFor(BackupTask task)
-        {
-            for (int i = _history.Count - 1; i >= 0; i--)
-            {
-                var t = _history[i].TaskResults.FirstOrDefault(r =>
-                    string.Equals(r.Source, task.Source, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(r.Destination, task.Destination, StringComparison.OrdinalIgnoreCase));
-                if (t != null) return (_history[i], t);
-            }
-            return null;
-        }
+        private (BackupResult, TaskResult)? LastResultFor(BackupTask task) =>
+            HistoryDisplay.FindLastExecutedResult(_history, task);
 
         private (string Glyph, Color? Color) TaskStatusGlyph(BackupTask task)
         {
+            if (!task.Enabled)
+                return (Glyph.Circle, Theme.TextMuted);
+
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
                 return (Glyph.Circle, Theme.TextMuted);
 

@@ -64,7 +64,8 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Editing a job](docs/task.png)
 
-- Select a job in the list to change its source or destination, reorder it or delete it.
+- Select a job in the list to enable or disable it, change its source or destination, reorder or delete it, or run/preview only that job. Disabled jobs are skipped in full runs, pre-checks, and scheduled runs.
+- You can drag and drop folders from Explorer into the source and destination fields, and destination free/total space is shown asynchronously (also summarized on the Overview page).
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
 ### Schedule
@@ -94,6 +95,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 | Wildcard | `**/Cache/**`, `F:\work\*.bak`, `*.tar.gz` | `*` matches within one path segment, `**` spans folders, `?` matches one character. A pattern without a separator (`\`) matches by name in any folder |
 | Folder name | `.git`, `node_modules` | Folders with that name, wherever they are |
 
+- You can drag and drop files and folders from Explorer onto the exclusions list to add them.
 - **Exclude hidden/system files and folders** (optional).
 - **Junctions and symbolic links are not followed by default** (you can choose to follow them).
 - `System Volume Information`, `$RECYCLE.BIN`, `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` at the root of each drive are always excluded.
@@ -278,7 +280,7 @@ Settings → Export settings saves all settings to a single JSON file.
   "ExportedAt": "2026-11-26T22:00:00+09:00",
   "AppVersion": "2.0.0.0",
   "Tasks": [                                // Run from top to bottom
-    { "Source": "E:\\", "Destination": "Z:\\", "Archive": false }   // Archive = also save as an encrypted ZIP
+    { "Source": "E:\\", "Destination": "Z:\\", "Archive": false, "Enabled": true }   // Archive = also save as an encrypted ZIP / Enabled = enabled (defaults to true)
   ],
   "Ignore": {
     "Paths": ["F:\\steam"],                 // Absolute paths
