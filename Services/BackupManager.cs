@@ -345,23 +345,27 @@ namespace FilesBackup.Services
             // 割り当てが見えているネットワークドライブを覚えておく（管理者権限のタスクで UNC パスに読み替えるため）
             NetworkPaths.Remember();
 
-            HashSet<int> mirrorBlocked = new();
-            if (Options.MirrorMode)
-            {
-                foreach (var m in FindMirrorConflicts(Tasks, out mirrorBlocked))
-                    Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
-            }
-
-            var estimates = EstimateScanCounts();
-
-            _runToken = ct;
-            _shadow = Options.UseShadowCopy && AppEdition.CanUseShadowCopy && !dryRun ? new ShadowCopySet() : null;
-            _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
-            if (_limiter != null)
-                Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
+            // 実行開始時点のネットワークドライブ割り当てを除外マッチャーに保存する（途中で割り当てが外れても保護を弱めない）
+            var baseMatcher = _matcher;
+            _matcher = baseMatcher.WithCapturedMappedRoots();
 
             try
             {
+                HashSet<int> mirrorBlocked = new();
+                if (Options.MirrorMode)
+                {
+                    foreach (var m in FindMirrorConflicts(Tasks, out mirrorBlocked))
+                        Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
+                }
+
+                var estimates = EstimateScanCounts();
+
+                _runToken = ct;
+                _shadow = Options.UseShadowCopy && AppEdition.CanUseShadowCopy && !dryRun ? new ShadowCopySet() : null;
+                _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+                if (_limiter != null)
+                    Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
+
                 for (int i = 0; i < Tasks.Count; i++)
                 {
                     var task = Tasks[i];
@@ -409,6 +413,7 @@ namespace FilesBackup.Services
             }
             finally
             {
+                _matcher = baseMatcher;
                 _shadow?.Dispose();
                 _shadow = null;
                 _limiter = null;
@@ -438,12 +443,15 @@ namespace FilesBackup.Services
             var outcomes = new List<ArchiveService.ArchiveOutcome>();
             var progress = status == null ? null : new Progress<BackupProgress>(p => status.Report(p.Current));
             _limiter = Options.MaxBytesPerSecond > 0 ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+            var baseMatcher = _matcher;
+            _matcher = baseMatcher.WithCapturedMappedRoots();
             try
             {
                 RunArchives(archive, result, progress, ct, force: true, outcomes);
             }
             finally
             {
+                _matcher = baseMatcher;
                 _limiter = null;
             }
             return outcomes;

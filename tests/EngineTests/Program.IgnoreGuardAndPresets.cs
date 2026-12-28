@@ -497,5 +497,142 @@ internal static partial class Program
                   srcBinMatcher.TestPath(@"\\nas\share\bin\bin\app.exe", isDirectory: false, sourceRoots: srcRoots).Kind == IgnoreMatchKind.FolderName,
                 "NB-3: コピー元をドライブ文字で指定して UNC でテストしても、コピー元自身にはフォルダ名ルールを当てない");
         });
+
+        // PR #79 r3 NB-1: 実行の途中でネットワークドライブ割り当てが外れても、ミラー削除保護（強制除外 7 項目）が維持され、
+        // 消すべき不要ファイル・サブフォルダ内の同名ファイルは引き続き削除される
+        string nb1Task1Src = D("reg_nb1_t1_src");
+        string nb1Task1Dst = D("reg_nb1_t1_dst");
+        string nb1Task2Src = D("reg_nb1_t2_src");
+        string nb1DstSub = D(Path.Combine("reg_nb1_share", "sub"));
+        F(Path.Combine(nb1Task1Src, "first.txt"), "first");
+        F(Path.Combine(nb1Task2Src, "keep.txt"), "keep");
+        F(Path.Combine(nb1DstSub, "keep.txt"), "keep");
+        F(Path.Combine(nb1DstSub, "extra.txt"), "remove-me");
+        F(Path.Combine(nb1DstSub, "$RECYCLE.BIN", "bin.dat"), "bin");
+        F(Path.Combine(nb1DstSub, "System Volume Information", "svi.dat"), "svi");
+        F(Path.Combine(nb1DstSub, "pagefile.sys"), "pf");
+        F(Path.Combine(nb1DstSub, "hiberfil.sys"), "hf");
+        F(Path.Combine(nb1DstSub, "swapfile.sys"), "sf");
+        F(Path.Combine(nb1DstSub, "DumpStack.log"), "dl");
+        F(Path.Combine(nb1DstSub, "DumpStack.log.tmp"), "dlt");
+        F(Path.Combine(nb1DstSub, "nested", "pagefile.sys"), "nested-pf");
+
+        WithMapping(y, null, new(Connected: nb1DstSub), () =>
+        {
+            bool dropped = false;
+            var dropMidRun = new SyncProgress<BackupProgress>(_ =>
+            {
+                if (!dropped)
+                {
+                    dropped = true;
+                    // 実行途中で割り当てが外れ、30 秒キャッシュも失効した状態を再現
+                    NetworkPaths.Source = new FakeMappings();
+                }
+            });
+
+            var mgr = M(new[]
+            {
+                (nb1Task1Src, nb1Task1Dst),
+                (nb1Task2Src, nb1DstSub),
+            }, options: mirrorNoSkipHidden);
+            var res = mgr.ExecuteAllWithResult(progress: dropMidRun);
+
+            bool all7Protected =
+                Directory.Exists(Path.Combine(nb1DstSub, "$RECYCLE.BIN")) &&
+                Directory.Exists(Path.Combine(nb1DstSub, "System Volume Information")) &&
+                File.Exists(Path.Combine(nb1DstSub, "pagefile.sys")) &&
+                File.Exists(Path.Combine(nb1DstSub, "hiberfil.sys")) &&
+                File.Exists(Path.Combine(nb1DstSub, "swapfile.sys")) &&
+                File.Exists(Path.Combine(nb1DstSub, "DumpStack.log")) &&
+                File.Exists(Path.Combine(nb1DstSub, "DumpStack.log.tmp"));
+            Check(dropped &&
+                  res.TaskResults.Count == 2 &&
+                  res.TaskResults[0].Status == "完了" &&
+                  res.TaskResults[1].Status == "完了" &&
+                  all7Protected &&
+                  File.Exists(Path.Combine(nb1DstSub, "keep.txt")) &&
+                  !File.Exists(Path.Combine(nb1DstSub, "extra.txt")) &&
+                  !File.Exists(Path.Combine(nb1DstSub, "nested", "pagefile.sys")),
+                "r3 NB-1: 実行途中でネットワークドライブ割り当てが外れても強制除外 7 項目はミラー削除から保護され、不要ファイルと配下同名ファイルは削除される");
+
+            // 実行終了後の単体判定経路（パステスト等）では割り当てが外れているため強制除外しない
+            var standalone = new IgnoreMatcher(new IgnoreConfig());
+            Check(!standalone.TestPath(Path.Combine(nb1DstSub, "pagefile.sys"), isDirectory: false).IsExcluded,
+                "r3 NB-1: 単体判定経路（スナップショット無し）では割り当て解除後に従来どおり強制除外しない");
+
+            // 同じ BackupManager を割り当て解除後に再実行した場合は前回のスナップショットを引きずらない
+            var resAfterDrop = mgr.ExecuteAllWithResult();
+            Check(resAfterDrop.TaskResults[1].Status == "完了" &&
+                  !File.Exists(Path.Combine(nb1DstSub, "pagefile.sys")) &&
+                  File.Exists(Path.Combine(nb1DstSub, "keep.txt")),
+                "r3 NB-1: 実行終了後はスナップショットが解除され、次回の実行には引きずらない");
+        });
+
+        // PR #79 r3 NB-1: スナップショット付きマッチャーは「保存した一覧 + 今の一覧」の合算で判定する
+        WithMapping(y, null, new(Connected: @"\\nas\share\initial"), () =>
+        {
+            var captured = new IgnoreMatcher(new IgnoreConfig()).WithCapturedMappedRoots();
+            // 実行途中で y: が外れ、別の割り当てが増えた状態を再現
+            NetworkPaths.Source = new FakeMappings().Set(y, new(Connected: @"\\nas\share\added"));
+
+            Check(captured.IsExcludedForMirror(@"\\nas\share\initial\pagefile.sys", "pagefile.sys", @"C:\src\pagefile.sys", false, @"C:\src", @"\\nas\share\initial") &&
+                  captured.IsExcludedForMirror(@"\\nas\share\added\pagefile.sys", "pagefile.sys", @"C:\src\pagefile.sys", false, @"C:\src", @"\\nas\share\added") &&
+                  !captured.IsExcludedForMirror(@"\\nas\share\initial\nested\pagefile.sys", "pagefile.sys", @"C:\src\nested\pagefile.sys", false, @"C:\src", @"\\nas\share\initial") &&
+                  !captured.IsExcludedForMirror(@"\\nas\share\initial\extra.txt", "extra.txt", @"C:\src\extra.txt", false, @"C:\src", @"\\nas\share\initial"),
+                "r3 NB-1: スナップショット付きマッチャーは「保存した一覧 + 今の一覧」の合算で強制除外し、配下同名・通常ファイルは保護しない");
+        });
+
+        // PR #79 r3 NB-2: 該当するコピー元が無いパステストで、割り当て先フォルダ名や相対ワイルドカードに誤一致しない
+        WithMapping(y, null, new(Connected: @"\\nas\share\sub"), () =>
+        {
+            var folderMatcher = new IgnoreMatcher(new IgnoreConfig { FolderNames = { "sub" } });
+            Check(!folderMatcher.TestPath($@"{y}:\a.txt", isDirectory: false).IsExcluded &&
+                  !folderMatcher.TestPath($@"{y}:\", isDirectory: true).IsExcluded &&
+                  folderMatcher.TestPath($@"{y}:\sub\a.txt", isDirectory: false).Kind == IgnoreMatchKind.FolderName &&
+                  folderMatcher.TestPath($@"{y}:\a.txt", isDirectory: false, sourceRoots: new[] { @"\\nas\share" }).Kind == IgnoreMatchKind.FolderName,
+                "r3 NB-2: 該当コピー元が無いパステストでは割り当て先フォルダ名（sub）で誤って除外表示せず、配下の同名フォルダや親コピー元では除外する");
+
+            var relGlobMatcher = new IgnoreMatcher(new IgnoreConfig { Patterns = { "sub/*.txt" } });
+            Check(!relGlobMatcher.TestPath($@"{y}:\a.txt", isDirectory: false).IsExcluded &&
+                  relGlobMatcher.TestPath($@"{y}:\sub\a.txt", isDirectory: false).Kind == IgnoreMatchKind.Pattern,
+                "r3 NB-2: 該当コピー元が無いパステストでは割り当て先フォルダ名を含む相対ワイルドカードに誤一致せず、配下では一致する");
+
+            var absAndPathMatcher = new IgnoreMatcher(new IgnoreConfig
+            {
+                Paths = { $@"{y}:\" },
+                Patterns = { @"\\nas\share\sub\*.txt" },
+            });
+            Check(absAndPathMatcher.TestPath($@"{y}:\a.txt", isDirectory: false).Kind == IgnoreMatchKind.Path &&
+                  new IgnoreMatcher(new IgnoreConfig { Patterns = { @"\\nas\share\sub\*.txt" } }).TestPath($@"{y}:\a.txt", isDirectory: false).Kind == IgnoreMatchKind.Pattern &&
+                  folderMatcher.TestPath($@"{y}:\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded,
+                "r3 NB-2: 割り当て先へのパス除外・絶対ワイルドカード・強制除外は引き続き正しく除外する");
+        });
+
+        // PR #79 r3 NB-3: 表記ゆれ（大文字小文字・末尾の \）と登録済み未接続の割り当てに対する回帰テスト
+        WithMapping(y, null, new(Connected: @"\\NAS\SHARE\SUB"), () =>
+        {
+            var m = new IgnoreMatcher(new IgnoreConfig());
+            Check(m.IsExcludedForMirror(@"C:\bk\pagefile.sys", "pagefile.sys", @"\\nas\share\sub\pagefile.sys", false, @"\\nas\share\sub", @"C:\bk") &&
+                  !m.IsExcludedForMirror(@"C:\bk\nested\pagefile.sys", "pagefile.sys", @"\\nas\share\sub\nested\pagefile.sys", false, @"\\nas\share\sub", @"C:\bk") &&
+                  m.TestPath(@"\\nas\share\sub\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded,
+                "r3 NB-3: 割り当て先の大文字小文字が異なっても強制除外が一致する");
+        });
+
+        WithMapping(y, null, new(Connected: @"\\nas\share\sub\"), () =>
+        {
+            var m = new IgnoreMatcher(new IgnoreConfig());
+            Check(m.IsExcludedForMirror(@"C:\bk\pagefile.sys", "pagefile.sys", @"\\nas\share\sub\pagefile.sys", false, @"\\nas\share\sub", @"C:\bk") &&
+                  m.TestPath($@"{y}:\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded &&
+                  m.TestPath(@"\\nas\share\sub\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded,
+                "r3 NB-3: 割り当て先の末尾に \\ が付いていても強制除外が一致する");
+        });
+
+        WithMapping(y, null, new(Persistent: @"\\nas\share\sub"), () =>
+        {
+            var m = new IgnoreMatcher(new IgnoreConfig());
+            Check(m.IsExcludedForMirror(@"C:\bk\$RECYCLE.BIN", "$RECYCLE.BIN", @"\\nas\share\sub\$RECYCLE.BIN", true, @"\\nas\share\sub", @"C:\bk") &&
+                  m.TestPath(@"\\nas\share\sub\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded,
+                "r3 NB-3: Windows に登録済みで未接続の割り当てでも強制除外が一致する");
+        });
     }
 }
