@@ -134,6 +134,10 @@
             d["。一覧: {0}"] = ". List: {0}";
             d["使用中のファイル {0:N0} 件をスナップショットから取得"] = "Read {0:N0} in-use files from a snapshot";
             d["使用中でコピーできなかったファイル {0:N0} 件"] = "{0:N0} files could not be copied because they were in use";
+            d["。例: {0}"] = ". Example: {0}";
+            d["コピー先へのアクセスが拒否されたファイル {0:N0} 件（NAS などのフォルダの所有者や書き込み権限を確認してください{1}）"] = "{0:N0} files were denied access at the destination (check folder ownership and write permissions on the NAS or share{1})";
+            d["コピー先へのアクセスが拒否されたファイル {0:N0} 件（コピー先フォルダの書き込み権限や読み取り専用の設定を確認してください{1}）"] = "{0:N0} files were denied access at the destination (check write permissions and read-only settings on the destination folder{1})";
+            d[", 書込権限エラー{0}件"] = ", {0} permission errors";
             d["（管理者権限で動く自動実行では、スナップショットから取得します）"] = " (scheduled runs with administrator rights read them from a snapshot)";
             d["（使用しているアプリを閉じてから、もう一度実行してください）"] = " (close the apps using them and run the backup again)";
             d["（「使用中のファイルをスナップショットから読む」をオンにすると取得できます）"] = " (turn on \"Read in-use files from a snapshot\" to copy them)";

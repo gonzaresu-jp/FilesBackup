@@ -128,6 +128,9 @@ internal static partial class Program
             ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
             ("Store 版：共有設定には保存しない", StoreSharedConfigReadOnly),
             ("以前の版のタスク：別の実行ファイルなら残ることを警告する", LegacyTaskOfOtherExecutable),
+            ("実行中進捗の共有と中止要求", BackupStatusSharingAndCancel),
+            ("進捗通知のタスク番号とフェーズ", ProgressTaskIndexAndErrors),
+            ("コピー先のアクセス拒否の分類と案内", DestinationAccessDeniedClassificationAndHint),
         };
 
         foreach (var (name, body) in tests)
