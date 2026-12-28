@@ -284,6 +284,12 @@
             d["ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"] = "The downloaded file is corrupted (hash mismatch).";
             d["更新ファイルに FilesBackup.exe が含まれていません。"] = "The update file does not contain FilesBackup.exe.";
             d["アップデートを開始します: {0} → {1}（{2}）"] = "Starting update: {0} → {1} ({2})";
+
+            // #70 設定ごとの有効/無効切替と単体実行
+            d["有効なバックアップ設定がありません（すべて無効です）。"] = "No enabled backup entries (all entries are disabled).";
+            d["無効な設定が {0} 件あります（全体実行ではスキップします）。"] = "{0} disabled entry(ies) will be skipped in full runs.";
+            d["設定が無効のためスキップしました"] = "Skipped because this entry is disabled";
+            d["スキップ（無効な設定）: {0} -> {1}"] = "Skipped (disabled entry): {0} -> {1}";
         }
     }
 }

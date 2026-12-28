@@ -128,6 +128,9 @@ internal static partial class Program
             ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
             ("Store 版：共有設定には保存しない", StoreSharedConfigReadOnly),
             ("以前の版のタスク：別の実行ファイルなら残ることを警告する", LegacyTaskOfOtherExecutable),
+            ("#70 設定の有効/無効：旧 JSON 互換・絞り込み・インデックス追従", TaskEnabledLegacyJsonAndSelection),
+            ("#70 無効な設定の全体実行・事前チェック・自動実行スキップ", TaskDisabledSkippedInFullAndAutoRun),
+            ("#70 単体実行・単体プレビューとミラー保護", TaskSingleExecutionAndPreview),
         };
 
         foreach (var (name, body) in tests)

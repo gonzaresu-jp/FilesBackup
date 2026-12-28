@@ -198,6 +198,18 @@ namespace FilesBackup.Services
             d["復元または暗号化アーカイブの作成中は、バックアップを開始できません。終わってから、もう一度お試しください。"] = "Can't start a backup while a restore or encrypted archive is in progress. Please try again when it finishes.";
             d["アプリの設定の保存に失敗しました（次回の起動では元の設定に戻ります）"] = "Failed to save the app settings (the previous settings will be used next time)";
             d["割り当てを読み込めませんでした: {0}"] = "Couldn't reload the drive mappings: {0}";
+
+            // #70 設定ごとの有効/無効切替と単体実行・単体プレビュー
+            d["この設定を有効にする"] = "Enable this job";
+            d["オフにすると、全体実行・事前チェック・スケジュール自動実行でスキップします"] = "When off, this job is skipped in full runs, pre-checks, and scheduled automatic runs";
+            d["{0}（無効）"] = "{0} (disabled)";
+            d["設定 {0} / {1}（無効・全体実行ではスキップします）"] = "Job {0} of {1} (disabled; skipped in full runs)";
+            d["この設定だけ実行"] = "Run this job";
+            d["ほかの設定は実行せず、この設定だけを対象にします"] = "Runs only this job without running other jobs";
+            d["この設定だけプレビュー"] = "Preview this job";
+            d["この設定は保存されていないため実行できません。コピー元とコピー先を入力して「変更を保存」してください。"] = "This job has not been saved and cannot be run. Enter the source and destination, then click Save changes.";
+            d["この設定は無効になっています。このまま、この設定だけプレビューを実行しますか？"] = "This job is disabled. Preview only this job anyway?";
+            d["この設定は無効になっています。このまま、この設定だけバックアップを実行しますか？"] = "This job is disabled. Run only this job anyway?";
         }
     }
 }

@@ -64,7 +64,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Editing a job](docs/task.png)
 
-- Select a job in the list to change its source or destination, reorder it or delete it.
+- Select a job in the list to enable or disable it, change its source or destination, reorder or delete it, or run/preview only that job. Disabled jobs are skipped in full runs, pre-checks, and scheduled runs.
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
 ### Schedule
@@ -278,7 +278,7 @@ Settings → Export settings saves all settings to a single JSON file.
   "ExportedAt": "2026-11-26T22:00:00+09:00",
   "AppVersion": "2.0.0.0",
   "Tasks": [                                // Run from top to bottom
-    { "Source": "E:\\", "Destination": "Z:\\", "Archive": false }   // Archive = also save as an encrypted ZIP
+    { "Source": "E:\\", "Destination": "Z:\\", "Archive": false, "Enabled": true }   // Archive = also save as an encrypted ZIP / Enabled = enabled (defaults to true)
   ],
   "Ignore": {
     "Paths": ["F:\\steam"],                 // Absolute paths

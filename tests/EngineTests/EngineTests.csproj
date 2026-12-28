@@ -32,6 +32,7 @@
     <Compile Include="Program.NetworkMapping.cs" />
     <Compile Include="Program.LockCompat.cs" />
     <Compile Include="Program.StoreEdition.cs" />
+    <Compile Include="Program.TaskEnableAndSingleRun.cs" />
   </ItemGroup>
 
 </Project>
