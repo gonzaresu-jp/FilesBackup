@@ -17,6 +17,8 @@ namespace FilesBackup.Services
         private static readonly object Gate = new();
         private static Dictionary<string, string>? _remembered;
         private static readonly Dictionary<char, (DriveMappingEvidence Evidence, long Ticks)> LiveCache = new();
+        private static (HashSet<string> Roots, long Ticks)? _mappedRootsCache;
+        private static long _cacheVersion;
         private const long LiveCacheMs = 30_000;
         private static IDriveMappingSource _source = new WindowsDriveMappingSource();
 
@@ -24,13 +26,13 @@ namespace FilesBackup.Services
         internal static IDriveMappingSource Source
         {
             get { lock (Gate) return _source; }
-            set { lock (Gate) { _source = value; LiveCache.Clear(); } }
+            set { lock (Gate) { _source = value; LiveCache.Clear(); _mappedRootsCache = null; _cacheVersion++; } }
         }
 
         /// <summary>ドライブ文字の割り当てキャッシュを破棄し、次回問い合わせ時に最新の Windows 状態を読み直す</summary>
         internal static void ClearLiveCache()
         {
-            lock (Gate) LiveCache.Clear();
+            lock (Gate) { LiveCache.Clear(); _mappedRootsCache = null; _cacheVersion++; }
         }
 
         // 接続が切れたときに読み替える Win32 エラー（ネットワーク名が見つからない・接続が切れた など）
@@ -107,7 +109,7 @@ namespace FilesBackup.Services
         /// <summary>今見えているネットワークドライブの割り当てを覚える（変わっていれば保存）</summary>
         public static void Remember()
         {
-            lock (Gate) LiveCache.Clear();   // 古い結果ではなく、今の割り当てを覚える
+            lock (Gate) { LiveCache.Clear(); _mappedRootsCache = null; _cacheVersion++; }   // 古い結果ではなく、今の割り当てを覚える
             var current = Remembered;
             var updated = new Dictionary<string, string>(current, StringComparer.OrdinalIgnoreCase);
             try
@@ -142,6 +144,8 @@ namespace FilesBackup.Services
             lock (Gate)
             {
                 _remembered = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
+                _mappedRootsCache = null;
+                _cacheVersion++;
                 try
                 {
                     // 共有設定が読み取り専用なら保存しない（例外になり、このプロセスの中でだけ使う）
@@ -227,6 +231,46 @@ namespace FilesBackup.Services
                 DriveMappingState.Blocked => decision.Candidates.Select(unc => Join(unc, path)).Prepend(path).ToList(),
                 _ => new[] { path },
             };
+        }
+
+        /// <summary>
+        /// 割り当てが確定しているネットワークドライブの接続先フォルダ一覧（末尾区切りなし、大文字小文字無視）。
+        /// ドライブ直下の強制除外（$RECYCLE.BIN・pagefile.sys 等）を、共有内サブフォルダ割り当てにも適用するために使う。
+        /// DriveInfo.IsReady のようにネットワーク応答を待つ呼び出しは行わない。
+        /// </summary>
+        internal static IReadOnlySet<string> GetMappedRoots()
+        {
+            long version;
+            lock (Gate)
+            {
+                if (_mappedRootsCache is { } hit && Environment.TickCount64 - hit.Ticks < LiveCacheMs)
+                    return hit.Roots;
+                version = _cacheVersion;
+            }
+
+            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (char letter = 'A'; letter <= 'Z'; letter++)
+            {
+                try
+                {
+                    var decision = Decide(letter);
+                    if (decision.State == DriveMappingState.Mapped && !string.IsNullOrEmpty(decision.Unc))
+                    {
+                        string norm = Path.GetFullPath(decision.Unc)
+                            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (norm.Length > 0)
+                            roots.Add(norm);
+                    }
+                }
+                catch { }
+            }
+
+            lock (Gate)
+            {
+                if (_cacheVersion == version)
+                    _mappedRootsCache = (roots, Environment.TickCount64);
+            }
+            return roots;
         }
 
         private static bool HasDriveLetter(string path) =>
@@ -318,7 +362,7 @@ namespace FilesBackup.Services
             {
                 if (ct.WaitHandle.WaitOne(step))
                     ct.ThrowIfCancellationRequested();
-                lock (Gate) LiveCache.Clear();
+                lock (Gate) { LiveCache.Clear(); _mappedRootsCache = null; _cacheVersion++; }
                 if (IsReachable(path, out reason))
                     return true;
             }

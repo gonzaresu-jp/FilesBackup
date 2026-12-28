@@ -23,9 +23,6 @@ namespace FilesBackup
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const string GitHubUrl = "https://github.com/gonzaresu-jp/FilesBackup";
 
-        private enum IgnoreKind { Path, Extension, Pattern, FolderName }
-        private sealed record IgnoreItem(IgnoreKind Kind, string Value);
-
         private static string[] IgnoreKindLabels => new[] { L.T("パス"), L.T("拡張子"), L.T("ワイルドカード"), L.T("フォルダ名") };
 
         // ---- 起動モード ----
@@ -57,7 +54,7 @@ namespace FilesBackup
 
         // ---- データ（画面とは別に保持し、テーマ切替で画面を作り直しても消えない）----
         private List<BackupTask> _tasks = new();
-        private List<IgnoreItem> _ignore = new();
+        private List<IgnoreRuleEntry> _ignore = new();
         private BackupOptions _options = new();
         private ScheduleConfig _schedule = new();
         private List<BackupResult> _history = new();
@@ -107,7 +104,7 @@ namespace FilesBackup
         // ---- スケジュール ----
         private PageHeader scheduleHeader = null!;
         private ThemedLabel lblFrequency = null!, lblScheduleStatus = null!, lblLegacyTask = null!;
-        private Card bannerLegacyTask = null!;
+        private Card bannerLegacyTask = null!, bannerScheduleUnsaved = null!;
         private ComboBox cmbHour = null!, cmbMinute = null!;
         private RowPanel rowTime = null!, rowDays = null!;
         private DayChips dayChips = null!;
@@ -116,9 +113,11 @@ namespace FilesBackup
         private ModernButton btnSaveSchedule = null!, btnUnregisterSchedule = null!;
 
         // ---- 除外設定 ----
+        private Card bannerIgnoreUnsaved = null!;
         private ComboBox cmbIgnoreKind = null!;
-        private ModernInput inIgnore = null!;
-        private ThemedLabel lblIgnoreHint = null!;
+        private ModernInput inIgnore = null!, inIgnoreTest = null!;
+        private ThemedLabel lblIgnoreHint = null!, lblPresetStatus = null!, lblIgnoreTestResult = null!;
+        private IgnoreMatcher? _ignoreTestMatcher;
         private Card cardIgnoreList = null!;
         private ListBox lstIgnore = null!;
         private ToggleSwitch tglHidden = null!, tglLinks = null!, tglTaskArchive = null!;
@@ -214,6 +213,7 @@ namespace FilesBackup
                 menu?.Dispose();
             }
             _restoreCts?.Dispose();
+            DisposeRestoreBrowserResources();
             _runningIcon?.Dispose();
             _warnIcon?.Dispose();
             _appIcon.Dispose();
@@ -247,11 +247,8 @@ namespace FilesBackup
             try
             {
                 var ignore = ConfigStore.LoadIgnore();
-                _ignore = ignore.Paths.Select(p => new IgnoreItem(IgnoreKind.Path, p))
-                    .Concat(ignore.Extensions.Select(x => new IgnoreItem(IgnoreKind.Extension, x)))
-                    .Concat(ignore.Patterns.Select(x => new IgnoreItem(IgnoreKind.Pattern, x)))
-                    .Concat(ignore.FolderNames.Select(x => new IgnoreItem(IgnoreKind.FolderName, x)))
-                    .ToList();
+                _ignore = IgnorePresets.ToEntries(ignore);
+                _ignoreTestMatcher = null;
             }
             catch (Exception ex) { ShowError(L.T("除外設定の読み込みに失敗しました"), ex); }
 
@@ -691,9 +688,9 @@ namespace FilesBackup
                     side.SetEntries(L.T("スケジュール"), new[]
                     {
                         SideEntry.Header(L.T("実行頻度")),
-                        SideEntry.Item("毎日", Glyph.Repeat, L.T("毎日")),
-                        SideEntry.Item("毎週", Glyph.Calendar, L.T("毎週")),
-                        SideEntry.Item("起動時", Glyph.Power, L.T("サインイン時")),
+                        SideEntry.Item("毎日", Glyph.Repeat, L.T("毎日"), _scheduleDirty && _schedule.Frequency == "毎日" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
+                        SideEntry.Item("毎週", Glyph.Calendar, L.T("毎週"), _scheduleDirty && _schedule.Frequency == "毎週" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
+                        SideEntry.Item("起動時", Glyph.Power, L.T("サインイン時"), _scheduleDirty && _schedule.Frequency == "起動時" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
                         SideEntry.Separator(),
                         SideEntry.Header(L.T("登録状況")),
                         SideEntry.Info(Glyph.Clock, L.T("次回"), st?.NextRun?.ToString("MM/dd HH:mm") ?? "—"),
@@ -705,16 +702,16 @@ namespace FilesBackup
 
                 case "ignore":
                 {
-                    int Count(IgnoreKind k) => _ignore.Count(x => x.Kind == k);
+                    int Count(IgnoreRuleKind k) => _ignore.Count(x => x.Kind == k);
                     side.SetEntries(L.T("除外設定"), new[]
                     {
-                        SideEntry.Item("all", Glyph.Filter, L.T("すべて"), $"{_ignore.Count}"),
+                        SideEntry.Item("all", Glyph.Filter, L.T("すべて"), _ignoreDirty ? L.T("未保存") : $"{_ignore.Count}", countColor: _ignoreDirty ? Theme.Accent : null),
                         SideEntry.Separator(),
                         SideEntry.Header(L.T("種類")),
-                        SideEntry.Item("Path", Glyph.Folder, L.T("パス"), $"{Count(IgnoreKind.Path)}"),
-                        SideEntry.Item("Extension", Glyph.Tag, L.T("拡張子"), $"{Count(IgnoreKind.Extension)}"),
-                        SideEntry.Item("Pattern", Glyph.CheckList, L.T("ワイルドカード"), $"{Count(IgnoreKind.Pattern)}"),
-                        SideEntry.Item("FolderName", Glyph.Document, L.T("フォルダ名"), $"{Count(IgnoreKind.FolderName)}"),
+                        SideEntry.Item("Path", Glyph.Folder, L.T("パス"), $"{Count(IgnoreRuleKind.Path)}"),
+                        SideEntry.Item("Extension", Glyph.Tag, L.T("拡張子"), $"{Count(IgnoreRuleKind.Extension)}"),
+                        SideEntry.Item("Pattern", Glyph.CheckList, L.T("ワイルドカード"), $"{Count(IgnoreRuleKind.Pattern)}"),
+                        SideEntry.Item("FolderName", Glyph.Document, L.T("フォルダ名"), $"{Count(IgnoreRuleKind.FolderName)}"),
                         SideEntry.Add("add-ignore", L.T("除外を追加")),
                     }, _sideKey);
                     break;
@@ -788,7 +785,7 @@ namespace FilesBackup
                     else
                     {
                         Navigate("ignore", key);
-                        if (Enum.TryParse<IgnoreKind>(key, out var kind))
+                        if (Enum.TryParse<IgnoreRuleKind>(key, out var kind))
                             cmbIgnoreKind.SelectedIndex = (int)kind;
                     }
                     break;
@@ -1428,18 +1425,24 @@ namespace FilesBackup
         }
 
         // 画面の変更が未保存なら、保存するか確認する。続行してよければ true
-        private bool ConfirmUnsavedTasks()
-        {
-            if (!_tasksDirty) return true;
-
-            var answer = MessageBox.Show(
-                L.T("バックアップ設定の変更が保存されていません。保存してから続けますか？\n（「いいえ」は保存済みの設定で続けます）"),
-                L.T("確認"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-
-            if (answer == DialogResult.Cancel) return false;
-            if (answer == DialogResult.Yes) return SaveTasks(showMessage: false);
-            return true;
-        }
+        private bool ConfirmUnsavedTasks() =>
+            UnsavedInputGuard.ConfirmUnsavedBeforeRun(
+                _tasksDirty,
+                _ignoreDirty,
+                _scheduleDirty,
+                message =>
+                {
+                    var answer = MessageBox.Show(message, L.T("確認"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    return answer switch
+                    {
+                        DialogResult.Yes => UnsavedInputGuard.UnsavedPromptChoice.Save,
+                        DialogResult.No => UnsavedInputGuard.UnsavedPromptChoice.ContinueWithoutSaving,
+                        _ => UnsavedInputGuard.UnsavedPromptChoice.Cancel,
+                    };
+                },
+                () => SaveTasks(showMessage: false),
+                () => SaveIgnore(showMessage: false),
+                () => SaveSchedule(showMessage: false));
 
         /// <summary>復元・暗号化アーカイブの作成中は、バックアップを始めない（同じコピー先を同時に読み書きしないように）</summary>
         private bool BlockIfRestoringOrArchiving()
@@ -2187,6 +2190,15 @@ namespace FilesBackup
             bannerLegacyTask.Visible = false;
             page.Controls.Add(bannerLegacyTask);
 
+            bannerScheduleUnsaved = new Card { FillColor = Theme.AccentSoft, BorderColor = Theme.AccentSoft };
+            var bannerScheduleRow = new RowPanel { Height = S(38), BackColor = Theme.AccentSoft };
+            bannerScheduleRow.AddFill(Label(L.T("スケジュールに保存されていない変更があります。"), height: 24));
+            bannerScheduleRow.AddRight(Btn(L.T("変更を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule(showMessage: true)));
+            bannerScheduleUnsaved.Body.BackColor = Theme.AccentSoft;
+            bannerScheduleUnsaved.Add(bannerScheduleRow);
+            bannerScheduleUnsaved.Visible = _scheduleDirty;
+            page.Controls.Add(bannerScheduleUnsaved);
+
             var timing = new Card(L.T("実行のタイミング"), L.T("実行頻度は左の一覧で選びます"));
             lblFrequency = Label("", ThemedLabel.Style.Body, 24);
             cmbHour = Combo(Enumerable.Range(0, 24).Select(h => h.ToString("00")), 80);
@@ -2221,7 +2233,7 @@ namespace FilesBackup
             conditions.Add(tglAcOnly, tglWake, tglNotify);
             page.Controls.Add(conditions);
 
-            btnSaveSchedule = Btn(L.T("スケジュールを保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule());
+            btnSaveSchedule = Btn(L.T("スケジュールを保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveSchedule(showMessage: true));
             btnUnregisterSchedule = Btn(L.T("スケジュールを解除"), Glyph.Delete, ButtonKind.Danger, (s, e) => UnregisterSchedule());
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveSchedule);
@@ -2266,6 +2278,8 @@ namespace FilesBackup
                 tglWake.Checked = _schedule.WakeToRun;
                 tglNotify.Checked = _schedule.NotifyMissedRuns;
                 btnSaveSchedule.Highlighted = _scheduleDirty;
+                if (bannerScheduleUnsaved != null && !bannerScheduleUnsaved.IsDisposed)
+                    bannerScheduleUnsaved.Visible = _scheduleDirty;
                 UpdateScheduleStatus();
             }
             finally
@@ -2290,18 +2304,20 @@ namespace FilesBackup
         private void MarkScheduleDirty()
         {
             _scheduleDirty = true;
+            if (bannerScheduleUnsaved != null && !bannerScheduleUnsaved.IsDisposed) bannerScheduleUnsaved.Visible = true;
             if (btnSaveSchedule != null && !btnSaveSchedule.IsDisposed) btnSaveSchedule.Highlighted = true;
+            if (_page == "schedule") RefreshSide();
         }
 
-        private void SaveSchedule()
+        private bool SaveSchedule(bool showMessage = true)
         {
             CaptureScheduleUi();
             if (_schedule.Frequency == "毎週" && (_schedule.DaysOfWeek == null || _schedule.DaysOfWeek.Count == 0))
             {
                 MessageBox.Show(L.T("曜日を1つ以上選んでください。"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
-            RegisterSchedule(_schedule, showMessage: true);
+            return RegisterSchedule(_schedule, showMessage: showMessage);
         }
 
         private bool RegisterSchedule(ScheduleConfig config, bool showMessage, bool overwriteOtherUsersTask = false)
@@ -2390,6 +2406,7 @@ namespace FilesBackup
         private void RefreshScheduleStatus()
         {
             _taskStatus = SchedulerService.GetStatus();
+            if (bannerScheduleUnsaved != null && !bannerScheduleUnsaved.IsDisposed) bannerScheduleUnsaved.Visible = _scheduleDirty;
             if (btnSaveSchedule != null && !btnSaveSchedule.IsDisposed) btnSaveSchedule.Highlighted = _scheduleDirty;
             UpdateScheduleStatus();
             UpdateTiles();
@@ -2517,6 +2534,15 @@ namespace FilesBackup
             var page = NewPage();
             page.Controls.Add(new PageHeader(L.T("除外設定"), L.T("コピーしないファイルやフォルダを指定します")));
 
+            bannerIgnoreUnsaved = new Card { FillColor = Theme.AccentSoft, BorderColor = Theme.AccentSoft };
+            var bannerIgnoreRow = new RowPanel { Height = S(38), BackColor = Theme.AccentSoft };
+            bannerIgnoreRow.AddFill(Label(L.T("除外設定に保存されていない変更があります。"), height: 24));
+            bannerIgnoreRow.AddRight(Btn(L.T("変更を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore(showMessage: true)));
+            bannerIgnoreUnsaved.Body.BackColor = Theme.AccentSoft;
+            bannerIgnoreUnsaved.Add(bannerIgnoreRow);
+            bannerIgnoreUnsaved.Visible = _ignoreDirty;
+            page.Controls.Add(bannerIgnoreUnsaved);
+
             var add = new Card(L.T("除外を追加"));
             cmbIgnoreKind = Combo(IgnoreKindLabels.Select(L.T), 150);
             inIgnore = new ModernInput { Height = S(38) };
@@ -2529,6 +2555,24 @@ namespace FilesBackup
             lblIgnoreHint = Label("", ThemedLabel.Style.Small, 20);
             add.Add(row, row2, lblIgnoreHint);
             page.Controls.Add(add);
+
+            var presets = new Card(L.T("定番プリセット"), L.T("よく使われる除外ルールをまとめて追加します（既にある項目は重複して追加しません）"));
+            var presetRow = new RowPanel { Height = S(40), BackColor = Theme.Card };
+            foreach (var preset in IgnorePresets.All)
+            {
+                var p = preset;
+                presetRow.AddLeft(Btn(L.T(p.NameJa), Glyph.Add, click: (s, e) => ApplyIgnorePreset(p)));
+            }
+            lblPresetStatus = Label("", ThemedLabel.Style.Small, 20);
+            presets.Add(presetRow, lblPresetStatus);
+            page.Controls.Add(presets);
+
+            var testCard = new Card(L.T("パスをテスト"), L.T("任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます（隠し/システム属性・リンクによる除外は判定に含みません）"));
+            inIgnoreTest = new ModernInput { Height = S(38), Placeholder = L.T(@"例: C:\work\app\node_modules\index.js、D:\docs\temp.tmp") };
+            lblIgnoreTestResult = Label(L.T("パスを入力すると判定結果を表示します"), ThemedLabel.Style.Small, 22);
+            inIgnoreTest.ValueChanged += (s, e) => UpdateIgnoreTestResult();
+            testCard.Add(inIgnoreTest, lblIgnoreTestResult);
+            page.Controls.Add(testCard);
 
             cardIgnoreList = new Card(L.T("すべて"));
             lstIgnore = new ListBox
@@ -2552,7 +2596,7 @@ namespace FilesBackup
             EnableIgnoreListDrop(lstIgnore, cardIgnoreList, cardIgnoreList.Body);
             page.Controls.Add(cardIgnoreList);
 
-            btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
+            btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore(showMessage: true));
             btnSaveIgnore.Highlighted = _ignoreDirty;
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveIgnore);
@@ -2588,21 +2632,81 @@ namespace FilesBackup
 
         private void UpdateIgnoreHint()
         {
-            var kind = (IgnoreKind)Math.Max(0, cmbIgnoreKind.SelectedIndex);
+            var kind = (IgnoreRuleKind)Math.Max(0, cmbIgnoreKind.SelectedIndex);
             (lblIgnoreHint.Text, inIgnore.Placeholder) = kind switch
             {
-                IgnoreKind.Path => (L.T("そのファイル、またはそのフォルダと配下すべてを除外します"), L.T(@"例: F:\steam")),
-                IgnoreKind.Extension => (L.T("その拡張子のファイルを除外します"), L.T("例: .tmp")),
-                IgnoreKind.Pattern => (L.T("* は区切り内の任意の文字、** はフォルダをまたぐ任意の文字、? は1文字"), L.T("例: **/Cache/**")),
+                IgnoreRuleKind.Path => (L.T("そのファイル、またはそのフォルダと配下すべてを除外します"), L.T(@"例: F:\steam")),
+                IgnoreRuleKind.Extension => (L.T("その拡張子のファイルを除外します"), L.T("例: .tmp")),
+                IgnoreRuleKind.Pattern => (L.T("* は区切り内の任意の文字、** はフォルダをまたぐ任意の文字、? は1文字"), L.T("例: **/Cache/**")),
                 _ => (L.T("どこにあっても、この名前のフォルダを除外します"), L.T("例: .git、node_modules")),
             };
         }
 
+        private void ApplyIgnorePreset(IgnorePreset preset)
+        {
+            var result = IgnorePresets.ApplyTo(_ignore, preset);
+            if (result.AddedCount == 0)
+            {
+                if (lblPresetStatus != null && !lblPresetStatus.IsDisposed)
+                    lblPresetStatus.Text = L.F("「{0}」の項目はすべて既に追加されています。", L.T(preset.NameJa));
+                return;
+            }
+
+            MarkIgnoreDirty();
+            FillIgnoreList();
+            RefreshSide();
+            UpdateIgnoreTestResult();
+            if (lblPresetStatus != null && !lblPresetStatus.IsDisposed)
+            {
+                lblPresetStatus.Text = result.SkippedCount > 0
+                    ? L.F("「{0}」から {1} 件を追加しました（重複 {2} 件はスキップ）", L.T(preset.NameJa), result.AddedCount, result.SkippedCount)
+                    : L.F("「{0}」から {1} 件を追加しました", L.T(preset.NameJa), result.AddedCount);
+            }
+        }
+
+        private void UpdateIgnoreTestResult()
+        {
+            if (inIgnoreTest == null || inIgnoreTest.IsDisposed || lblIgnoreTestResult == null || lblIgnoreTestResult.IsDisposed)
+                return;
+
+            string input = inIgnoreTest.Value.Trim();
+            if (string.IsNullOrEmpty(input))
+            {
+                lblIgnoreTestResult.OverrideColor = null;
+                lblIgnoreTestResult.ApplyTheme();
+                lblIgnoreTestResult.Text = L.T("パスを入力すると判定結果を表示します");
+                return;
+            }
+
+            _ignoreTestMatcher ??= new IgnoreMatcher(IgnorePresets.FromEntries(_ignore));
+            var match = _ignoreTestMatcher.TestPath(input, sourceRoots: _tasks.Select(t => t.Source));
+            if (match.IsExcluded)
+            {
+                lblIgnoreTestResult.OverrideColor = Theme.Warning;
+                lblIgnoreTestResult.ApplyTheme();
+                string kind = match.Kind switch
+                {
+                    IgnoreMatchKind.Path => L.T("パス"),
+                    IgnoreMatchKind.Extension => L.T("拡張子"),
+                    IgnoreMatchKind.Pattern => L.T("ワイルドカード"),
+                    IgnoreMatchKind.FolderName => L.T("フォルダ名"),
+                    _ => L.T("強制除外"),
+                };
+                lblIgnoreTestResult.Text = L.F("除外される（一致したルール: {0}「{1}」）", kind, match.MatchedRule);
+            }
+            else
+            {
+                lblIgnoreTestResult.OverrideColor = Theme.Success;
+                lblIgnoreTestResult.ApplyTheme();
+                lblIgnoreTestResult.Text = L.T("対象になる（どの除外ルールにも一致しません）");
+            }
+        }
+
         private void FillIgnoreList()
         {
-            IEnumerable<IgnoreItem> items = _ignore;
+            IEnumerable<IgnoreRuleEntry> items = _ignore;
             string title = L.T("すべて");
-            if (Enum.TryParse<IgnoreKind>(_sideKey, out var kind))
+            if (Enum.TryParse<IgnoreRuleKind>(_sideKey, out var kind))
             {
                 items = items.Where(x => x.Kind == kind);
                 title = L.T(IgnoreKindLabels[(int)kind]);
@@ -2620,7 +2724,7 @@ namespace FilesBackup
         {
             var g = e.Graphics;
             using (var back = new SolidBrush(Theme.Card)) g.FillRectangle(back, e.Bounds);
-            if (e.Index < 0 || lstIgnore.Items[e.Index] is not IgnoreItem item) return;
+            if (e.Index < 0 || lstIgnore.Items[e.Index] is not IgnoreRuleEntry item) return;
 
             var rowRect = new RectangleF(e.Bounds.X + 0.5f, e.Bounds.Y + S(2) + 0.5f, e.Bounds.Width - S(4) - 1, e.Bounds.Height - S(4) - 1);
             if ((e.State & DrawItemState.Selected) != 0)
@@ -2628,9 +2732,9 @@ namespace FilesBackup
 
             string glyph = item.Kind switch
             {
-                IgnoreKind.Path => Glyph.Folder,
-                IgnoreKind.Extension => Glyph.Tag,
-                IgnoreKind.Pattern => Glyph.CheckList,
+                IgnoreRuleKind.Path => Glyph.Folder,
+                IgnoreRuleKind.Extension => Glyph.Tag,
+                IgnoreRuleKind.Pattern => Glyph.CheckList,
                 _ => Glyph.Document,
             };
             Theme.DrawGlyph(g, glyph, 11.5f, Theme.Text, new Rectangle(e.Bounds.X + S(10), e.Bounds.Y, S(24), e.Bounds.Height));
@@ -2648,12 +2752,12 @@ namespace FilesBackup
         private void AddIgnoreFromInput()
         {
             string value = inIgnore.Value.Trim();
-            var kind = (IgnoreKind)Math.Max(0, cmbIgnoreKind.SelectedIndex);
+            var kind = (IgnoreRuleKind)Math.Max(0, cmbIgnoreKind.SelectedIndex);
             if (string.IsNullOrEmpty(value)) return;
 
             switch (kind)
             {
-                case IgnoreKind.Extension:
+                case IgnoreRuleKind.Extension:
                     if (value.IndexOfAny(new[] { '\\', '/', '*', '?', ':' }) >= 0 && !IgnoreConfig.IsExtension(value))
                     {
                         MessageBox.Show(L.T("拡張子を入力してください（例 .tmp）"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2663,12 +2767,12 @@ namespace FilesBackup
                     if (value.IndexOf('.', 1) >= 0)
                     {
                         // ".tar.gz" のような複合拡張子は、保存時と同じくワイルドカード（*.tar.gz）として追加する
-                        kind = IgnoreKind.Pattern;
+                        kind = IgnoreRuleKind.Pattern;
                         value = "*" + value;
                     }
                     break;
 
-                case IgnoreKind.Pattern:
+                case IgnoreRuleKind.Pattern:
                     if (!IgnoreConfig.IsPattern(value))
                     {
                         MessageBox.Show(L.T("* または ? を含むパターンを入力してください（例 **/Cache/**、F:\\work\\*.bak）"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2676,12 +2780,12 @@ namespace FilesBackup
                     }
                     if (IgnoreConfig.IsExtension(value))
                     {
-                        kind = IgnoreKind.Extension;   // "*.tmp" は拡張子として扱う
+                        kind = IgnoreRuleKind.Extension;   // "*.tmp" は拡張子として扱う
                         value = IgnoreConfig.NormalizeExtension(value);
                     }
                     break;
 
-                case IgnoreKind.FolderName:
+                case IgnoreRuleKind.FolderName:
                     value = value.Trim('\\', '/');
                     if (value.IndexOfAny(new[] { '\\', '/', '*', '?', ':' }) >= 0)
                     {
@@ -2699,11 +2803,11 @@ namespace FilesBackup
                     break;
             }
 
-            if (AddIgnoreItem(new IgnoreItem(kind, value)))
+            if (AddIgnoreItem(new IgnoreRuleEntry(kind, value)))
                 inIgnore.Value = "";
         }
 
-        private bool AddIgnoreItem(IgnoreItem item)
+        private bool AddIgnoreItem(IgnoreRuleEntry item)
         {
             if (_ignore.Any(x => x.Kind == item.Kind && string.Equals(x.Value, item.Value, StringComparison.OrdinalIgnoreCase)))
             {
@@ -2715,6 +2819,7 @@ namespace FilesBackup
             MarkIgnoreDirty();
             FillIgnoreList();
             RefreshSide();
+            UpdateIgnoreTestResult();
             return true;
         }
 
@@ -2722,19 +2827,19 @@ namespace FilesBackup
         {
             using var dlg = new OpenFileDialog();
             if (dlg.ShowDialog(this) == DialogResult.OK)
-                AddIgnoreItem(new IgnoreItem(IgnoreKind.Path, dlg.FileName));
+                AddIgnoreItem(new IgnoreRuleEntry(IgnoreRuleKind.Path, dlg.FileName));
         }
 
         private void PickIgnoreFolder()
         {
             using var dlg = new FolderBrowserDialog();
             if (dlg.ShowDialog(this) == DialogResult.OK)
-                AddIgnoreItem(new IgnoreItem(IgnoreKind.Path, dlg.SelectedPath));
+                AddIgnoreItem(new IgnoreRuleEntry(IgnoreRuleKind.Path, dlg.SelectedPath));
         }
 
         private void RemoveSelectedIgnore()
         {
-            var selected = lstIgnore.SelectedItems.OfType<IgnoreItem>().ToList();
+            var selected = lstIgnore.SelectedItems.OfType<IgnoreRuleEntry>().ToList();
             if (selected.Count == 0)
             {
                 MessageBox.Show(L.T("削除する項目を選択してください。"), "FilesBackup", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -2744,34 +2849,36 @@ namespace FilesBackup
             MarkIgnoreDirty();
             FillIgnoreList();
             RefreshSide();
+            UpdateIgnoreTestResult();
         }
 
         private void MarkIgnoreDirty()
         {
             _ignoreDirty = true;
-            btnSaveIgnore.Highlighted = true;
+            _ignoreTestMatcher = null;
+            if (bannerIgnoreUnsaved != null && !bannerIgnoreUnsaved.IsDisposed) bannerIgnoreUnsaved.Visible = true;
+            if (btnSaveIgnore != null && !btnSaveIgnore.IsDisposed) btnSaveIgnore.Highlighted = true;
         }
 
-        private void SaveIgnore()
+        private bool SaveIgnore(bool showMessage = true)
         {
-            var config = new IgnoreConfig
-            {
-                Paths = _ignore.Where(x => x.Kind == IgnoreKind.Path).Select(x => x.Value).ToList(),
-                Extensions = _ignore.Where(x => x.Kind == IgnoreKind.Extension).Select(x => x.Value).ToList(),
-                Patterns = _ignore.Where(x => x.Kind == IgnoreKind.Pattern).Select(x => x.Value).ToList(),
-                FolderNames = _ignore.Where(x => x.Kind == IgnoreKind.FolderName).Select(x => x.Value).ToList(),
-            };
+            var config = IgnorePresets.FromEntries(_ignore);
 
             try
             {
                 ConfigStore.SaveIgnore(config);
                 _ignoreDirty = false;
-                btnSaveIgnore.Highlighted = false;
-                MessageBox.Show(L.T("除外設定を保存しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (bannerIgnoreUnsaved != null && !bannerIgnoreUnsaved.IsDisposed) bannerIgnoreUnsaved.Visible = false;
+                if (btnSaveIgnore != null && !btnSaveIgnore.IsDisposed) btnSaveIgnore.Highlighted = false;
+                if (_page == "ignore") RefreshSide();
+                if (showMessage)
+                    MessageBox.Show(L.T("除外設定を保存しました。"), L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return true;
             }
             catch (Exception ex)
             {
                 ShowSaveError(L.T("除外設定の保存に失敗しました"), ex);
+                return false;
             }
         }
 

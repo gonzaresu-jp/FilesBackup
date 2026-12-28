@@ -38,11 +38,6 @@ namespace FilesBackup.Services
         private static readonly TimeSpan TimestampTolerance = TimeSpan.FromSeconds(2);   // NAS/FAT の時刻精度差を吸収
         private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(200);
 
-        // 各ドライブ直下で常に除外するもの（システムが使用中でコピーできない・コピーしても意味がない）
-        private static readonly string[] ForcedRootFolders = { "System Volume Information", "$RECYCLE.BIN" };
-        private static readonly string[] ForcedRootFiles = { "pagefile.sys", "hiberfil.sys", "swapfile.sys", "DumpStack.log.tmp", "DumpStack.log" };
-        private static readonly HashSet<string> ForcedRootNames = new(ForcedRootFolders.Concat(ForcedRootFiles), StringComparer.OrdinalIgnoreCase);
-
         /// <summary>世代管理で前の版を残すフォルダ（コピー先の直下）。コピー元にあってもコピーせず、ミラーでも消さない</summary>
         public const string VersionsFolderName = ".FilesBackup-versions";
         /// <summary>無効な設定を全体実行・自動実行でスキップしたときの TaskResult.Status</summary>
@@ -94,14 +89,8 @@ namespace FilesBackup.Services
         private volatile bool _connectionLost;
         private int _reconnects;
 
-        // 除外ルール（ApplyIgnore で組み立てる）
-        private IgnoreConfig _ignore = new();
-        private HashSet<string> _ignorePathSet = new(StringComparer.OrdinalIgnoreCase);
-        private List<string> _ignorePathList = new();
-        private HashSet<string> _ignoreExtensions = new(StringComparer.OrdinalIgnoreCase);
-        private HashSet<string> _ignoreFolderNames = new(StringComparer.OrdinalIgnoreCase);
-        private List<Regex> _ignoreGlobs = new();          // 絶対パスのワイルドカード（フルパスと比べる）
-        private List<Regex> _ignoreRelativeGlobs = new();  // 相対のワイルドカード（コピー元・コピー先からの相対パスと比べる）
+        // 除外ルール（ApplyIgnore で組み立てる。本番判定とテスト画面で共通の IgnoreMatcher を使う）
+        private IgnoreMatcher _matcher = IgnoreMatcher.Empty;
 
         // 相対のワイルドカードを比べる基準（実行中の設定のコピー元・コピー先。null ならフルパスと比べる）
         private string? _globSrcRoot;
@@ -109,7 +98,7 @@ namespace FilesBackup.Services
 
         public List<BackupTask> Tasks { get; set; } = new();
         public BackupOptions Options { get; set; } = new();
-        public IgnoreConfig Ignore => _ignore;
+        public IgnoreConfig Ignore => _matcher.Config;
 
         /// <summary>
         /// 開始時にネットワークドライブへ接続できない場合に待つ時間。
@@ -161,45 +150,7 @@ namespace FilesBackup.Services
 
         public void ApplyIgnore(IgnoreConfig config)
         {
-            _ignore = config.Normalize();
-
-            var paths = new List<string>();
-            foreach (var p in _ignore.Paths)
-            {
-                // ネットワークドライブは UNC パスでも一致するよう、両方の形で持つ
-                // （行き先を決められない文字は、除外が外れないよう、ありうる場所をすべて除外する）
-                try { paths.AddRange(PossibleNormalizedPaths(p)); } catch { /* 不正なパスは無視 */ }
-                try { paths.Add(Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); } catch { }
-            }
-
-            foreach (var drive in SafeReadyDrives())
-            {
-                foreach (var name in ForcedRootFolders.Concat(ForcedRootFiles))
-                    paths.Add(NormalizePath(Path.Combine(drive, name)));
-            }
-
-            _ignorePathList = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            _ignorePathSet = new HashSet<string>(_ignorePathList, StringComparer.OrdinalIgnoreCase);
-            _ignoreExtensions = new HashSet<string>(_ignore.Extensions, StringComparer.OrdinalIgnoreCase);
-            _ignoreFolderNames = new HashSet<string>(_ignore.FolderNames, StringComparer.OrdinalIgnoreCase);
-            // "/" を含む相対のワイルドカード（Cache/**・build/*.o）だけを、コピー元・コピー先からの相対パスと比べる。
-            // それ以外（絶対パス・**/ で始まるもの・名前だけのもの）は、これまでどおりフルパスと比べる
-            _ignoreGlobs = _ignore.Patterns.Where(p => !IsRelativePathGlob(p)).Select(GlobToRegex).ToList();
-            _ignoreRelativeGlobs = _ignore.Patterns.Where(IsRelativePathGlob).Select(GlobToRegex).ToList();
-        }
-
-        private static IEnumerable<string> SafeReadyDrives()
-        {
-            var roots = new List<string>();
-            try
-            {
-                foreach (var d in DriveInfo.GetDrives())
-                {
-                    try { if (d.IsReady) roots.Add(d.RootDirectory.FullName); } catch { }
-                }
-            }
-            catch { }
-            return roots;
+            _matcher = new IgnoreMatcher(config);
         }
 
         // ================= 事前チェック =================
@@ -688,28 +639,32 @@ namespace FilesBackup.Services
             // 割り当てが見えているネットワークドライブを覚えておく（管理者権限のタスクで UNC パスに読み替えるため）
             NetworkPaths.Remember();
 
-            var mirrorConflicts = FindMirrorConflicts(Tasks, Options, out var mirrorBlocked);
-            foreach (var m in mirrorConflicts)
-                Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
-
-            var initialVersionPolicies = ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
-            var loggedVersionConflicts = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var m in versionConflicts)
-            {
-                if (loggedVersionConflicts.Add(m))
-                    Logger.Warn(m);
-            }
-
-            var estimates = EstimateScanCounts();
-
-            _runToken = ct;
-            _shadow = Options.UseShadowCopy && AppEdition.CanUseShadowCopy && !dryRun ? new ShadowCopySet() : null;
-            _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
-            if (_limiter != null)
-                Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
+            // 実行開始時点のネットワークドライブ割り当てを除外マッチャーに保存する（途中で割り当てが外れても保護を弱めない）
+            var baseMatcher = _matcher;
+            _matcher = baseMatcher.WithCapturedMappedRoots();
 
             try
             {
+                var mirrorConflicts = FindMirrorConflicts(Tasks, Options, out var mirrorBlocked);
+                foreach (var m in mirrorConflicts)
+                    Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
+
+                var initialVersionPolicies = ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+                var loggedVersionConflicts = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var m in versionConflicts)
+                {
+                    if (loggedVersionConflicts.Add(m))
+                        Logger.Warn(m);
+                }
+
+                var estimates = EstimateScanCounts();
+
+                _runToken = ct;
+                _shadow = Options.UseShadowCopy && AppEdition.CanUseShadowCopy && !dryRun ? new ShadowCopySet() : null;
+                _limiter = Options.MaxBytesPerSecond > 0 && !dryRun ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+                if (_limiter != null)
+                    Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
+
                 var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex);
                 var targetIndices = selection.Targets.Select(x => x.Index).ToHashSet();
                 var skippedDisabled = selection.SkippedDisabled.Select(x => x.Index).ToHashSet();
@@ -772,6 +727,7 @@ namespace FilesBackup.Services
             }
             finally
             {
+                _matcher = baseMatcher;
                 _shadow?.Dispose();
                 _shadow = null;
                 _limiter = null;
@@ -802,12 +758,15 @@ namespace FilesBackup.Services
             var outcomes = new List<ArchiveService.ArchiveOutcome>();
             var progress = status == null ? null : new Progress<BackupProgress>(p => status.Report(p.Current));
             _limiter = Options.MaxBytesPerSecond > 0 ? new RateLimiter(Options.MaxBytesPerSecond) : null;
+            var baseMatcher = _matcher;
+            _matcher = baseMatcher.WithCapturedMappedRoots();
             try
             {
                 RunArchives(archive, result, progress, ct, force: true, outcomes);
             }
             finally
             {
+                _matcher = baseMatcher;
                 _limiter = null;
             }
             return outcomes;
@@ -845,7 +804,7 @@ namespace FilesBackup.Services
 
                     // コピー元自体が除外設定に含まれていれば作らない（通常のバックアップと同じ）
                     string srcNormalized = NormalizePath(task.Source);
-                    if (_ignorePathList.Any(p => IsSameOrInsideNormalized(srcNormalized, p)))
+                    if (_matcher.IsPathOrAncestorExcluded(srcNormalized))
                     {
                         tr.Status = "スキップ";
                         tr.Message = L.T("コピー元が除外設定に含まれています");
@@ -1070,7 +1029,7 @@ namespace FilesBackup.Services
                 return;
             }
 
-            if (_ignorePathList.Any(p => IsSameOrInsideNormalized(NormalizePath(src), p)))
+            if (_matcher.IsPathOrAncestorExcluded(NormalizePath(src)))
             {
                 tr.Status = "スキップ";
                 tr.Message = L.T("コピー元が除外設定に含まれています");
@@ -2582,20 +2541,6 @@ namespace FilesBackup.Services
             return map;
         }
 
-        /// <summary>ドライブ（共有）の直下にあるか</summary>
-        private static bool IsAtVolumeRoot(string fullPath)
-        {
-            string? parent = Path.GetDirectoryName(fullPath);
-            string? root = Path.GetPathRoot(fullPath);
-            return parent != null && root != null &&
-                   parent.TrimEnd('\\').Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>常に除外する項目か（各ドライブ直下の pagefile.sys など、このアプリの版フォルダ）</summary>
-        private static bool IsAlwaysExcluded(FileSystemInfo item) =>
-            item.Name.Equals(VersionsFolderName, StringComparison.OrdinalIgnoreCase) ||
-            (ForcedRootNames.Contains(item.Name) && IsAtVolumeRoot(item.FullName));
-
         // ================= ミラー =================
 
         // コピー先にだけあるフォルダの中身を削除対象として集める（リンク先や除外対象には入らない）
@@ -2692,30 +2637,16 @@ namespace FilesBackup.Services
 
             if (IsLink(dstItem))
                 return true;    // リンクの先は絶対に消さない（クラウドのファイルなど、リンクではないリパースポイントは対象）
-            if (IsAlwaysExcluded(dstItem))
-                return true;    // 前の版のフォルダ、ドライブ直下のシステムファイル
             if (Options.SkipHiddenAndSystem && (attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
                 return true;
-            if (_ignorePathSet.Contains(dstItem.FullName) || _ignorePathSet.Contains(srcEquivalent))
-                return true;
-            if (isDirectory && _ignoreFolderNames.Contains(dstItem.Name))
-                return true;
-            if (!isDirectory && _ignoreExtensions.Contains(Path.GetExtension(dstItem.Name)))
-                return true;
-            if (MatchesGlob(srcEquivalent, _globSrcRoot) || MatchesGlob(dstItem.FullName, _globDstRoot))
-                return true;
-            return false;
+            return _matcher.IsExcludedForMirror(dstItem.FullName, dstItem.Name, srcEquivalent, isDirectory, _globSrcRoot, _globDstRoot);
         }
 
         // ================= 除外判定 =================
 
         private bool IsFileExcluded(FileInfo file, Counters c)
         {
-            if (_ignoreExtensions.Count > 0 && _ignoreExtensions.Contains(file.Extension))
-                return true;
-            if (_ignorePathSet.Contains(file.FullName))
-                return true;
-            if (IsAlwaysExcluded(file))
+            if (_matcher.MatchesFileBeforeAttributes(file.FullName, file.Name, file.Extension))
                 return true;
 
             var attrs = file.Attributes;
@@ -2727,16 +2658,14 @@ namespace FilesBackup.Services
                 return true;
             }
 
-            if (MatchesGlob(file.FullName, _globSrcRoot))
+            if (_matcher.TryMatchGlob(file.FullName, _globSrcRoot, out _))
                 return true;
             return false;
         }
 
         private bool IsDirExcluded(DirectoryInfo dir, Counters c, bool log = true)
         {
-            if (_ignorePathSet.Contains(dir.FullName) || _ignoreFolderNames.Contains(dir.Name))
-                return true;
-            if (IsAlwaysExcluded(dir))
+            if (_matcher.MatchesDirectoryBeforeAttributes(dir.FullName, dir.Name))
                 return true;
 
             var attrs = dir.Attributes;
@@ -2749,94 +2678,12 @@ namespace FilesBackup.Services
                 return true;
             }
 
-            if (MatchesGlob(dir.FullName, _globSrcRoot))
+            if (_matcher.TryMatchGlob(dir.FullName, _globSrcRoot, out _))
                 return true;
             return false;
         }
 
-        /// <summary>
-        /// ワイルドカードに一致するか。絶対パスのワイルドカードはフルパスと、相対のワイルドカードは root（コピー元・コピー先）
-        /// からの相対パスと比べる（コピー元より上のフォルダの名前に一致して、コピー元ごと除外しないように）
-        /// </summary>
-        private bool MatchesGlob(string fullPath, string? root)
-        {
-            if (_ignoreGlobs.Count > 0)
-            {
-                string normalized = fullPath.Replace('\\', '/');
-                if (_ignoreGlobs.Any(rx => rx.IsMatch(normalized)))
-                    return true;
-            }
-            if (_ignoreRelativeGlobs.Count == 0)
-                return false;
-
-            string relative = fullPath;
-            if (root != null)
-            {
-                string r = root.TrimEnd('\\', '/');
-                if (fullPath.Length > r.Length + 1 && fullPath.StartsWith(r, StringComparison.OrdinalIgnoreCase) &&
-                    (fullPath[r.Length] == '\\' || fullPath[r.Length] == '/'))
-                    relative = fullPath.Substring(r.Length + 1);
-            }
-            relative = relative.Replace('\\', '/');
-            return _ignoreRelativeGlobs.Any(rx => rx.IsMatch(relative));
-        }
-
-        /// <summary>"/" を含む相対のワイルドカード（Cache/**、build/*.o。**/ で始まるものは除く）か</summary>
-        private static bool IsRelativePathGlob(string glob)
-        {
-            string g = glob.Replace('\\', '/').TrimStart('/');
-            return !IsRootedGlob(glob) && g.Contains('/') && !g.StartsWith("**", StringComparison.Ordinal);
-        }
-
-        /// <summary>絶対パスのワイルドカード（F:\work\*.bak、\\server\share\**）か</summary>
-        private static bool IsRootedGlob(string glob)
-        {
-            string g = glob.Replace('\\', '/');
-            return g.StartsWith("//", StringComparison.Ordinal) ||
-                   (g.Length >= 3 && char.IsAsciiLetter(g[0]) && g[1] == ':' && g[2] == '/');
-        }
-
-        // ワイルドカードを正規表現に変換（* は区切り内、** は区切りをまたぐ、? は1文字）
-        private static Regex GlobToRegex(string glob)
-        {
-            string g = glob.Replace('\\', '/');
-            // 絶対パスのパターン（F:/work/*.bak、//server/share/**）は先頭から比べる。
-            // それ以外（*.tar.gz、Cache/**、build/*.o など）は相対パスのどの深さのフォルダにも一致させる
-            bool rooted = IsRootedGlob(glob);
-            if (!rooted) g = g.TrimStart('/');
-            var sb = new StringBuilder(rooted ? "^" : "^(?:.*/)?");
-
-            for (int i = 0; i < g.Length; i++)
-            {
-                char ch = g[i];
-                if (ch == '*' && i + 1 < g.Length && g[i + 1] == '*')
-                {
-                    if (i + 2 < g.Length && g[i + 2] == '/')
-                    {
-                        sb.Append("(?:.*/)?");          // "**/" は 0 個以上のフォルダ
-                        i += 2;
-                    }
-                    else if (i + 2 == g.Length && sb.Length > 0 && sb[sb.Length - 1] == '/')
-                    {
-                        sb.Length--;
-                        sb.Append("(?:/.*)?");          // 末尾の "/**" はそのフォルダ自身と配下すべて
-                        i++;
-                    }
-                    else
-                    {
-                        sb.Append(".*");
-                        i++;
-                    }
-                }
-                else if (ch == '*') sb.Append("[^/]*");
-                else if (ch == '?') sb.Append("[^/]");
-                else sb.Append(Regex.Escape(ch.ToString()));
-            }
-
-            sb.Append('$');
-            // バックトラックしない方式で照合する（"**a**a**…" のようなパターンでも、パスの長さに比例する時間で終わる）
-            return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-        }
+        private static Regex GlobToRegex(string glob) => IgnoreMatcher.GlobToRegex(glob);
 
         // ================= 補助 =================
 

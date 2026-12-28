@@ -37,6 +37,8 @@
     <Compile Include="Program.DropAndDiskSpace.cs" />
     <Compile Include="Program.ProgressAndPermission.cs" />
     <Compile Include="Program.ResultDetail.cs" />
+    <Compile Include="Program.IgnoreGuardAndPresets.cs" />
+    <Compile Include="Program.RestoreBrowser.cs" />
   </ItemGroup>
 
 </Project>

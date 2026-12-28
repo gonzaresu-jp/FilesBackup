@@ -147,6 +147,12 @@ internal static partial class Program
             ("#73 履歴詳細・結果：除外フォルダ追加の判定と二重追加防止", ResultDetailExclusionAddition),
             ("#73 回帰(B1)：コピー元自体・設定単位エラーを除外候補にしない", ResultDetailB1SourceExclusionSafety),
             ("#73 回帰(B2/NB2)：括弧・ハイフン含むパス抽出と途中切断分類", ResultDetailB2PathDelimiters),
+            ("#71 未保存変更の実行前確認（タスク・除外・スケジュール）", UnsavedRunGuard),
+            ("#71 除外設定の定番プリセットと重複排除", IgnorePresetsApplyAndDedup),
+            ("#71 除外マッチャーのパス一致テスト（本番と共通ロジック）", IgnoreMatcherTestPath),
+            ("#71 除外マッチャー回帰：ミラー保護・世代フォルダコピー元・ドライブ直下テスト", IgnoreMatcherRegressions),
+            ("#72 復元画面のフィルタ・ソート純粋関数", RestoreFilterAndSortPure),
+            ("#72 復元画面の配下検索・上限・キャンセル・世代変更ファイル一覧", RestoreSearchAndVersionFlat),
         };
 
         foreach (var (name, body) in tests)
@@ -2051,9 +2057,13 @@ internal static partial class Program
     private static void ForcedExcludes()
     {
         var m = M(Array.Empty<(string, string)>());
-        var set = (HashSet<string>)typeof(BackupManager).GetField("_ignorePathSet", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(m)!;
+        var matcher = (IgnoreMatcher)typeof(BackupManager).GetField("_matcher", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(m)!;
         string sysRoot = Path.GetPathRoot(Environment.SystemDirectory)!;
-        Check(set.Contains(Path.Combine(sysRoot, "pagefile.sys")) && set.Contains(Path.Combine(sysRoot, "System Volume Information")),
+        string pagefile = Path.Combine(sysRoot, "pagefile.sys");
+        string svi = Path.Combine(sysRoot, "System Volume Information");
+        Check(matcher.MatchesFileBeforeAttributes(pagefile, "pagefile.sys", ".sys") &&
+              matcher.MatchesDirectoryBeforeAttributes(svi, "System Volume Information") &&
+              matcher.IsPathOrAncestorExcluded(svi),
             "各ドライブ直下の pagefile.sys・System Volume Information を除外");
     }
 

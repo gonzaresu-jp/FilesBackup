@@ -98,6 +98,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 | Folder name | `.git`, `node_modules` | Folders with that name, wherever they are |
 
 - You can drag and drop files and folders from Explorer onto the exclusions list to add them.
+- **Common presets** (Dev projects, Temp & cache, Logs & dumps) let you add typical exclusion rules at once without duplicates.
+- **Test a path**: enter any file or folder path to immediately see whether it is excluded and which rule matches, including unsaved edits.
+- Unsaved changes to Exclusions or Schedule display an unsaved banner and sidebar indicator, and prompt to save before starting a backup or preview.
 - **Exclude hidden/system files and folders** (optional).
 - **Junctions and symbolic links are not followed by default** (you can choose to follow them).
 - `System Volume Information`, `$RECYCLE.BIN`, `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` at the root of each drive are always excluded.
@@ -203,6 +206,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Choose Restore on the left, then pick the backup (job) to restore from.
 - Under **Point in time**, choose the current backup or a previous version kept by versioning ("Versions before …"), then browse the folders and select files and folders (multiple selection is supported).
+- **Search and filter**: filter the current folder immediately as you type, or turn on **Include subfolders** to search recursively (with a result limit notice and a stop button).
+- **Column sorting**: click the **Name**, **Modified**, **Size**, or **Type** column header to sort ascending or descending (folders stay grouped first).
+- **Show changed files directly**: when a previous version snapshot is selected, you can list all changed files directly without navigating through empty intermediate folders (turn it off to browse the folder tree).
 - **Restore to original location**: restores to the same place in the source. If a file with the same name exists, it is not overwritten; the existing file is renamed to `name (before restore <date-time>).ext` and kept, and the restored file is placed under the original name.
 - **Restore to another folder**: restores into the folder you choose, keeping the same structure (restoring a folder restores everything in it).
 - **Versions of this file**: lists the current backup and the previous versions of the selected file, and restores the one you choose.

@@ -469,6 +469,11 @@ namespace FilesBackup
                 status.Text = L.T("保存されていない設定の変更があります。先に「バックアップ」で保存してください");
                 return;
             }
+            if (_ignoreDirty)
+            {
+                status.Text = L.T("保存されていない除外設定の変更があります。先に「除外設定」で保存してください");
+                return;
+            }
 
             var cfg = ConfigStore.LoadArchive();
             if (string.IsNullOrWhiteSpace(cfg.Folder) || string.IsNullOrEmpty(cfg.PasswordProtected))
@@ -523,19 +528,76 @@ namespace FilesBackup
         // ================================================================
 
         private ComboBox cmbRestoreSnapshot = null!;
+        private ModernInput inRestoreSearch = null!;
+        private ToggleSwitch tglRestoreRecursive = null!, tglRestoreFlatVersion = null!;
+        private RowPanel rowRestoreVersionMode = null!;
+        private ModernButton btnRestoreSearchCancel = null!;
         private ListView lvRestore = null!;
         private ThemedLabel lblRestorePath = null!, lblRestoreStatus = null!;
         private ModernButton btnRestoreOriginal = null!, btnRestoreElsewhere = null!, btnRestoreVersions = null!, btnRestoreCancel = null!;
+        private enum RestoreSearchMode { None, CurrentDir, Recursive, FlatVersion }
+
         private List<RestoreService.Snapshot> _snapshots = new();
+        private List<RestoreEntry> _restoreAllEntries = new();
+        private List<RestoreEntry>? _restoreSearchEntries;
+        private RestoreSearchMode _restoreSearchMode = RestoreSearchMode.None;
+        private bool _restoreDirLimitReached, _restoreSearchLimitReached;
+        private int _restoreDirInaccessible, _restoreSearchInaccessible;
+        private bool _restoreDirLoading;
+        private bool _restoreFlatVersionMode = true;
+        private bool _restoreIsVersionSnapshot;
+        private RestoreSortColumn _restoreSortColumn = RestoreSortColumn.Name;
+        private bool _restoreSortAscending = true;
         private int _restoreTask = -1;                          // 左の一覧で選んでいる設定の番号
         private RestoreService.RestoreTarget? _restoreTarget;   // 一覧を読み込んだ設定（戻す直前に今の設定と照らし合わせる）
         private string _restoreDir = "";
         private string _restoreListRoot = "";                   // 今、一覧に出している項目の時点のフォルダ
         private string _restoreDirRoot = "";                    // 開いている（読み込み中を含む）フォルダの時点のフォルダ
-        private int _restoreGen, _restoreDirGen;                // 読み込みのたびに増やし、古い読み込みの結果を捨てる
-        private CancellationTokenSource? _restoreCts;
+        private int _restoreGen, _restoreDirGen, _restoreSearchGen; // 読み込み・検索のたびに増やし、古い結果を捨てる
+        private CancellationTokenSource? _restoreCts, _restoreDirCts, _restoreSearchCts;
+        private System.Windows.Forms.Timer? _restoreSearchDebounce, _restoreFilterDebounce;
         private bool _restoring;
         private const int MaxRestoreListItems = 20_000;
+        private const int RestoreFilterDebounceThreshold = 200;
+
+        private void DisposeRestoreBrowserResources()
+        {
+            _restoreSearchDebounce?.Stop();
+            _restoreSearchDebounce?.Dispose();
+            _restoreSearchDebounce = null;
+            _restoreFilterDebounce?.Stop();
+            _restoreFilterDebounce?.Dispose();
+            _restoreFilterDebounce = null;
+            CancelRestoreDirLoad();
+            CancelRestoreSearch();
+        }
+
+        private void CancelRestoreDirLoad()
+        {
+            var cts = _restoreDirCts;
+            _restoreDirCts = null;
+            _restoreDirLoading = false;
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+            }
+        }
+
+        private void CancelRestoreSearch()
+        {
+            var cts = _restoreSearchCts;
+            _restoreSearchCts = null;
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+            }
+        }
+
+        private void CancelRestoreSearchOrDirLoad()
+        {
+            if (_restoreSearchCts != null) CancelRestoreSearch();
+            else CancelRestoreDirLoad();
+        }
 
         /// <summary>復元画面の部品が使えるか（トレイに隠して画面を捨てた後や、作り直した後の古い読み込みでは使わない）</summary>
         private bool RestoreUiAlive =>
@@ -549,9 +611,22 @@ namespace FilesBackup
         {
             _restoreGen++;
             _restoreDirGen++;
+            _restoreSearchGen++;
+            CancelRestoreDirLoad();
+            CancelRestoreSearch();
+            _restoreSearchDebounce?.Stop();
+            _restoreFilterDebounce?.Stop();
             _restoreTask = -1;
             _restoreTarget = null;
             _snapshots = new();
+            _restoreAllEntries = new();
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
+            _restoreDirLimitReached = false;
+            _restoreSearchLimitReached = false;
+            _restoreDirInaccessible = 0;
+            _restoreSearchInaccessible = 0;
+            _restoreIsVersionSnapshot = false;
             _restoreDir = "";
             _restoreDirRoot = "";
             _restoreListRoot = "";
@@ -564,8 +639,17 @@ namespace FilesBackup
         {
             bool loading = _loading;
             _loading = true;
-            try { cmbRestoreSnapshot.Items.Clear(); }
+            try
+            {
+                cmbRestoreSnapshot.Items.Clear();
+                if (inRestoreSearch != null && !inRestoreSearch.IsDisposed) inRestoreSearch.Value = "";
+                if (rowRestoreVersionMode != null && !rowRestoreVersionMode.IsDisposed) rowRestoreVersionMode.Visible = false;
+                if (btnRestoreSearchCancel != null && !btnRestoreSearchCancel.IsDisposed) btnRestoreSearchCancel.Visible = false;
+            }
             finally { _loading = loading; }
+            _restoreAllEntries = new();
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
             lvRestore.Items.Clear();
             lblRestorePath.Text = "";
             UpdateRestoreButtons();
@@ -576,8 +660,18 @@ namespace FilesBackup
             // 画面を作り直したので、前の画面への読み込みの結果は捨てる
             _restoreGen++;
             _restoreDirGen++;
+            _restoreSearchGen++;
+            DisposeRestoreBrowserResources();
             _restoreTarget = null;
             _snapshots = new();
+            _restoreAllEntries = new();
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
+            _restoreDirLimitReached = false;
+            _restoreSearchLimitReached = false;
+            _restoreDirInaccessible = 0;
+            _restoreSearchInaccessible = 0;
+            _restoreIsVersionSnapshot = false;
             _restoreDir = "";
             _restoreDirRoot = "";
             _restoreListRoot = "";
@@ -590,16 +684,88 @@ namespace FilesBackup
             {
                 if (_loading || cmbRestoreSnapshot.SelectedIndex < 0 || cmbRestoreSnapshot.SelectedIndex >= _snapshots.Count) return;
                 // 前の時点の一覧を残したままにしない（読み込み中に古い項目を開いたり戻したりしないように）
+                CancelRestoreDirLoad();
+                CancelRestoreSearch();
+                _restoreSearchDebounce?.Stop();
+                _restoreFilterDebounce?.Stop();
                 _restoreListRoot = "";
+                _restoreAllEntries = new();
+                _restoreSearchEntries = null;
+                _restoreSearchMode = RestoreSearchMode.None;
+                _restoreDirInaccessible = 0;
+                _restoreSearchInaccessible = 0;
+                _restoreIsVersionSnapshot = cmbRestoreSnapshot.SelectedIndex > 0;
+                if (rowRestoreVersionMode != null && !rowRestoreVersionMode.IsDisposed)
+                    rowRestoreVersionMode.Visible = _restoreIsVersionSnapshot;
+                ClearRestoreSearchInput();
                 lvRestore.Items.Clear();
                 UpdateRestoreButtons();
                 string snapshotRoot = _snapshots[cmbRestoreSnapshot.SelectedIndex].Root;
-                _ = OpenRestoreDirAsync(snapshotRoot, snapshotRoot);
+                if (_restoreIsVersionSnapshot && _restoreFlatVersionMode)
+                    _ = OpenRestoreVersionFlatAsync(snapshotRoot);
+                else
+                    _ = OpenRestoreDirAsync(snapshotRoot, snapshotRoot);
             };
             var top = new RowPanel { Dock = DockStyle.Top, Height = S(44), BackColor = Theme.Surface };
             top.AddLeft(Label(L.T("時点"), width: L.IsEnglish ? 52 : 44)).AddLeft(cmbRestoreSnapshot)
                .AddLeft(Btn(L.T("上のフォルダへ"), Glyph.Up, click: (s, e) => GoRestoreUp()))
                .AddLeft(Btn(L.T("読み込み直す"), Glyph.Refresh, click: async (s, e) => await LoadRestoreTaskAsync(_restoreTask)));
+
+            inRestoreSearch = new ModernInput { Height = S(36), Placeholder = L.T("ファイル・フォルダ名で絞り込み") };
+            tglRestoreRecursive = Toggle(L.T("配下のフォルダも検索"));
+            tglRestoreRecursive.Width = S(L.IsEnglish ? 185 : 205);
+            btnRestoreSearchCancel = Btn(L.T("検索中止"), Glyph.Stop, ButtonKind.Danger, (s, e) => CancelRestoreSearchOrDirLoad());
+            btnRestoreSearchCancel.Visible = false;
+            var searchRow = new RowPanel { Dock = DockStyle.Top, Height = S(42), BackColor = Theme.Surface };
+            searchRow.AddFill(inRestoreSearch).AddRight(btnRestoreSearchCancel).AddRight(tglRestoreRecursive);
+
+            _restoreSearchDebounce = new System.Windows.Forms.Timer { Interval = 250 };
+            _restoreSearchDebounce.Tick += (s, e) =>
+            {
+                _restoreSearchDebounce?.Stop();
+                if (!RestoreUiAlive || _restoreDirLoading || _restoreListRoot.Length == 0) return;
+                string q = inRestoreSearch.Value.Trim();
+                if (NeedsAsyncRestoreSearch(q))
+                    _ = RunRestoreSearchAsync(q, CurrentAsyncSearchMode());
+            };
+            _restoreFilterDebounce = new System.Windows.Forms.Timer { Interval = 150 };
+            _restoreFilterDebounce.Tick += (s, e) =>
+            {
+                _restoreFilterDebounce?.Stop();
+                if (!RestoreUiAlive || _restoreDirLoading || _restoreListRoot.Length == 0) return;
+                RenderRestoreList();
+            };
+            inRestoreSearch.ValueChanged += (s, e) => { if (!_loading) OnRestoreSearchChanged(); };
+            tglRestoreRecursive.CheckedChanged += (s, e) => { if (!_loading) OnRestoreSearchChanged(); };
+
+            tglRestoreFlatVersion = Toggle(L.T("変更ファイル一覧を直接表示"));
+            tglRestoreFlatVersion.Checked = _restoreFlatVersionMode;
+            tglRestoreFlatVersion.Width = S(L.IsEnglish ? 240 : 240);
+            tglRestoreFlatVersion.CheckedChanged += (s, e) =>
+            {
+                if (_loading) return;
+                _restoreFlatVersionMode = tglRestoreFlatVersion.Checked;
+                if (!_restoreIsVersionSnapshot || _restoreDirRoot.Length == 0) return;
+                CancelRestoreDirLoad();
+                CancelRestoreSearch();
+                _restoreSearchDebounce?.Stop();
+                _restoreFilterDebounce?.Stop();
+                _restoreListRoot = "";
+                _restoreAllEntries = new();
+                _restoreSearchEntries = null;
+                _restoreSearchMode = RestoreSearchMode.None;
+                _restoreDirLimitReached = false;
+                _restoreDirInaccessible = 0;
+                _restoreSearchInaccessible = 0;
+                lvRestore.Items.Clear();
+                UpdateRestoreButtons();
+                if (_restoreFlatVersionMode)
+                    _ = OpenRestoreVersionFlatAsync(_restoreDirRoot);
+                else
+                    _ = OpenRestoreDirAsync(_restoreDirRoot, _restoreDirRoot);
+            };
+            rowRestoreVersionMode = new RowPanel { Dock = DockStyle.Top, Height = S(34), BackColor = Theme.Surface, Visible = false };
+            rowRestoreVersionMode.AddLeft(tglRestoreFlatVersion);
 
             lblRestorePath = new ThemedLabel(ThemedLabel.Style.Small) { Dock = DockStyle.Top, Height = S(26) };
 
@@ -612,7 +778,7 @@ namespace FilesBackup
                 FullRowSelect = true,
                 MultiSelect = true,
                 BorderStyle = BorderStyle.None,
-                HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                HeaderStyle = ColumnHeaderStyle.Clickable,
                 BackColor = Theme.Card,
                 ForeColor = Theme.Text,
                 Font = Theme.Body,
@@ -624,15 +790,22 @@ namespace FilesBackup
             lvRestore.Columns.Add(L.T("更新日時"), S(140));
             lvRestore.Columns.Add(L.T("サイズ"), S(90), HorizontalAlignment.Right);
             lvRestore.Columns.Add(L.T("種類"), S(80));
-            lvRestore.DrawColumnHeader += ListView_DrawColumnHeader;
+            lvRestore.DrawColumnHeader += lvRestore_DrawColumnHeader;
             lvRestore.DrawItem += (s, e) => e.DrawDefault = true;
             lvRestore.DrawSubItem += (s, e) => e.DrawDefault = true;
+            lvRestore.ColumnClick += lvRestore_ColumnClick;
             lvRestore.Resize += (s, e) => { if (lvRestore.Columns.Count > 0) lvRestore.Columns[^1].Width = -2; };
             lvRestore.DoubleClick += (s, e) =>
             {
                 // 開くフォルダは、一覧に出している時点のフォルダの中として扱う
-                if (_restoreListRoot.Length > 0 && lvRestore.SelectedItems.Count == 1 && lvRestore.SelectedItems[0].Tag is DirectoryInfo d)
-                    _ = OpenRestoreDirAsync(d.FullName, _restoreListRoot);
+                if (_restoreListRoot.Length > 0 && lvRestore.SelectedItems.Count == 1 &&
+                    lvRestore.SelectedItems[0].Tag is RestoreEntry { IsDirectory: true } d)
+                {
+                    ClearRestoreSearchInput();
+                    _restoreSearchEntries = null;
+                    _restoreSearchMode = RestoreSearchMode.None;
+                    _ = OpenRestoreDirAsync(d.FullPath, _restoreListRoot);
+                }
             };
             lvRestore.SelectedIndexChanged += (s, e) => UpdateRestoreButtons();
             DarkScrollbars(lvRestore);
@@ -653,12 +826,210 @@ namespace FilesBackup
             view.Controls.Add(listHost);
             view.Controls.Add(spacer);
             view.Controls.Add(lblRestorePath);
+            view.Controls.Add(rowRestoreVersionMode);
+            view.Controls.Add(searchRow);
             view.Controls.Add(top);
             view.Controls.Add(header);
             view.Controls.Add(lblRestoreStatus);
             view.Controls.Add(bottom);
             UpdateRestoreButtons();
             return view;
+        }
+
+        private void ClearRestoreSearchInput()
+        {
+            if (inRestoreSearch == null || inRestoreSearch.IsDisposed) return;
+            bool loading = _loading;
+            _loading = true;
+            try { inRestoreSearch.Value = ""; }
+            finally { _loading = loading; }
+        }
+
+        private void lvRestore_DrawColumnHeader(object? sender, DrawListViewColumnHeaderEventArgs e)
+        {
+            using (var brush = new SolidBrush(Theme.Card)) e.Graphics.FillRectangle(brush, e.Bounds);
+            using (var pen = new Pen(Theme.Separator))
+                e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+            bool active = e.ColumnIndex == (int)_restoreSortColumn;
+            bool rightAlign = e.Header?.TextAlign == HorizontalAlignment.Right;
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
+                        (rightAlign ? TextFormatFlags.Right : TextFormatFlags.Left);
+
+            var textRect = Rectangle.Inflate(e.Bounds, -S(6), 0);
+            if (active)
+            {
+                int iconW = S(16);
+                if (rightAlign)
+                {
+                    textRect = new Rectangle(textRect.X, textRect.Y, Math.Max(0, textRect.Width - iconW), textRect.Height);
+                    Theme.DrawGlyph(e.Graphics, _restoreSortAscending ? Glyph.Up : Glyph.Down, 8.5f, Theme.Accent,
+                        new Rectangle(e.Bounds.Right - iconW - S(4), e.Bounds.Y, iconW, e.Bounds.Height));
+                }
+                else
+                {
+                    string title = e.Header?.Text ?? "";
+                    int textW = Math.Min(textRect.Width - iconW, TextRenderer.MeasureText(title, Theme.Small).Width);
+                    textRect = new Rectangle(textRect.X, textRect.Y, Math.Max(0, textRect.Width - iconW), textRect.Height);
+                    Theme.DrawGlyph(e.Graphics, _restoreSortAscending ? Glyph.Up : Glyph.Down, 8.5f, Theme.Accent,
+                        new Rectangle(textRect.X + Math.Max(0, textW) + S(2), e.Bounds.Y, iconW, e.Bounds.Height));
+                }
+            }
+
+            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.Small, textRect, active ? Theme.Text : Theme.TextMuted, flags);
+        }
+
+        private void lvRestore_ColumnClick(object? sender, ColumnClickEventArgs e)
+        {
+            if (e.Column < 0 || e.Column > 3) return;
+            var clicked = (RestoreSortColumn)e.Column;
+            (_restoreSortColumn, _restoreSortAscending) = RestoreBrowser.NextSort(_restoreSortColumn, _restoreSortAscending, clicked);
+            if (!_restoreDirLoading && _restoreListRoot.Length > 0 && _restoreSearchCts == null && _restoreSearchDebounce?.Enabled != true)
+                RenderRestoreList();
+            lvRestore.Invalidate();
+        }
+
+        private bool NeedsAsyncRestoreSearch(string query)
+        {
+            if (query.Length == 0) return false;
+            bool inFlatVersion = _restoreIsVersionSnapshot && _restoreFlatVersionMode;
+            if (inFlatVersion) return _restoreDirLimitReached;
+            if (tglRestoreRecursive.Checked) return true;
+            return _restoreDirLimitReached;
+        }
+
+        private RestoreSearchMode CurrentAsyncSearchMode()
+        {
+            bool inFlatVersion = _restoreIsVersionSnapshot && _restoreFlatVersionMode;
+            if (inFlatVersion) return RestoreSearchMode.FlatVersion;
+            return tglRestoreRecursive.Checked ? RestoreSearchMode.Recursive : RestoreSearchMode.CurrentDir;
+        }
+
+        private void OnRestoreSearchChanged()
+        {
+            _restoreSearchDebounce?.Stop();
+            _restoreFilterDebounce?.Stop();
+            if (!RestoreUiAlive) return;
+
+            // 検索欄の変更では進行中の検索だけを中止する（フォルダ・変更ファイル一覧の読み込み自体は中止しない）
+            _restoreSearchGen++;
+            CancelRestoreSearch();
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
+            _restoreSearchLimitReached = false;
+            _restoreSearchInaccessible = 0;
+
+            // 読み込み中なら入力を保持したまま完了時の反映に任せる（別フォルダの古い一覧を再描画しない）
+            if (_restoreDirLoading || _restoreListRoot.Length == 0)
+                return;
+
+            btnRestoreSearchCancel.Visible = false;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+
+            string query = inRestoreSearch.Value.Trim();
+            if (NeedsAsyncRestoreSearch(query))
+            {
+                // 配下検索や上限超過フォルダの検索は、連続入力をまとめて非同期実行する
+                _restoreSearchDebounce?.Start();
+                return;
+            }
+
+            if (_restoreAllEntries.Count > RestoreFilterDebounceThreshold && _restoreFilterDebounce != null)
+            {
+                // 件数が多いフォルダの即時フィルタは遅延実行し、1 文字ごとの再構築で UI が止まらないようにする
+                _restoreFilterDebounce.Start();
+                return;
+            }
+
+            RenderRestoreList();
+        }
+
+        private void ApplyRestoreAfterDirLoaded()
+        {
+            string query = inRestoreSearch.Value.Trim();
+            if (NeedsAsyncRestoreSearch(query))
+            {
+                _restoreSearchEntries = null;
+                _restoreSearchMode = RestoreSearchMode.None;
+                _restoreSearchLimitReached = false;
+                _restoreSearchInaccessible = 0;
+                lvRestore.Items.Clear();
+                UpdateRestoreButtons();
+                _ = RunRestoreSearchAsync(query, CurrentAsyncSearchMode());
+                return;
+            }
+
+            RenderRestoreList();
+        }
+
+        private async Task RunRestoreSearchAsync(string query, RestoreSearchMode mode)
+        {
+            if (!RestoreUiAlive || _restoreDirLoading || _restoreListRoot.Length == 0 || _restoreDir.Length == 0 || query.Length == 0) return;
+
+            int loadGen = _restoreGen, dirGen = _restoreDirGen, searchGen = ++_restoreSearchGen;
+            CancelRestoreSearch();
+            using var cts = new CancellationTokenSource();
+            _restoreSearchCts = cts;
+            string searchBase = _restoreDir;
+            string listRoot = _restoreListRoot;
+
+            btnRestoreSearchCancel.Visible = true;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+            SetRestoreStatus(mode switch
+            {
+                RestoreSearchMode.Recursive => L.T("配下のフォルダを検索しています…"),
+                RestoreSearchMode.FlatVersion => L.T("変更ファイルを検索しています…"),
+                _ => L.T("このフォルダを検索しています…"),
+            });
+
+            RestoreListResult? result = null;
+            string? error = null;
+            bool cancelled = false;
+            try
+            {
+                var token = cts.Token;
+                result = mode switch
+                {
+                    RestoreSearchMode.Recursive => await Task.Run(() => RestoreBrowser.SearchRecursive(searchBase, listRoot, query, MaxRestoreListItems, token), token),
+                    RestoreSearchMode.FlatVersion => await Task.Run(() => RestoreBrowser.SearchRecursive(listRoot, listRoot, query, MaxRestoreListItems, token, includeDirectories: false), token),
+                    _ => await Task.Run(() => RestoreBrowser.SearchDirectory(searchBase, listRoot, query, MaxRestoreListItems, token), token),
+                };
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(_restoreSearchCts, cts))
+                    _restoreSearchCts = null;
+            }
+
+            if (loadGen != _restoreGen || dirGen != _restoreDirGen || searchGen != _restoreSearchGen || !RestoreUiAlive)
+                return;
+
+            btnRestoreSearchCancel.Visible = false;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+            if (cancelled)
+            {
+                SetRestoreStatus(L.T("検索を中止しました"));
+                return;
+            }
+            if (error != null || result == null)
+            {
+                SetRestoreStatus(L.F("検索できませんでした: {0}", error ?? ""));
+                return;
+            }
+
+            _restoreSearchEntries = result.Entries;
+            _restoreSearchMode = mode;
+            _restoreSearchLimitReached = result.LimitReached;
+            _restoreSearchInaccessible = result.InaccessibleCount;
+            RenderRestoreList();
         }
 
         private string FirstRestoreKey()
@@ -691,11 +1062,19 @@ namespace FilesBackup
             if (index < 0 || index >= _tasks.Count || !RestoreUiAlive) return;
             int gen = ++_restoreGen;
             _restoreDirGen++;
+            _restoreSearchGen++;
+            CancelRestoreDirLoad();
+            CancelRestoreSearch();
+            _restoreSearchDebounce?.Stop();
+            _restoreFilterDebounce?.Stop();
             var task = _tasks[index];
             var target = new RestoreService.RestoreTarget(index, task.Source, task.Destination);
             _restoreTask = index;
             _restoreTarget = null;
             _snapshots = new();
+            _restoreDirInaccessible = 0;
+            _restoreSearchInaccessible = 0;
+            _restoreIsVersionSnapshot = false;
             _restoreDir = "";
             _restoreDirRoot = "";
             _restoreListRoot = "";
@@ -741,73 +1120,254 @@ namespace FilesBackup
                 await OpenRestoreDirAsync(snapshots[0].Root, snapshots[0].Root);
         }
 
-        /// <summary>root（時点のフォルダ）の中の dir を一覧に出す。root は、一覧の項目を戻すときの時点のフォルダになる</summary>
-        private async Task OpenRestoreDirAsync(string dir, string root)
+        /// <summary>世代フォルダ内の変更ファイルを、中間フォルダを辿らず一覧に出す</summary>
+        private async Task OpenRestoreVersionFlatAsync(string root)
         {
-            if (!RestoreUiAlive || root.Length == 0 || !BackupManager.IsSameOrInside(dir, root)) return;
+            if (!RestoreUiAlive || root.Length == 0) return;
             int loadGen = _restoreGen, dirGen = ++_restoreDirGen;
-            _restoreDir = dir;
-            _restoreDirRoot = root;
-            string rel = Path.GetRelativePath(root, dir);
-            lblRestorePath.Text = rel == "." ? $"{root}" : $"{root}  ›  {rel.Replace("\\", "  ›  ")}";
-            lblRestoreStatus.Text = L.T("読み込んでいます…");
+            _restoreSearchGen++;
+            _restoreSearchDebounce?.Stop();
+            _restoreFilterDebounce?.Stop();
+            CancelRestoreDirLoad();
+            CancelRestoreSearch();
+            using var cts = new CancellationTokenSource();
+            _restoreDirCts = cts;
+            _restoreDirLoading = true;
 
-            List<FileSystemInfo>? entries = null;
+            _restoreDir = root;
+            _restoreDirRoot = root;
+            _restoreListRoot = "";
+            _restoreAllEntries = new();
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
+            _restoreDirLimitReached = false;
+            _restoreSearchLimitReached = false;
+            _restoreDirInaccessible = 0;
+            _restoreSearchInaccessible = 0;
+            lvRestore.Items.Clear();
+            UpdateRestoreButtons();
+            lblRestorePath.Text = L.F("{0}（変更ファイル一覧）", root);
+            btnRestoreSearchCancel.Visible = true;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+            lblRestoreStatus.Text = L.T("変更ファイルを読み込んでいます…");
+
+            RestoreListResult? result = null;
             string? error = null;
+            bool cancelled = false;
             try
             {
-                bool atRoot = string.Equals(Path.GetFullPath(dir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-                entries = await Task.Run(() =>
-                {
-                    var di = new DirectoryInfo(dir);
-                    var list = new List<FileSystemInfo>();
-                    list.AddRange(di.EnumerateDirectories()
-                        .Where(d => !(atRoot && d.Name.Equals(BackupManager.VersionsFolderName, StringComparison.OrdinalIgnoreCase)))
-                        .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase));
-                    list.AddRange(di.EnumerateFiles().OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).Take(MaxRestoreListItems));
-                    return list;
-                });
+                var token = cts.Token;
+                result = await Task.Run(() => RestoreBrowser.ListVersionChangedFiles(root, MaxRestoreListItems, token), token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
             }
-            // 読み込んでいる間に、別のフォルダ・時点・設定を開いた、または画面を捨てた・作り直した場合は反映しない
+            finally
+            {
+                if (ReferenceEquals(_restoreDirCts, cts))
+                {
+                    _restoreDirCts = null;
+                    _restoreDirLoading = false;
+                }
+            }
+
             if (loadGen != _restoreGen || dirGen != _restoreDirGen || !RestoreUiAlive) return;
 
-            if (error != null || entries == null)
+            btnRestoreSearchCancel.Visible = false;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+            if (cancelled)
             {
                 _restoreListRoot = "";
+                _restoreAllEntries = new();
+                _restoreDirLimitReached = false;
+                _restoreDirInaccessible = 0;
+                lvRestore.Items.Clear();
+                SetRestoreStatus(L.T("読み込みを中止しました"));
+                UpdateRestoreButtons();
+                return;
+            }
+            if (error != null || result == null)
+            {
+                _restoreListRoot = "";
+                _restoreAllEntries = new();
                 lvRestore.Items.Clear();
                 lblRestoreStatus.Text = L.F("フォルダを読めません: {0}", error ?? "");
                 UpdateRestoreButtons();
                 return;
             }
 
+            _restoreListRoot = root;
+            _restoreAllEntries = result.Entries;
+            _restoreDirLimitReached = result.LimitReached;
+            _restoreDirInaccessible = result.InaccessibleCount;
+            ApplyRestoreAfterDirLoaded();
+        }
+
+        /// <summary>root（時点のフォルダ）の中の dir を一覧に出す。root は、一覧の項目を戻すときの時点のフォルダになる</summary>
+        private async Task OpenRestoreDirAsync(string dir, string root)
+        {
+            if (!RestoreUiAlive || root.Length == 0 || !BackupManager.IsSameOrInside(dir, root)) return;
+            int loadGen = _restoreGen, dirGen = ++_restoreDirGen;
+            _restoreSearchGen++;
+            _restoreSearchDebounce?.Stop();
+            _restoreFilterDebounce?.Stop();
+            CancelRestoreDirLoad();
+            CancelRestoreSearch();
+            using var cts = new CancellationTokenSource();
+            _restoreDirCts = cts;
+            _restoreDirLoading = true;
+
+            _restoreDir = dir;
+            _restoreDirRoot = root;
+            _restoreSearchEntries = null;
+            _restoreSearchMode = RestoreSearchMode.None;
+            _restoreSearchLimitReached = false;
+            _restoreDirInaccessible = 0;
+            _restoreSearchInaccessible = 0;
+            btnRestoreSearchCancel.Visible = false;
+            btnRestoreSearchCancel.Parent?.PerformLayout();
+            string rel = Path.GetRelativePath(root, dir);
+            lblRestorePath.Text = rel == "." ? $"{root}" : $"{root}  ›  {rel.Replace("\\", "  ›  ")}";
+            lblRestoreStatus.Text = L.T("読み込んでいます…");
+
+            RestoreListResult? result = null;
+            string? error = null;
+            try
+            {
+                var token = cts.Token;
+                result = await Task.Run(() => RestoreBrowser.ListDirectory(dir, root, MaxRestoreListItems, token), token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(_restoreDirCts, cts))
+                {
+                    _restoreDirCts = null;
+                    _restoreDirLoading = false;
+                }
+            }
+            // 読み込んでいる間に、別のフォルダ・時点・設定を開いた、または画面を捨てた・作り直した場合は反映しない
+            if (loadGen != _restoreGen || dirGen != _restoreDirGen || !RestoreUiAlive) return;
+
+            if (error != null || result == null)
+            {
+                _restoreListRoot = "";
+                _restoreAllEntries = new();
+                lvRestore.Items.Clear();
+                lblRestoreStatus.Text = L.F("フォルダを読めません: {0}", error ?? "");
+                UpdateRestoreButtons();
+                return;
+            }
+
+            // 一覧の項目がどの時点のものかを覚えておく（戻すときは、時点の選択ではなく、一覧の時点を使う）
+            _restoreListRoot = root;
+            _restoreAllEntries = result.Entries;
+            _restoreDirLimitReached = result.LimitReached;
+            _restoreDirInaccessible = result.InaccessibleCount;
+            ApplyRestoreAfterDirLoaded();
+        }
+
+        private void RenderRestoreList()
+        {
+            if (!RestoreUiAlive) return;
+
+            bool hasSearchEntries = _restoreSearchEntries != null;
+            bool inFlatVersion = _restoreIsVersionSnapshot && _restoreFlatVersionMode && _restoreSearchMode != RestoreSearchMode.Recursive;
+            string query = inRestoreSearch.Value.Trim();
+
+            IEnumerable<RestoreEntry> source = hasSearchEntries ? _restoreSearchEntries! : _restoreAllEntries;
+            List<RestoreEntry> filtered = (!hasSearchEntries && query.Length > 0)
+                ? RestoreBrowser.Filter(source, query)
+                : source.ToList();
+            List<RestoreEntry> sorted = RestoreBrowser.Sort(filtered, _restoreSortColumn, _restoreSortAscending, foldersFirst: true);
+
             lvRestore.BeginUpdate();
             try
             {
                 lvRestore.Items.Clear();
-                foreach (var e in entries)
+                if (sorted.Count > 0)
                 {
-                    bool isDir = e is DirectoryInfo;
-                    var item = new ListViewItem((isDir ? "📁 " : "") + e.Name) { Tag = e };
-                    item.SubItems.Add(e.LastWriteTime.ToString("yyyy/MM/dd HH:mm"));
-                    item.SubItems.Add(isDir ? "" : FormatBytes(((FileInfo)e).Length));
-                    item.SubItems.Add(isDir ? (L.IsEnglish ? "Folder" : "フォルダ") : (Path.GetExtension(e.Name).TrimStart('.').ToUpperInvariant() is { Length: > 0 } ext ? ext : L.T("ファイル")));
-                    lvRestore.Items.Add(item);
+                    var items = new ListViewItem[sorted.Count];
+                    for (int i = 0; i < sorted.Count; i++)
+                    {
+                        var e = sorted[i];
+                        var item = new ListViewItem(e.DisplayPath) { Tag = e };
+                        item.SubItems.Add(e.LastWriteTime == DateTime.MinValue ? "—" : e.LastWriteTime.ToString("yyyy/MM/dd HH:mm"));
+                        item.SubItems.Add(e.IsDirectory ? "" : FormatBytes(e.Size));
+                        item.SubItems.Add(RestoreBrowser.DisplayType(e));
+                        items[i] = item;
+                    }
+                    lvRestore.Items.AddRange(items);
                 }
             }
             finally
             {
                 lvRestore.EndUpdate();
             }
-            // 一覧の項目がどの時点のものかを覚えておく（戻すときは、時点の選択ではなく、一覧の時点を使う）
-            _restoreListRoot = root;
-            int files = entries.Count(e => e is FileInfo), dirs = entries.Count - files;
-            lblRestoreStatus.Text = L.F("フォルダ {0:N0} 個、ファイル {1:N0} 個", dirs, files) +
-                                    (files >= MaxRestoreListItems ? L.F("（先頭の {0:N0} 個だけ表示。フォルダごと戻すとすべて戻します）", MaxRestoreListItems) : "") +
-                                    L.T("。フォルダはダブルクリックで開きます。Ctrl / Shift で複数選べます");
+
+            int files = sorted.Count(e => !e.IsDirectory), dirs = sorted.Count - files;
+            if (hasSearchEntries && _restoreSearchMode == RestoreSearchMode.Recursive)
+            {
+                string status = L.F("配下検索の結果: フォルダ {0:N0} 個、ファイル {1:N0} 個", dirs, files);
+                if (_restoreSearchLimitReached)
+                    status += L.F("（上限 {0:N0} 件に達したため検索を打ち切りました）", MaxRestoreListItems);
+                if (_restoreSearchInaccessible > 0)
+                    status += L.F("（読めないフォルダ {0:N0} 件をスキップ）", _restoreSearchInaccessible);
+                lblRestoreStatus.Text = status;
+            }
+            else if (hasSearchEntries && _restoreSearchMode == RestoreSearchMode.CurrentDir)
+            {
+                string status = L.F("絞り込み結果: フォルダ {0:N0} 個、ファイル {1:N0} 個", dirs, files);
+                if (_restoreSearchLimitReached)
+                    status += L.F("（上限 {0:N0} 件に達したため検索を打ち切りました）", MaxRestoreListItems);
+                lblRestoreStatus.Text = status;
+            }
+            else if (hasSearchEntries && _restoreSearchMode == RestoreSearchMode.FlatVersion)
+            {
+                string status = L.F("変更ファイル（検索結果）: {0:N0} 個", files);
+                if (_restoreSearchLimitReached)
+                    status += L.F("（上限 {0:N0} 件に達したため検索を打ち切りました）", MaxRestoreListItems);
+                if (_restoreSearchInaccessible > 0)
+                    status += L.F("（読めないフォルダ {0:N0} 件をスキップ）", _restoreSearchInaccessible);
+                lblRestoreStatus.Text = status;
+            }
+            else if (inFlatVersion)
+            {
+                string status = query.Length > 0
+                    ? L.F("変更ファイル（絞り込み）: {0:N0} / {1:N0} 個", sorted.Count, _restoreAllEntries.Count)
+                    : L.F("この版の変更ファイル: {0:N0} 個", files);
+                if (_restoreDirLimitReached)
+                    status += L.F("（上限 {0:N0} 件まで表示）", MaxRestoreListItems);
+                if (_restoreDirInaccessible > 0)
+                    status += L.F("（読めないフォルダ {0:N0} 件をスキップ）", _restoreDirInaccessible);
+                lblRestoreStatus.Text = status;
+            }
+            else if (query.Length > 0)
+            {
+                string status = L.F("絞り込み結果: フォルダ {0:N0} 個、ファイル {1:N0} 個（全 {2:N0} 件中）", dirs, files, _restoreAllEntries.Count);
+                if (_restoreDirLimitReached)
+                    status += L.F("（上限 {0:N0} 件まで表示）", MaxRestoreListItems);
+                lblRestoreStatus.Text = status;
+            }
+            else
+            {
+                lblRestoreStatus.Text = L.F("フォルダ {0:N0} 個、ファイル {1:N0} 個", dirs, files) +
+                                        (_restoreDirLimitReached ? L.F("（先頭の {0:N0} 個だけ表示。フォルダごと戻すとすべて戻します）", MaxRestoreListItems) : "") +
+                                        L.T("。フォルダはダブルクリックで開きます。Ctrl / Shift で複数選べます");
+            }
+
             UpdateRestoreButtons();
         }
 
@@ -815,9 +1375,21 @@ namespace FilesBackup
         {
             string root = _restoreDirRoot;
             if (_restoreDir.Length == 0 || root.Length == 0) return;
+            if (_restoreIsVersionSnapshot && _restoreFlatVersionMode)
+            {
+                if (tglRestoreFlatVersion != null && !tglRestoreFlatVersion.IsDisposed)
+                    tglRestoreFlatVersion.Checked = false;
+                return;
+            }
             if (string.Equals(Path.GetFullPath(_restoreDir).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
             string? parent = Path.GetDirectoryName(Path.GetFullPath(_restoreDir).TrimEnd('\\'));
-            if (parent != null) _ = OpenRestoreDirAsync(parent, root);
+            if (parent != null)
+            {
+                ClearRestoreSearchInput();
+                _restoreSearchEntries = null;
+                _restoreSearchMode = RestoreSearchMode.None;
+                _ = OpenRestoreDirAsync(parent, root);
+            }
         }
 
         private void UpdateRestoreButtons()
@@ -827,7 +1399,7 @@ namespace FilesBackup
             bool canRestore = !_restoring && n > 0 && _restoreTarget != null && _restoreListRoot.Length > 0;
             btnRestoreOriginal.Enabled = canRestore;
             btnRestoreElsewhere.Enabled = canRestore;
-            btnRestoreVersions.Enabled = canRestore && n == 1 && lvRestore.SelectedItems[0].Tag is FileInfo;
+            btnRestoreVersions.Enabled = canRestore && n == 1 && lvRestore.SelectedItems[0].Tag is RestoreEntry { IsDirectory: false };
             btnRestoreCancel.Visible = _restoring;
         }
 
@@ -857,7 +1429,7 @@ namespace FilesBackup
         {
             if (!RestoreUiAlive || _restoring || lvRestore.SelectedItems.Count == 0) return;
             if (!EnsureRestoreTargetCurrent(out var target)) return;
-            var items = lvRestore.SelectedItems.Cast<ListViewItem>().Select(i => ((FileSystemInfo)i.Tag!).FullName).ToList();
+            var items = lvRestore.SelectedItems.Cast<ListViewItem>().Select(i => ((RestoreEntry)i.Tag!).FullPath).ToList();
             await RunRestoreAsync(items, _restoreListRoot, target, toOriginal);
         }
 
@@ -985,12 +1557,12 @@ namespace FilesBackup
         /// <summary>選んだファイルの、今のバックアップと前の版の一覧を出し、選んだ版を戻す</summary>
         private async Task ShowFileVersionsAsync()
         {
-            if (!RestoreUiAlive || _restoring || lvRestore.SelectedItems.Count != 1 || lvRestore.SelectedItems[0].Tag is not FileInfo file) return;
+            if (!RestoreUiAlive || _restoring || lvRestore.SelectedItems.Count != 1 || lvRestore.SelectedItems[0].Tag is not RestoreEntry { IsDirectory: false } file) return;
             if (!EnsureRestoreTargetCurrent(out var restoreTarget)) return;
             string listRoot = _restoreListRoot;
             if (listRoot.Length == 0) return;
             int gen = _restoreGen;
-            string rel = Path.GetRelativePath(listRoot, file.FullName);
+            string rel = Path.GetRelativePath(listRoot, file.FullPath);
 
             // NAS では版を探すのに時間がかかるので、UI スレッドを止めずに探す
             btnRestoreVersions.Enabled = false;

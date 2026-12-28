@@ -99,15 +99,16 @@ namespace FilesBackup
                 var resolved = DropPathPolicy.Resolve(files, DropTargetKind.FileOrFolder);
                 if (!resolved.Accepted) return;
 
-                var existingPaths = _ignore.Where(x => x.Kind == IgnoreKind.Path).Select(x => x.Value);
+                var existingPaths = _ignore.Where(x => x.Kind == IgnoreRuleKind.Path).Select(x => x.Value);
                 var toAdd = DropPathPolicy.FilterNewExclusionPaths(resolved.Paths, existingPaths);
                 if (toAdd.Count == 0) return;
 
                 foreach (var path in toAdd)
-                    _ignore.Add(new IgnoreItem(IgnoreKind.Path, path));
+                    _ignore.Add(new IgnoreRuleEntry(IgnoreRuleKind.Path, path));
                 MarkIgnoreDirty();
                 FillIgnoreList();
                 RefreshSide();
+                UpdateIgnoreTestResult();
             }
 
             foreach (var target in targets)

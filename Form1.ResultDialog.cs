@@ -321,8 +321,8 @@ namespace FilesBackup
             string folder,
             IEnumerable<string>? additionalBackupSources = null)
         {
-            var paths = _ignore.Where(x => x.Kind == IgnoreKind.Path).Select(x => x.Value);
-            var folderNames = _ignore.Where(x => x.Kind == IgnoreKind.FolderName).Select(x => x.Value);
+            var paths = _ignore.Where(x => x.Kind == IgnoreRuleKind.Path).Select(x => x.Value);
+            var folderNames = _ignore.Where(x => x.Kind == IgnoreRuleKind.FolderName).Select(x => x.Value);
             var sources = _tasks.Select(t => t.Source).Where(s => !string.IsNullOrWhiteSpace(s));
             if (additionalBackupSources != null)
                 sources = sources.Concat(additionalBackupSources);
@@ -336,12 +336,13 @@ namespace FilesBackup
             var eval = EvaluateFolderExclusionAgainstCurrentIgnore(folder, additionalBackupSources);
             if (!eval.Added) return eval;
 
-            _ignore.Add(new IgnoreItem(IgnoreKind.Path, eval.NormalizedPath));
+            _ignore.Add(new IgnoreRuleEntry(IgnoreRuleKind.Path, eval.NormalizedPath));
             MarkIgnoreDirty();
             if (_page == "ignore")
             {
                 FillIgnoreList();
                 RefreshSide();
+                UpdateIgnoreTestResult();
             }
             return eval;
         }
