@@ -40,6 +40,38 @@ namespace FilesBackup.Services
             d["確認"] = "Confirm";
             d["ログファイルがありません。"] = "No log file found.";
             d["通知"] = "Notice";
+            d["全文コピー"] = "Copy all";
+            d["コピーしました"] = "Copied";
+            d["この日のログを開く"] = "Open log for this day";
+            d["クリップボードにコピーできませんでした。もう一度お試しください。"] = "Could not copy to the clipboard. Please try again.";
+            d["{0:yyyy/MM/dd} のログファイル（{1}）が見つかりません。"] = "The log file for {0:yyyy/MM/dd} ({1}) was not found.";
+            d["ログファイルを開けませんでした: {0}"] = "Could not open the log file: {0}";
+            d["【エラー集計】（全 {0:N0} 件のうち記録された {1:N0} 件を集計）"] = "[Error summary] (analyzing {1:N0} recorded out of {0:N0} total)";
+            d["【エラー集計】（{0:N0} 件）"] = "[Error summary] ({0:N0})";
+            d["・エラー種別"] = "- By error type";
+            d["・フォルダ別"] = "- By folder";
+            d["  {0}: {1:N0} 件"] = "  {0}: {1:N0}";
+            d["  … ほか {0:N0} フォルダ（計 {1:N0} 件）"] = "  ... and {0:N0} more folders ({1:N0} total)";
+            d["（フォルダ不明）"] = "(unknown folder)";
+            d["使用中（ファイルロック）"] = "In use (file locked)";
+            d["アクセス拒否（権限）"] = "Access denied (permissions)";
+            d["使えない名前・長すぎるパス"] = "Unsupported name or path too long";
+            d["ファイル・フォルダが見つからない"] = "File or folder not found";
+            d["ネットワーク・接続エラー"] = "Network / connection error";
+            d["ディスク容量不足"] = "Not enough disk space";
+            d["削除失敗"] = "Delete failed";
+            d["ファイルとフォルダの競合"] = "File/folder name conflict";
+            d["その他のエラー"] = "Other errors";
+            d["エラーが発生したフォルダを除外設定に追加"] = "Add an errored folder to exclusions";
+            d["除外設定に追加"] = "Add to exclusions";
+            d["{0}（{1:N0} 件）"] = "{0} ({1:N0})";
+            d["除外設定に追加しました（未保存です。「除外設定」画面で保存してください）: {0}"] = "Added to exclusions (unsaved; save on the Exclusions page): {0}";
+            d["このフォルダは既に除外設定に含まれています。"] = "This folder is already in your exclusions.";
+            d["親フォルダ（{0}）が既に除外設定に含まれています。"] = "A parent folder ({0}) is already in your exclusions.";
+            d["フォルダ名ルール（{0}）で既に除外されています。"] = "Already excluded by folder name rule ({0}).";
+            d["バックアップのコピー元（{0}）自体またはその上位フォルダのため、除外設定に追加できません。"] = "Cannot add to exclusions because this is a backup source ({0}) or its parent folder.";
+            d["このパスは除外設定に追加できません。"] = "This path cannot be added to exclusions.";
+            d["追加すると除外設定が未保存状態になります。「除外設定」画面で保存してください。"] = "Adding marks exclusions as unsaved. Save on the Exclusions page to apply.";
 
             // ---- スケジュール ----
             d["スケジュール"] = "Schedule";
@@ -115,6 +147,7 @@ namespace FilesBackup.Services
             d["ファイルを選択"] = "Choose file";
             d["すべて"] = "All";
             d["Delete キーでも削除できます"] = "You can also press Delete to remove";
+            d["Delete キーでも削除できます（ファイル・フォルダのドラッグ＆ドロップで追加）"] = "Press Delete to remove (drag & drop files or folders to add)";
             d["選択した項目を削除"] = "Delete selected";
             d["除外設定を保存"] = "Save exclusions";
             d["オプション"] = "Options";

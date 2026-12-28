@@ -161,9 +161,10 @@ namespace FilesBackup
             {
                 Logger.Info("=== 自動バックアップ開始 ===");
 
+                var tasks = ConfigStore.LoadTasks();
                 var manager = new BackupManager
                 {
-                    Tasks = ConfigStore.LoadTasks(),
+                    Tasks = tasks,
                     Options = ConfigStore.LoadOptions(),
 
                     // スリープ復帰直後や NAS の起動待ちで、ネットワークの共有にすぐつながらないことがあるので少し待つ
@@ -174,28 +175,41 @@ namespace FilesBackup
                 };
                 manager.ApplyIgnore(ConfigStore.LoadIgnore());
 
-                var result = manager.ExecuteAllWithResult(trigger: "auto");
+                using var cts = new CancellationTokenSource();
+                using var statusReporter = new BackupStatusReporter("auto", tasks.Count, cts);
+                var result = manager.ExecuteAllWithResult(ct: cts.Token, progress: statusReporter, trigger: "auto");
                 int postponed = result.TaskResults.Count(t => t.Status == "延期");
                 int failed = result.TaskResults.Count(t => AlertService.IsFailedStatus(t.Status) && t.Status != "延期");
 
-                title = L.T("バックアップ完了");
-                text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
-                if (result.FilesDeleted > 0) text += L.F(", 削除: {0}件", result.FilesDeleted);
-                if (result.Errors > 0) text += L.F(", エラー: {0}件", result.Errors);
-                icon = result.Errors > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info;
-
-                if (postponed > 0)
+                if (result.Cancelled)
                 {
-                    // 接続できなかった設定がある。終了コード 1 でタスク スケジューラに失敗として残す
-                    title = L.T("一部のバックアップを延期しました");
-                    text = L.F("接続できない保存先があります（{0}件）。", postponed) + text;
-                    icon = ToolTipIcon.Warning;
+                    Logger.Warn("ユーザーからの要求により自動バックアップを中止しました");
+                    title = L.T("バックアップを中止しました");
+                    text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
+                    if (result.Errors > 0) text += L.F(", エラー: {0}件", result.Errors);
+                    icon = ToolTipIcon.Info;
                 }
-                else if (failed > 0)
+                else
                 {
-                    title = L.T("バックアップに失敗した設定があります");
-                    text = L.F("エラー・容量不足の設定があります（{0}件）。", failed) + text;
-                    icon = ToolTipIcon.Warning;
+                    title = L.T("バックアップ完了");
+                    text = L.F("コピー: {0}件, スキップ: {1}件", result.FilesCopied, result.FilesSkipped);
+                    if (result.FilesDeleted > 0) text += L.F(", 削除: {0}件", result.FilesDeleted);
+                    if (result.Errors > 0) text += L.F(", エラー: {0}件", result.Errors);
+                    icon = result.Errors > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info;
+
+                    if (postponed > 0)
+                    {
+                        // 接続できなかった設定がある。終了コード 1 でタスク スケジューラに失敗として残す
+                        title = L.T("一部のバックアップを延期しました");
+                        text = L.F("接続できない保存先があります（{0}件）。", postponed) + text;
+                        icon = ToolTipIcon.Warning;
+                    }
+                    else if (failed > 0)
+                    {
+                        title = L.T("バックアップに失敗した設定があります");
+                        text = L.F("エラー・容量不足の設定があります（{0}件）。", failed) + text;
+                        icon = ToolTipIcon.Warning;
+                    }
                 }
 
                 // 延期・エラー・容量不足があれば終了コード 1。タスク スケジューラに失敗として残し、再試行させる

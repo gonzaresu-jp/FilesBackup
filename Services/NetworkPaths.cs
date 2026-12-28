@@ -333,8 +333,14 @@ namespace FilesBackup.Services
                                                      out ulong totalBytes, out ulong totalFreeBytes);
 
         /// <summary>空き容量（UNC パスやマウントポイントでも取得できる）。取得できなければ -1</summary>
-        public static long GetFreeSpace(string path)
+        public static long GetFreeSpace(string path) =>
+            TryGetDiskSpace(path, out long free, out _) ? free : -1;
+
+        /// <summary>空き容量と総容量（UNC パスやマウントポイントでも取得できる）。取得できなければ false</summary>
+        public static bool TryGetDiskSpace(string path, out long freeBytes, out long totalBytes)
         {
+            freeBytes = -1;
+            totalBytes = -1;
             try
             {
                 string full = Path.GetFullPath(path);
@@ -344,13 +350,16 @@ namespace FilesBackup.Services
                     target = Path.GetDirectoryName(target);
                 if (string.IsNullOrEmpty(target))
                     target = Path.GetPathRoot(full);
-                if (string.IsNullOrEmpty(target)) return -1;
+                if (string.IsNullOrEmpty(target)) return false;
                 if (!target.EndsWith('\\')) target += "\\";
-                return GetDiskFreeSpaceEx(target, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : -1;
+                if (!GetDiskFreeSpaceEx(target, out ulong free, out ulong total, out _)) return false;
+                freeBytes = (long)Math.Min(free, long.MaxValue);
+                totalBytes = (long)Math.Min(total, long.MaxValue);
+                return true;
             }
             catch
             {
-                return -1;
+                return false;
             }
         }
     }

@@ -65,7 +65,8 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Editing a job](docs/task.png)
 
-- Select a job in the list to change its source or destination, reorder it or delete it.
+- Select a job in the list to enable or disable it, change its source or destination, reorder or delete it, or run/preview only that job. Disabled jobs are skipped in full runs, pre-checks, and scheduled runs.
+- You can drag and drop folders from Explorer into the source and destination fields, and destination free/total space is shown asynchronously (also summarized on the Overview page).
 - **Per-job options**: override mirror mode, versioning (on/off, retention days, size limit) and hash comparison for an individual job. Any unset option inherits the global setting. When multiple jobs share the same destination with different retention periods or size limits, the most permissive setting (longest retention / largest or unlimited size limit) is applied and flagged in Pre-check and the job editor (jobs with per-job versioning turned off are excluded; shared destinations are matched by resolved paths, so matches through junctions or symbolic links, different server aliases or IP addresses for the same share, and `subst` drives are not detected as the same destination).
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
@@ -96,6 +97,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 | Wildcard | `**/Cache/**`, `F:\work\*.bak`, `*.tar.gz` | `*` matches within one path segment, `**` spans folders, `?` matches one character. A pattern without a separator (`\`) matches by name in any folder |
 | Folder name | `.git`, `node_modules` | Folders with that name, wherever they are |
 
+- You can drag and drop files and folders from Explorer onto the exclusions list to add them.
 - **Exclude hidden/system files and folders** (optional).
 - **Junctions and symbolic links are not followed by default** (you can choose to follow them).
 - `System Volume Information`, `$RECYCLE.BIN`, `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` at the root of each drive are always excluded.
@@ -106,7 +108,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Lists each run's date and time, type (scheduled / manual), duration, copied / skipped / deleted / error counts, amount copied and status.
   Filter in the second column by scheduled / manual or completed / needs attention / cancelled.
-- Double-click a row to see the results and errors for each job.
+- Double-click a row to see the results and errors for each job. From both the manual result and history detail dialogs, you can copy the full text, open that day's log file, and add errored folders to your exclusions (runs with many errors also show a per-folder and per-type summary at the top).
 - Files whose names can't be used on a NAS or similar (names too long, invalid characters) are counted separately from other errors.
 - Logs (`Logs\backup_YYYY-MM-DD.log` in the data folder; see "Settings files") are deleted automatically after 30 days.
   When many errors share the same cause, only the first 200 are logged in detail (all of them are counted).
@@ -283,7 +285,8 @@ Settings → Export settings saves all settings to a single JSON file.
     {
       "Source": "E:\\",
       "Destination": "Z:\\",
-      "Archive": false                      // Also save as an encrypted ZIP
+      "Archive": false,                     // Also save as an encrypted ZIP
+      "Enabled": true                       // Enabled (defaults to true)
       // Optional per-job overrides (omit to inherit the global setting):
       // "MirrorMode": true,
       // "KeepVersions": true,

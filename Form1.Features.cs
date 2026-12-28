@@ -18,8 +18,10 @@ namespace FilesBackup
 
         private readonly System.Windows.Forms.Timer _healthTimer = new() { Interval = 10 * 60 * 1000 };
         private Icon? _warnIcon;
+        private Icon? _runningIcon;
         private bool _healthChecking;
         private AlertService.Health? _health;
+        private bool _showHealthWarning;
 
         [DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr hIcon);
@@ -71,13 +73,73 @@ namespace FilesBackup
         private void ApplyHealth(AlertService.Health health, bool showWarning)
         {
             _health = health;
+            _showHealthWarning = showWarning;
             if (trayIcon == null) return;
 
-            bool problem = showWarning && health.Level == AlertService.Level.Problem;
-            trayIcon.Icon = problem ? (_warnIcon ??= CreateWarningIcon()) : _appIcon;
-            string text = problem ? L.F("FilesBackup - 要確認: {0}", health.Title) : "FilesBackup";
-            trayIcon.Text = text.Length > 63 ? text[..62] + "…" : text;
+            if (!IsAnyBackupRunning)
+            {
+                bool problem = showWarning && health.Level == AlertService.Level.Problem;
+                trayIcon.Icon = problem ? (_warnIcon ??= CreateWarningIcon()) : _appIcon;
+                string text = problem ? L.F("FilesBackup - 要確認: {0}", health.Title) : "FilesBackup";
+                trayIcon.Text = text.Length > 63 ? text[..62] + "…" : text;
+            }
             if (_uiBuilt && _page == "settings") RefreshSide();
+        }
+
+        private void ApplyTrayRunningState(string shortState, int? percent, string elapsedText)
+        {
+            if (trayIcon == null) return;
+            trayIcon.Icon = _runningIcon ??= CreateRunningIcon();
+            string text = percent.HasValue
+                ? L.F("FilesBackup - {0} {1}%（{2}）", shortState, percent.Value, elapsedText)
+                : L.F("FilesBackup - {0}（{1}）", shortState, elapsedText);
+            trayIcon.Text = text.Length > 63 ? text[..62] + "…" : text;
+        }
+
+        private void RestoreIdleTrayIcon()
+        {
+            if (trayIcon == null) return;
+            if (_health != null)
+            {
+                ApplyHealth(_health, _showHealthWarning);
+            }
+            else
+            {
+                trayIcon.Icon = _appIcon;
+                trayIcon.Text = "FilesBackup";
+            }
+        }
+
+        /// <summary>アプリのアイコンの右下に、実行中を示す印を付けたアイコン</summary>
+        private Icon CreateRunningIcon()
+        {
+            const int size = 32;
+            using var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var baseIcon = new Icon(_appIcon, size, size))
+                    g.DrawIcon(baseIcon, new Rectangle(0, 0, size, size));
+                var badge = new Rectangle(15, 15, 17, 17);
+                using (var fill = new SolidBrush(Color.FromArgb(0, 120, 212)))
+                    g.FillEllipse(fill, badge);
+                using (var pen = new Pen(Color.White, 1.5f))
+                    g.DrawEllipse(pen, badge);
+                // 小さな再生マーク（▶）
+                var tri = new PointF[] { new(21.5f, 19.5f), new(21.5f, 27.5f), new(27.5f, 23.5f) };
+                g.FillPolygon(Brushes.White, tri);
+            }
+
+            IntPtr h = bmp.GetHicon();
+            try
+            {
+                using var temp = Icon.FromHandle(h);
+                return (Icon)temp.Clone();
+            }
+            finally
+            {
+                DestroyIcon(h);
+            }
         }
 
         /// <summary>アプリのアイコンの右下に、警告の印を付けたアイコン</summary>
@@ -389,7 +451,7 @@ namespace FilesBackup
         private void UpdateArchiveTargets()
         {
             if (lblArchiveTargets == null || lblArchiveTargets.IsDisposed) return;
-            var targets = _tasks.Where(t => t.Archive).ToList();
+            var targets = _tasks.Where(t => t.Enabled && t.Archive).ToList();
             lblArchiveTargets.Text = targets.Count == 0
                 ? L.T("対象のコピー元がありません。「バックアップ」で設定を開き、「暗号化 ZIP でも保存する」をオンにしてください")
                 : L.T("対象: ") + string.Join(L.T("、"), targets.Select(t => t.Source));
@@ -414,7 +476,7 @@ namespace FilesBackup
                 status.Text = L.T("保存先とパスワードを設定して保存してください");
                 return;
             }
-            if (!_tasks.Any(t => t.Archive))
+            if (!_tasks.Any(t => t.Enabled && t.Archive))
             {
                 status.Text = L.T("対象のコピー元がありません");
                 return;

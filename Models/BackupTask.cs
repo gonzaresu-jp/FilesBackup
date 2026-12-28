@@ -13,6 +13,9 @@ namespace FilesBackup.Models
         /// <summary>このコピー元を、暗号化 ZIP でも定期的に保存する（設定の「暗号化アーカイブ」）</summary>
         public bool Archive { get; set; }
 
+        /// <summary>この設定を実行するか（false のときは全体実行・事前チェック・自動実行でスキップ）</summary>
+        public bool Enabled { get; set; } = true;
+
         /// <summary>この設定のミラーモード個別上書き（null なら全体設定を継承）</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public bool? MirrorMode { get; set; }

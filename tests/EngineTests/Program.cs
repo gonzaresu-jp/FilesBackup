@@ -133,6 +133,20 @@ internal static partial class Program
             ("#74 設定ごとの個別オプション：バックアップ実行への反映と安全策", TaskOptionsEngineExecution),
             ("#74 設定ごとの個別オプション：共有コピー先の世代保持・容量上限（B1 回帰）", TaskOptionsSharedDestinationVersions),
             ("#74 完了後の電源操作：実行可否判定と安全策", PostBackupPowerDecision),
+            ("#70 設定の有効/無効：旧 JSON 互換・絞り込み・インデックス追従", TaskEnabledLegacyJsonAndSelection),
+            ("#70 無効な設定の全体実行・事前チェック・自動実行スキップ", TaskDisabledSkippedInFullAndAutoRun),
+            ("#70 単体実行・単体プレビューとミラー保護", TaskSingleExecutionAndPreview),
+            ("#76 単体実行・全設定無効の通知/取りこぼし/履歴状態/アーカイブ条件", TaskAlertsMissedRunHistoryAndArchive),
+            ("#75 ドラッグ＆ドロップの受け付け判定（フォルダ・ファイル・存在しないパス）", DropPathAcceptancePolicy),
+            ("#75 コピー先の空き容量・総容量の非同期取得・タイムアウト・整形", DestinationSpaceProbeAndFormat),
+            ("実行中進捗の共有と中止要求", BackupStatusSharingAndCancel),
+            ("進捗通知のタスク番号とフェーズ", ProgressTaskIndexAndErrors),
+            ("コピー先のアクセス拒否の分類と案内", DestinationAccessDeniedClassificationAndHint),
+            ("#73 履歴詳細・結果：該当日ログのパス解決", ResultDetailLogPathResolution),
+            ("#73 履歴詳細・結果：エラー集計（件数順・同数時の安定性・大量件数）", ResultDetailErrorAggregation),
+            ("#73 履歴詳細・結果：除外フォルダ追加の判定と二重追加防止", ResultDetailExclusionAddition),
+            ("#73 回帰(B1)：コピー元自体・設定単位エラーを除外候補にしない", ResultDetailB1SourceExclusionSafety),
+            ("#73 回帰(B2/NB2)：括弧・ハイフン含むパス抽出と途中切断分類", ResultDetailB2PathDelimiters),
         };
 
         foreach (var (name, body) in tests)

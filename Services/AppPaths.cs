@@ -100,6 +100,12 @@ namespace FilesBackup.Services
         /// <summary>通知済みの状態（自動実行と画面の両方が書くので、管理者運用モードでも書き込める Logs に置く）</summary>
         public static string AlertStatePath => Path.Combine(LogDir, "alert_state.json");
 
+        /// <summary>実行中のバックアップの進捗（自動実行と常駐画面の間で共有するため、標準ユーザーも書ける Logs に置く）</summary>
+        public static string RunningStatusPath => Path.Combine(LogDir, "running_status.json");
+
+        /// <summary>画面から自動バックアップへの中止要求（対象プロセスの PID を書く）</summary>
+        public static string CancelRequestPath => Path.Combine(LogDir, "cancel_request.flag");
+
         /// <summary>アプリ自体の設定（常駐・更新）は、管理者運用モードでもユーザーごとに保存する</summary>
         public static string AppSettingsPath => Path.Combine(OverrideDir ?? UserDataDir, "app_settings.json");
 
