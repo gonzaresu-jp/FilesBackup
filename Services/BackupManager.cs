@@ -45,6 +45,8 @@ namespace FilesBackup.Services
 
         /// <summary>世代管理で前の版を残すフォルダ（コピー先の直下）。コピー元にあってもコピーせず、ミラーでも消さない</summary>
         public const string VersionsFolderName = ".FilesBackup-versions";
+        /// <summary>無効な設定を全体実行・自動実行でスキップしたときの TaskResult.Status</summary>
+        public const string DisabledSkipStatus = "スキップ（無効）";
         private const string VersionStampFormat = VersionFolders.StampFormat;
 
         // OneDrive・Google ドライブなどの「オンラインのみ」のファイル（読むとダウンロードが始まる）
@@ -298,15 +300,25 @@ namespace FilesBackup.Services
         }
 
         /// <summary>実行前の検証（コピー元の有無、書き込み可否、ドライブの有無、ミラーの安全性など）</summary>
-        public ValidationReport Validate()
+        public ValidationReport Validate() => Validate(targetTaskIndex: null);
+
+        /// <summary>実行前の検証。targetTaskIndex を指定するとその設定だけ、null のときは有効な設定だけを対象にする</summary>
+        public ValidationReport Validate(int? targetTaskIndex)
         {
-            var errors = FindConfigErrors(Tasks);
+            var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex);
+            var activeTasks = selection.Targets.Select(x => x.Task).ToList();
+            var errors = FindConfigErrors(activeTasks);
             var warnings = new List<string>();
 
             if (Tasks.Count == 0)
                 warnings.Add(L.T("バックアップ設定がありません。"));
+            else if (targetTaskIndex == null && activeTasks.Count == 0)
+                warnings.Add(L.T("有効なバックアップ設定がありません（すべて無効です）。"));
 
-            foreach (var task in Tasks)
+            if (selection.SkippedDisabled.Count > 0)
+                warnings.Add(L.F("無効な設定が {0} 件あります（全体実行ではスキップします）。", selection.SkippedDisabled.Count));
+
+            foreach (var task in activeTasks)
             {
                 if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
                 {
@@ -337,8 +349,13 @@ namespace FilesBackup.Services
 
             if (Options.MirrorMode)
             {
-                foreach (var m in FindMirrorConflicts(Tasks, out _))
-                    warnings.Add(L.F("ミラーモードを適用しません（{0}）", m));
+                var activeIndices = selection.Targets.Select(x => x.Index).ToHashSet();
+                var conflicts = FindMirrorConflicts(Tasks, out var blocked);
+                if (blocked.Overlaps(activeIndices))
+                {
+                    foreach (var m in conflicts)
+                        warnings.Add(L.F("ミラーモードを適用しません（{0}）", m));
+                }
             }
 
             return new ValidationReport(errors.Distinct().ToList(), warnings.Distinct().ToList());
@@ -382,9 +399,15 @@ namespace FilesBackup.Services
             CancellationToken ct = default,
             IProgress<BackupProgress>? progress = null,
             bool dryRun = false,
-            string trigger = "manual")
+            string trigger = "manual",
+            int? targetTaskIndex = null)
         {
-            var result = new BackupResult { Timestamp = DateTime.Now, Trigger = trigger };
+            var result = new BackupResult
+            {
+                Timestamp = DateTime.Now,
+                Trigger = trigger,
+                SingleTask = targetTaskIndex != null,
+            };
             var sw = Stopwatch.StartNew();
             _errorMessages.Clear();
             _errorCount = 0;
@@ -414,11 +437,26 @@ namespace FilesBackup.Services
 
             try
             {
+                var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex);
+                var targetIndices = selection.Targets.Select(x => x.Index).ToHashSet();
+                var skippedDisabled = selection.SkippedDisabled.Select(x => x.Index).ToHashSet();
+
                 for (int i = 0; i < Tasks.Count; i++)
                 {
+                    if (!targetIndices.Contains(i) && !skippedDisabled.Contains(i))
+                        continue;
+
                     var task = Tasks[i];
                     var tr = new TaskResult { Source = task.Source, Destination = task.Destination };
                     result.TaskResults.Add(tr);
+
+                    if (skippedDisabled.Contains(i))
+                    {
+                        tr.Status = DisabledSkipStatus;
+                        tr.Message = L.T("設定が無効のためスキップしました");
+                        Logger.Info(L.F("スキップ（無効な設定）: {0} -> {1}", task.Source, task.Destination));
+                        continue;
+                    }
 
                     if (ct.IsCancellationRequested)
                     {
@@ -455,8 +493,8 @@ namespace FilesBackup.Services
                     result.BytesCopied += tr.BytesCopied;
                 }
 
-                // ---- 暗号化アーカイブ（間隔が来たものだけ）----
-                if (!dryRun && !result.Cancelled && Archive is { Enabled: true } archive)
+                // ---- 暗号化アーカイブ（間隔が来たものだけ。単体実行では作らない）----
+                if (!dryRun && !result.Cancelled && targetTaskIndex == null && Archive is { Enabled: true } archive)
                     RunArchives(archive, result, progress, ct);
             }
             finally
@@ -504,8 +542,8 @@ namespace FilesBackup.Services
         private void RunArchives(ArchiveConfig archive, BackupResult result, IProgress<BackupProgress>? progress, CancellationToken ct,
                                  bool force = false, List<ArchiveService.ArchiveOutcome>? outcomes = null)
         {
-            // 同じコピー元（大文字・小文字や末尾の区切りだけが違うものを含む）は1回だけ作る
-            var targets = Tasks.Where(t => t.Archive && !string.IsNullOrWhiteSpace(t.Source))
+            // 同じコピー元（大文字・小文字や末尾の区切りだけが違うものを含む）は1回だけ作る（無効な設定は対象外）
+            var targets = Tasks.Where(t => t.Enabled && t.Archive && !string.IsNullOrWhiteSpace(t.Source))
                                .GroupBy(t => ArchiveService.SourceKey(t.Source), StringComparer.Ordinal).Select(g => g.First()).ToList();
             if (targets.Count == 0) return;
 

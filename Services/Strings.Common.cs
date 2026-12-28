@@ -9,6 +9,7 @@ namespace FilesBackup.Services
             d["完了"] = "Completed";
             d["完了（エラーあり）"] = "Completed (with errors)";
             d["スキップ"] = "Skipped";
+            d["スキップ（無効）"] = "Skipped (disabled)";
             d["中止"] = "Cancelled";
             d["エラー"] = "Error";
             d["延期"] = "Postponed";

@@ -115,6 +115,7 @@ namespace FilesBackup.Services
             d["ファイルを選択"] = "Choose file";
             d["すべて"] = "All";
             d["Delete キーでも削除できます"] = "You can also press Delete to remove";
+            d["Delete キーでも削除できます（ファイル・フォルダのドラッグ＆ドロップで追加）"] = "Press Delete to remove (drag & drop files or folders to add)";
             d["選択した項目を削除"] = "Delete selected";
             d["除外設定を保存"] = "Save exclusions";
             d["オプション"] = "Options";

@@ -451,7 +451,7 @@ namespace FilesBackup
         private void UpdateArchiveTargets()
         {
             if (lblArchiveTargets == null || lblArchiveTargets.IsDisposed) return;
-            var targets = _tasks.Where(t => t.Archive).ToList();
+            var targets = _tasks.Where(t => t.Enabled && t.Archive).ToList();
             lblArchiveTargets.Text = targets.Count == 0
                 ? L.T("対象のコピー元がありません。「バックアップ」で設定を開き、「暗号化 ZIP でも保存する」をオンにしてください")
                 : L.T("対象: ") + string.Join(L.T("、"), targets.Select(t => t.Source));
@@ -476,7 +476,7 @@ namespace FilesBackup
                 status.Text = L.T("保存先とパスワードを設定して保存してください");
                 return;
             }
-            if (!_tasks.Any(t => t.Archive))
+            if (!_tasks.Any(t => t.Enabled && t.Archive))
             {
                 status.Text = L.T("対象のコピー元がありません");
                 return;

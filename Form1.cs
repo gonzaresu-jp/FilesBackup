@@ -205,6 +205,7 @@ namespace FilesBackup
             _runUiTimer.Dispose();
             _externalPollTimer.Dispose();
             _healthTimer.Dispose();
+            CancelSpaceProbes();
             if (trayIcon != null)
             {
                 var menu = trayIcon.ContextMenuStrip;
@@ -280,6 +281,7 @@ namespace FilesBackup
 
         private void BuildUi()
         {
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -356,6 +358,7 @@ namespace FilesBackup
             if (_unsavedInput.HasUnsavedInput) return;
 
             CaptureScheduleUi();
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -571,6 +574,7 @@ namespace FilesBackup
                         _sideKey = "overview";
                         _taskIndex = -1;
                         ShowView("overview");
+                        _ = RefreshOverviewSpaceAsync();
                     }
                     break;
 
@@ -637,15 +641,18 @@ namespace FilesBackup
                     };
                     for (int i = 0; i < _tasks.Count; i++)
                     {
-                        var (glyph, color) = TaskStatusGlyph(_tasks[i]);
+                        var task = _tasks[i];
+                        var (glyph, color) = TaskStatusGlyph(task);
                         entries.Add(new SideEntry
                         {
                             Key = $"task:{i}",
                             Glyph = glyph,
                             GlyphColor = color,
-                            Text = ShortTaskLabel(_tasks[i]),
-                            Count = $"{i + 1}",
-                            Tooltip = TaskLabel(_tasks[i]),
+                            Text = ShortTaskLabel(task),
+                            TextColor = task.Enabled ? null : Theme.TextMuted,
+                            Count = task.Enabled ? $"{i + 1}" : L.T("無効"),
+                            CountColor = task.Enabled ? null : Theme.TextMuted,
+                            Tooltip = task.Enabled ? TaskLabel(task) : L.F("{0}（無効）", TaskLabel(task)),
                         });
                     }
                     entries.Add(SideEntry.Add("add-task", L.T("設定を追加")));
@@ -869,6 +876,8 @@ namespace FilesBackup
             opt.Add(tglMirror, tglHash, parallelRow);
             page.Controls.Add(opt);
 
+            page.Controls.Add(BuildOverviewSpaceCard());
+
             _loading = true;
             tglMirror.Checked = _options.MirrorMode;
             tglHash.Checked = _options.CompareByHash;
@@ -912,7 +921,7 @@ namespace FilesBackup
                 var done = _history.LastOrDefault(h => !h.Cancelled) ?? last;
                 tileCopied.Value = L.F("{0:N0} 件", done.FilesCopied);
                 tileCopied.Sub = $"{FormatBytes(done.BytesCopied)} ・ {done.Timestamp:MM/dd}";
-                int attention = done.TaskResults.Count(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
+                int attention = done.TaskResults.Count(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || (t.Status.StartsWith("スキップ") && t.Status != BackupManager.DisabledSkipStatus));
                 tileErrors.Value = L.F("{0:N0} 件", done.Errors);
                 tileErrors.ValueColor = done.Errors > 0 ? Theme.Danger : Theme.Success;
                 tileErrors.Sub = attention > 0 ? L.F("要確認の設定 {0} 件", attention) : L.T("問題はありません");
@@ -1003,12 +1012,27 @@ namespace FilesBackup
             page.Controls.Add(taskHeader);
 
             var folders = new Card(L.T("フォルダ"), L.T("コピー元の中身を、コピー先に同じ構成でコピーします"));
+            tglTaskEnabled = Toggle(L.T("この設定を有効にする"),
+                L.T("オフにすると、全体実行・事前チェック・スケジュール自動実行でスキップします"));
+            tglTaskEnabled.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
+                _tasks[_taskIndex].Enabled = tglTaskEnabled.Checked;
+                MarkTasksDirty();
+                UpdateTaskHeader();
+                UpdateTaskWarning();
+                UpdateArchiveTargets();
+                RefreshSide();
+            };
             inSrc = new ModernInput { Height = S(38), Placeholder = L.T(@"例: D:\Photos") };
             inDst = new ModernInput { Height = S(38), Placeholder = L.T(@"例: E:\Backup\Photos") };
             var rowSrc = new RowPanel { Height = S(40), BackColor = Theme.Card };
             rowSrc.AddFill(inSrc).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inSrc)));
             var rowDst = new RowPanel { Height = S(40), BackColor = Theme.Card };
             rowDst.AddFill(inDst).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inDst)));
+            lblTaskSpace = Label("", ThemedLabel.Style.Small, 20);
+            lblTaskSpace.Visible = false;
+            barTaskSpace = new ThinProgress { Height = S(6), Visible = false };
             lblTaskWarn = Label("", height: 22);
             lblTaskInfo = Label("", ThemedLabel.Style.Small, 20);
             tglTaskArchive = Toggle(L.T("暗号化 ZIP でも保存する"),
@@ -1020,8 +1044,10 @@ namespace FilesBackup
                 MarkTasksDirty();
                 UpdateArchiveTargets();
             };
-            folders.Add(Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskWarn, lblTaskInfo, tglTaskArchive);
+            folders.Add(tglTaskEnabled, Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskSpace, barTaskSpace, lblTaskWarn, lblTaskInfo, tglTaskArchive);
             page.Controls.Add(folders);
+
+            page.Controls.Add(BuildSingleTaskRunCard());
 
             var last = new Card(L.T("前回の結果"));
             lblTaskLast = Label("", height: 72);
@@ -1039,7 +1065,9 @@ namespace FilesBackup
             inSrc.ValueChanged += (s, e) => OnTaskEdited(src: true);
             inDst.ValueChanged += (s, e) => OnTaskEdited(src: false);
             inSrc.Box.Leave += (s, e) => UpdateTaskInfo();
-            inDst.Box.Leave += (s, e) => UpdateTaskInfo();
+            inDst.Box.Leave += (s, e) => { UpdateTaskInfo(); _ = RefreshTaskSpaceAsync(); };
+            EnableFolderDrop(inSrc, isDestination: false);
+            EnableFolderDrop(inDst, isDestination: true);
 
             return page;
         }
@@ -1049,6 +1077,7 @@ namespace FilesBackup
             _taskIndex = index;
             var task = _tasks[index];
             _loading = true;
+            tglTaskEnabled.Checked = task.Enabled;
             inSrc.Value = task.Source;
             inDst.Value = task.Destination;
             tglTaskArchive.Checked = task.Archive;
@@ -1057,6 +1086,7 @@ namespace FilesBackup
             UpdateTaskHeader();
             UpdateTaskWarning();
             UpdateTaskInfo();
+            _ = RefreshTaskSpaceAsync();
 
             btnTaskUp.Enabled = index > 0;
             btnTaskDown.Enabled = index < _tasks.Count - 1;
@@ -1092,7 +1122,9 @@ namespace FilesBackup
             taskHeader.TitleLabel.Text = string.IsNullOrWhiteSpace(task.Source) && string.IsNullOrWhiteSpace(task.Destination)
                 ? L.T("新しい設定")
                 : TaskLabel(task);
-            taskHeader.SubLabel.Text = L.F("設定 {0} / {1}（上から順に実行します）", _taskIndex + 1, _tasks.Count);
+            taskHeader.SubLabel.Text = task.Enabled
+                ? L.F("設定 {0} / {1}（上から順に実行します）", _taskIndex + 1, _tasks.Count)
+                : L.F("設定 {0} / {1}（無効・全体実行ではスキップします）", _taskIndex + 1, _tasks.Count);
         }
 
         private void OnTaskEdited(bool src)
@@ -1100,7 +1132,12 @@ namespace FilesBackup
             if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
             var task = _tasks[_taskIndex];
             if (src) task.Source = inSrc.Value.Trim();
-            else task.Destination = inDst.Value.Trim();
+            else
+            {
+                task.Destination = inDst.Value.Trim();
+                if (string.IsNullOrWhiteSpace(task.Destination))
+                    _ = RefreshTaskSpaceAsync();
+            }
             MarkTasksDirty();
             UpdateTaskHeader();
             UpdateTaskWarning();
@@ -1162,6 +1199,8 @@ namespace FilesBackup
             {
                 input.Value = dialog.SelectedPath;
                 UpdateTaskInfo();
+                if (ReferenceEquals(input, inDst))
+                    _ = RefreshTaskSpaceAsync();
             }
         }
 
@@ -1400,13 +1439,14 @@ namespace FilesBackup
             btnStart.Enabled = enabled;
             btnPreview.Enabled = enabled;
             btnCheck.Enabled = enabled;
+            SetTaskRunButtonsEnabled(enabled);
         }
 
-        private async Task RunBackupAsync(bool dryRun)
+        private async Task RunBackupAsync(bool dryRun, int? targetTaskIndex = null, bool skipUnsavedCheck = false)
         {
             if (_backupRunning || _startingBackup) return;
             if (BlockIfRestoringOrArchiving()) return;
-            if (!ConfirmUnsavedTasks()) return;
+            if (!skipUnsavedCheck && !ConfirmUnsavedTasks()) return;
             // 確認している間に（トレイのメニューなどから）別の処理が始まっていないか、もう一度確かめる
             if (_backupRunning || _startingBackup || BlockIfRestoringOrArchiving()) return;
 
@@ -1433,7 +1473,7 @@ namespace FilesBackup
 
                 if (!dryRun)
                 {
-                    var report = await Task.Run(manager.Validate);
+                    var report = await Task.Run(() => manager.Validate(targetTaskIndex));
                     if (report.Errors.Count > 0)
                     {
                         var answer = MessageBox.Show(
@@ -1486,7 +1526,7 @@ namespace FilesBackup
 
             try
             {
-                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual"));
+                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual", targetTaskIndex));
             }
             catch (Exception ex)
             {
@@ -1517,6 +1557,8 @@ namespace FilesBackup
                     UpdateTiles();
                     RefreshSide();
                     _ = CheckHealthAsync();
+                    if (_page == "backup" && _sideKey == "overview")
+                        _ = RefreshOverviewSpaceAsync();
                 }
                 await ShowResultAsync(result, dryRun);
             }
@@ -1579,6 +1621,7 @@ namespace FilesBackup
             btnStart.Enabled = !running;
             btnPreview.Enabled = !running;
             btnCheck.Enabled = !running;
+            SetTaskRunButtonsEnabled(!running);
             btnPause.Enabled = _backupRunning;
             btnCancel.Enabled = running && !(externalOnly && (_externalStatus?.CancelRequested ?? false));
             btnPause.Text = _currentManager is { IsPaused: true } ? L.T("再開") : L.T("一時停止");
@@ -1891,17 +1934,9 @@ namespace FilesBackup
             if (dryRun)
             {
                 sb.AppendLine();
-                // 接続できなかった（延期した）コピー先は問い合わせない。NAS の応答待ちで画面が固まらないよう、
-                // 空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
-                var targets = new List<(string Root, string Path)>();
-                var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in result.TaskResults)
-                {
-                    if (string.IsNullOrWhiteSpace(t.Destination) || t.Status == "延期") continue;
-                    string resolved = NetworkPaths.Resolve(t.Destination);
-                    string? root = SafeRoot(resolved);
-                    if (root != null && seenRoots.Add(root)) targets.Add((root, resolved));
-                }
+                // 接続できなかった（延期した）コピー先や無効スキップのコピー先は問い合わせない。
+                // NAS の応答待ちで画面が固まらないよう、空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
+                var targets = DestinationSpaceProbe.CollectPreviewSpaceTargets(result.TaskResults);
 
                 if (targets.Count > 0)
                 {
@@ -1930,16 +1965,6 @@ namespace FilesBackup
 
             MessageBox.Show(sb.ToString(), dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
                 MessageBoxButtons.OK, warn ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
-        }
-
-        private static string? SafeRoot(string path)
-        {
-            try
-            {
-                string? root = Path.GetPathRoot(Path.GetFullPath(path));
-                return string.IsNullOrEmpty(root) ? null : root;
-            }
-            catch { return null; }
         }
 
         // ================================================================
@@ -2010,12 +2035,7 @@ namespace FilesBackup
             TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.Small, Rectangle.Inflate(e.Bounds, -S(6), 0), Theme.TextMuted, flags);
         }
 
-        private static string HistoryState(BackupResult h)
-        {
-            if (h.Cancelled) return "cancel";
-            bool attention = h.Errors > 0 || h.TaskResults.Any(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || t.Status.StartsWith("スキップ"));
-            return attention ? "warn" : "ok";
-        }
+        private static string HistoryState(BackupResult h) => HistoryDisplay.HistoryState(h);
 
         private void FillHistory()
         {
@@ -2065,19 +2085,7 @@ namespace FilesBackup
             }
         }
 
-        private static string SummaryStatus(BackupResult h)
-        {
-            if (h.Cancelled) return L.T("中止");
-            int capacity = h.TaskResults.Count(t => t.Status == "容量不足");
-            int postponed = h.TaskResults.Count(t => t.Status == "延期");
-            int skipped = h.TaskResults.Count(t => t.Status.StartsWith("スキップ"));
-            if (capacity > 0) return L.F("容量不足（{0}件）", capacity);
-            if (postponed > 0) return L.F("延期（{0}件）", postponed);
-            if (skipped > 0) return L.F("スキップあり（{0}件）", skipped);
-            if (h.Errors > 0) return L.T("エラーあり");
-            if (h.TaskResults.Any(t => t.LowSpaceWarning)) return L.T("完了（空き容量わずか）");
-            return L.T("完了");
-        }
+        private static string SummaryStatus(BackupResult h) => HistoryDisplay.SummaryStatus(h);
 
         private void lvHistory_DoubleClick(object? sender, EventArgs e)
         {
@@ -2548,9 +2556,10 @@ namespace FilesBackup
             lstIgnore.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) RemoveSelectedIgnore(); };
             lstIgnore.HandleCreated += (s, e) => DarkScrollbars(lstIgnore);
             var listActions = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            listActions.AddLeft(Label(L.T("Delete キーでも削除できます"), ThemedLabel.Style.Small, 20, 260));
+            listActions.AddFill(Label(L.T("Delete キーでも削除できます（ファイル・フォルダのドラッグ＆ドロップで追加）"), ThemedLabel.Style.Small, 20));
             listActions.AddRight(Btn(L.T("選択した項目を削除"), Glyph.Delete, ButtonKind.Danger, (s, e) => RemoveSelectedIgnore()));
             cardIgnoreList.Add(lstIgnore, listActions);
+            EnableIgnoreListDrop(lstIgnore, cardIgnoreList, cardIgnoreList.Body);
             page.Controls.Add(cardIgnoreList);
 
             btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
@@ -3805,20 +3814,14 @@ namespace FilesBackup
             return $"{src} → {dst}";
         }
 
-        private (BackupResult, TaskResult)? LastResultFor(BackupTask task)
-        {
-            for (int i = _history.Count - 1; i >= 0; i--)
-            {
-                var t = _history[i].TaskResults.FirstOrDefault(r =>
-                    string.Equals(r.Source, task.Source, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(r.Destination, task.Destination, StringComparison.OrdinalIgnoreCase));
-                if (t != null) return (_history[i], t);
-            }
-            return null;
-        }
+        private (BackupResult, TaskResult)? LastResultFor(BackupTask task) =>
+            HistoryDisplay.FindLastExecutedResult(_history, task);
 
         private (string Glyph, Color? Color) TaskStatusGlyph(BackupTask task)
         {
+            if (!task.Enabled)
+                return (Glyph.Circle, Theme.TextMuted);
+
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
                 return (Glyph.Circle, Theme.TextMuted);
 
