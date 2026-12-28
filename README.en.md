@@ -57,6 +57,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - **Preview**: copies nothing, but shows how many files and how much data would be copied or deleted, and the free space at the destination.
 - **Start backup**: the window stays usable while a backup runs, and you can **pause / resume / cancel** it.
   Progress shows files checked, files and data copied, the current file, and an estimate of the time left for the current job.
+- **After backup**: before starting or while a manual backup is running, you can choose to put the PC to sleep or shut it down when done. It only runs if every job completes with no errors (skipped on errors, cancellation or partial failures), after a 30-second cancellable countdown (shutting down may lose unsaved work in other apps).
 - The last run, copied files, errors and the next scheduled run are visible at a glance.
 - **Mirror mode**: deletes files from the destination that no longer exist in the source (with the safeguards described below).
 - **Parallel copies**: "Auto" decides from the drive types of the source and destination (1 for HDDs, 4 for SSDs and NAS).
@@ -65,6 +66,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 ![Editing a job](docs/task.png)
 
 - Select a job in the list to change its source or destination, reorder it or delete it.
+- **Per-job options**: override mirror mode, versioning (on/off, retention days, size limit) and hash comparison for an individual job. Any unset option inherits the global setting.
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
 ### Schedule
