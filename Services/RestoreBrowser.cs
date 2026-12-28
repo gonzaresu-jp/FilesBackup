@@ -120,6 +120,64 @@ namespace FilesBackup.Services
         }
 
         /// <summary>
+        /// 指定フォルダ直下を列挙しながらクエリに一致する項目だけを収集する（ルート直下の世代フォルダは除く）。
+        /// 件数上限（maxItems）は一致した項目数に対して適用するため、上限超フォルダでも後ろのファイルを見つけられる。
+        /// </summary>
+        public static RestoreListResult SearchDirectory(
+            string dir,
+            string snapshotRoot,
+            string? query,
+            int maxItems,
+            CancellationToken ct = default)
+        {
+            string normalizedQuery = NormalizeQuery(query);
+            if (normalizedQuery.Length == 0)
+                return ListDirectory(dir, snapshotRoot, maxItems, ct);
+
+            var di = new DirectoryInfo(dir);
+            bool atRoot = string.Equals(
+                Path.GetFullPath(dir).TrimEnd('\\', '/'),
+                Path.GetFullPath(snapshotRoot).TrimEnd('\\', '/'),
+                StringComparison.OrdinalIgnoreCase);
+
+            var entries = new List<RestoreEntry>();
+            bool limitReached = false;
+
+            foreach (var sub in di.EnumerateDirectories())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (atRoot && sub.Name.Equals(BackupManager.VersionsFolderName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!MatchesNormalizedQuery(sub.Name, sub.Name, normalizedQuery))
+                    continue;
+                if (entries.Count >= maxItems)
+                {
+                    limitReached = true;
+                    break;
+                }
+                entries.Add(FromDirectory(sub, sub.Name));
+            }
+
+            if (!limitReached)
+            {
+                foreach (var file in di.EnumerateFiles())
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!MatchesNormalizedQuery(file.Name, file.Name, normalizedQuery))
+                        continue;
+                    if (entries.Count >= maxItems)
+                    {
+                        limitReached = true;
+                        break;
+                    }
+                    entries.Add(FromFile(file, file.Name));
+                }
+            }
+
+            return new RestoreListResult(entries, limitReached, InaccessibleCount: 0);
+        }
+
+        /// <summary>
         /// baseDir 配下を再帰的に検索する。
         /// 上限（maxItems）に達したら打ち切り、LimitReached = true を返す。
         /// シンボリックリンク・ジャンクションは辿らない。
@@ -142,11 +200,14 @@ namespace FilesBackup.Services
 
             var stack = new Stack<string>();
             stack.Push(fullBase);
+            bool isBase = true;
 
             while (stack.Count > 0 && !limitReached)
             {
                 ct.ThrowIfCancellationRequested();
                 string current = stack.Pop();
+                bool currentIsBase = isBase;
+                isBase = false;
                 bool atRoot = string.Equals(current.TrimEnd('\\', '/'), fullRoot, StringComparison.OrdinalIgnoreCase);
 
                 DirectoryInfo di;
@@ -206,6 +267,7 @@ namespace FilesBackup.Services
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    if (currentIsBase) throw;
                     inaccessible++;
                 }
             }

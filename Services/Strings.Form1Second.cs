@@ -157,7 +157,7 @@ namespace FilesBackup.Services
             d["「{0}」から {1} 件を追加しました（重複 {2} 件はスキップ）"] = "Added {1} item(s) from \"{0}\" ({2} duplicate(s) skipped)";
             d["「{0}」から {1} 件を追加しました"] = "Added {1} item(s) from \"{0}\"";
             d["パスをテスト"] = "Test a path";
-            d["任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます"] = "Enter any file or folder path to immediately check whether it is excluded by the current rules";
+            d["任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます（隠し/システム属性・リンクによる除外は判定に含みません）"] = "Enter any file or folder path to immediately check whether it is excluded by the current rules (hidden/system attributes and links are not evaluated)";
             d[@"例: C:\work\app\node_modules\index.js、D:\docs\temp.tmp"] = @"e.g. C:\work\app\node_modules\index.js, D:\docs\temp.tmp";
             d["パスを入力すると判定結果を表示します"] = "Enter a path to see whether it is excluded";
             d["強制除外"] = "Always excluded";

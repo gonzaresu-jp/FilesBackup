@@ -235,4 +235,138 @@ internal static partial class Program
         // 入力途中の不正文字で例外を投げない
         Check(!matcher.TestPath("C:\\bad|path\0name").IsExcluded, "不正な文字を含んでも例外にならない");
     }
+
+    private static void IgnoreMatcherRegressions()
+    {
+        // B1: ミラー削除保護 — コピー元がドライブ直下（例 E:\）、コピー先がサブフォルダ（例 Z:\bk）、
+        // SkipHiddenAndSystem=false のときも、コピー先にあるドライブ直下システム項目相当は保護される
+        var emptyMatcher = new IgnoreMatcher(new IgnoreConfig());
+        string dstRoot = D("reg_b1_dst");
+        var b1Items = new (string Name, bool IsDir)[]
+        {
+            ("$RECYCLE.BIN", true),
+            ("System Volume Information", true),
+            ("pagefile.sys", false),
+            ("DumpStack.log", false),
+            ("hiberfil.sys", false),
+            ("swapfile.sys", false),
+            ("DumpStack.log.tmp", false),
+        };
+
+        var mirrorMgr = M(Array.Empty<(string, string)>(), options: new BackupOptions { SkipHiddenAndSystem = false, UseShadowCopy = false });
+        var isProtectedMethod = typeof(BackupManager).GetMethod("IsProtectedFromMirror", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+        bool allProtectedMatcher = true;
+        bool allProtectedManager = true;
+        foreach (var (name, isDir) in b1Items)
+        {
+            string dstPath = Path.Combine(dstRoot, name);
+            string srcEq = Path.Combine(@"E:\", name);
+            if (!emptyMatcher.IsExcludedForMirror(dstPath, name, srcEq, isDir, @"E:\", dstRoot))
+                allProtectedMatcher = false;
+
+            FileSystemInfo fsi;
+            if (isDir)
+            {
+                Directory.CreateDirectory(dstPath);
+                fsi = new DirectoryInfo(dstPath);
+            }
+            else
+            {
+                F(dstPath, "sys");
+                fsi = new FileInfo(dstPath);
+            }
+            if (!(bool)isProtectedMethod.Invoke(mirrorMgr, new object[] { fsi, srcEq, isDir })!)
+                allProtectedManager = false;
+        }
+        Check(allProtectedMatcher && allProtectedManager,
+            "B1: コピー元がドライブ直下のとき、コピー先サブフォルダのシステム項目（$RECYCLE.BIN / System Volume Information / pagefile.sys / DumpStack.log 等）がミラー削除から保護される");
+
+        Check(!emptyMatcher.IsExcludedForMirror(Path.Combine(dstRoot, "sub", "pagefile.sys"), "pagefile.sys", @"E:\sub\pagefile.sys", false, @"E:\", dstRoot),
+            "B1: ドライブ直下ではないサブフォルダ内の同名ファイルは強制保護しない");
+
+        // B2: 世代フォルダ（.FilesBackup-versions）やその配下をコピー元にした既存設定がスキップされない
+        string verSrcParent = D("reg_b2_parent");
+        string verSrcRoot = Path.Combine(verSrcParent, BackupManager.VersionsFolderName);
+        string verSrcStamp = Path.Combine(verSrcRoot, "2026-01-01_120000");
+        F(Path.Combine(verSrcStamp, "doc.txt"), "older-version");
+
+        Check(!emptyMatcher.IsPathOrAncestorExcluded(verSrcRoot) &&
+              !emptyMatcher.IsPathOrAncestorExcluded(verSrcStamp),
+            "B2: IsPathOrAncestorExcluded は世代フォルダ自体およびその配下を強制除外しない");
+        Check(emptyMatcher.IsPathOrAncestorExcluded(@"C:\$RECYCLE.BIN") &&
+              emptyMatcher.IsPathOrAncestorExcluded(@"C:\System Volume Information\sub"),
+            "B2: ドライブ直下のシステム項目とその配下は引き続きコピー元除外として判定する");
+
+        string verDst1 = Path.Combine(_root, "reg_b2_dst1");
+        var resRoot = M(new[] { (verSrcRoot, verDst1) }).ExecuteAllWithResult();
+        Check(resRoot.TaskResults.Count == 1 && resRoot.TaskResults[0].Status == "完了" &&
+              resRoot.FilesCopied == 1 &&
+              File.ReadAllText(Path.Combine(verDst1, "2026-01-01_120000", "doc.txt")) == "older-version",
+            $"B2: 世代フォルダ自体をコピー元にしたバックアップがスキップされずコピーされる（status={resRoot.TaskResults[0].Status}, copied={resRoot.FilesCopied}）");
+
+        string verDst2 = Path.Combine(_root, "reg_b2_dst2");
+        var resStamp = M(new[] { (verSrcStamp, verDst2) }).ExecuteAllWithResult();
+        Check(resStamp.TaskResults.Count == 1 && resStamp.TaskResults[0].Status == "完了" &&
+              resStamp.FilesCopied == 1 &&
+              File.ReadAllText(Path.Combine(verDst2, "doc.txt")) == "older-version",
+            $"B2: 世代フォルダ内の日時フォルダをコピー元にしたバックアップがスキップされずコピーされる（status={resStamp.TaskResults[0].Status}, copied={resStamp.FilesCopied}）");
+
+        string verArchDst = D("reg_b2_arch");
+        var archMgr = M(new[] { (verSrcStamp, verDst2) });
+        archMgr.Tasks[0].Archive = true;
+        var archCfg = new ArchiveConfig
+        {
+            Enabled = true,
+            Folder = verArchDst,
+            PasswordProtected = Secrets.Protect("TestPass1234!"),
+            Keep = 2,
+        };
+        var archOutcomes = archMgr.CreateArchivesNow(archCfg, CancellationToken.None);
+        Check(archOutcomes.Count == 1 && archOutcomes[0].ZipPath != null && archOutcomes[0].Files == 1,
+            $"B2: 世代フォルダ配下をコピー元にした暗号化アーカイブもスキップされず作成される（files={archOutcomes.FirstOrDefault()?.Files}）");
+
+        // 明示的にパス除外していれば引き続きスキップする
+        var explicitMatcher = new IgnoreMatcher(new IgnoreConfig { Paths = { verSrcRoot } });
+        Check(explicitMatcher.IsPathOrAncestorExcluded(verSrcStamp),
+            "B2: 世代フォルダを明示的にパス除外した場合は引き続き除外される");
+
+        // B5: コピー元がドライブ全体（例 C:\）のとき、カレントフォルダが C:\ 以外でも TestPath が本番と同じ結果を返す
+        string prevCwd = Environment.CurrentDirectory;
+        string subCwdOnC = Path.Combine(Path.GetTempPath(), "fb_b5_cwd_" + Guid.NewGuid().ToString("N")[..6]);
+        Directory.CreateDirectory(subCwdOnC);
+        try
+        {
+            Environment.CurrentDirectory = subCwdOnC;
+            string driveRoot = Path.GetPathRoot(subCwdOnC)!; // 通常 "C:\"
+            var driveMatcher = new IgnoreMatcher(new IgnoreConfig
+            {
+                FolderNames = { "node_modules" },
+                Patterns = { "build/*.o" },
+            });
+
+            var hitNode = driveMatcher.TestPath(Path.Combine(driveRoot, "work", "node_modules", "index.js"), isDirectory: false, sourceRoots: new[] { driveRoot });
+            var hitGlob = driveMatcher.TestPath(Path.Combine(driveRoot, "build", "main.o"), isDirectory: false, sourceRoots: new[] { driveRoot });
+            var keepFile = driveMatcher.TestPath(Path.Combine(driveRoot, "work", "keep.txt"), isDirectory: false, sourceRoots: new[] { driveRoot });
+
+            Check(hitNode.IsExcluded && hitNode.Kind == IgnoreMatchKind.FolderName && hitNode.MatchedRule == "node_modules",
+                $"B5: カレントがサブフォルダでもドライブ直下コピー元（{driveRoot}）配下のフォルダ名ルールが一致する（excluded={hitNode.IsExcluded}, kind={hitNode.Kind}）");
+            Check(hitGlob.IsExcluded && hitGlob.Kind == IgnoreMatchKind.Pattern && hitGlob.MatchedRule == "build/*.o",
+                $"B5: ドライブ直下コピー元（{driveRoot}）配下の相対パターンが一致する（excluded={hitGlob.IsExcluded}, kind={hitGlob.Kind}）");
+            Check(!keepFile.IsExcluded,
+                "B5: ドライブ直下コピー元配下の通常ファイルは対象になる");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = prevCwd;
+            try { Directory.Delete(subCwdOnC, recursive: true); } catch { }
+        }
+
+        // NB3: コピー元フォルダ自身の名前がフォルダ名ルールと一致しても、本番と同様にコピー元自体は除外しない
+        var binMatcher = new IgnoreMatcher(new IgnoreConfig { FolderNames = { "bin" } });
+        Check(!binMatcher.TestPath(@"C:\w\bin", isDirectory: true, sourceRoots: new[] { @"C:\w\bin" }).IsExcluded &&
+              !binMatcher.TestPath(@"C:\w\bin\app.exe", isDirectory: false, sourceRoots: new[] { @"C:\w\bin" }).IsExcluded &&
+              binMatcher.TestPath(@"C:\w\bin\bin\app.exe", isDirectory: false, sourceRoots: new[] { @"C:\w\bin" }).IsExcluded,
+            "NB3: コピー元自身の名前がフォルダ名ルールと一致しても除外せず、配下の同名フォルダだけ除外する");
+    }
 }

@@ -131,6 +131,7 @@ internal static partial class Program
             ("#71 未保存変更の実行前確認（タスク・除外・スケジュール）", UnsavedRunGuard),
             ("#71 除外設定の定番プリセットと重複排除", IgnorePresetsApplyAndDedup),
             ("#71 除外マッチャーのパス一致テスト（本番と共通ロジック）", IgnoreMatcherTestPath),
+            ("#71 除外マッチャー回帰：ミラー保護・世代フォルダコピー元・ドライブ直下テスト", IgnoreMatcherRegressions),
             ("#72 復元画面のフィルタ・ソート純粋関数", RestoreFilterAndSortPure),
             ("#72 復元画面の配下検索・上限・キャンセル・世代変更ファイル一覧", RestoreSearchAndVersionFlat),
         };
@@ -2037,9 +2038,13 @@ internal static partial class Program
     private static void ForcedExcludes()
     {
         var m = M(Array.Empty<(string, string)>());
-        var set = (HashSet<string>)typeof(BackupManager).GetField("_ignorePathSet", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(m)!;
+        var matcher = (IgnoreMatcher)typeof(BackupManager).GetField("_matcher", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(m)!;
         string sysRoot = Path.GetPathRoot(Environment.SystemDirectory)!;
-        Check(set.Contains(Path.Combine(sysRoot, "pagefile.sys")) && set.Contains(Path.Combine(sysRoot, "System Volume Information")),
+        string pagefile = Path.Combine(sysRoot, "pagefile.sys");
+        string svi = Path.Combine(sysRoot, "System Volume Information");
+        Check(matcher.MatchesFileBeforeAttributes(pagefile, "pagefile.sys", ".sys") &&
+              matcher.MatchesDirectoryBeforeAttributes(svi, "System Volume Information") &&
+              matcher.IsPathOrAncestorExcluded(svi),
             "各ドライブ直下の pagefile.sys・System Volume Information を除外");
     }
 

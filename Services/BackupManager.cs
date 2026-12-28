@@ -85,7 +85,6 @@ namespace FilesBackup.Services
 
         // 除外ルール（ApplyIgnore で組み立てる。本番判定とテスト画面で共通の IgnoreMatcher を使う）
         private IgnoreMatcher _matcher = IgnoreMatcher.Empty;
-        private HashSet<string> _ignorePathSet = new(StringComparer.OrdinalIgnoreCase);
 
         // 相対のワイルドカードを比べる基準（実行中の設定のコピー元・コピー先。null ならフルパスと比べる）
         private string? _globSrcRoot;
@@ -146,7 +145,6 @@ namespace FilesBackup.Services
         public void ApplyIgnore(IgnoreConfig config)
         {
             _matcher = new IgnoreMatcher(config);
-            _ignorePathSet = _matcher.BuildEffectivePathSet();
         }
 
         // ================= 事前チェック =================

@@ -119,9 +119,13 @@ namespace FilesBackup.Services
             d["変更ファイルを読み込んでいます…"] = "Loading changed files…";
             d["読み込みを中止しました"] = "Loading cancelled";
             d["配下のフォルダを検索しています…"] = "Searching subfolders…";
+            d["このフォルダを検索しています…"] = "Searching this folder…";
+            d["変更ファイルを検索しています…"] = "Searching changed files…";
             d["検索を中止しました"] = "Search cancelled";
             d["検索できませんでした: {0}"] = "Search failed: {0}";
             d["配下検索の結果: フォルダ {0:N0} 個、ファイル {1:N0} 個"] = "Subfolder search: {0:N0} folders, {1:N0} files";
+            d["絞り込み結果: フォルダ {0:N0} 個、ファイル {1:N0} 個"] = "Filtered: {0:N0} folders, {1:N0} files";
+            d["変更ファイル（検索結果）: {0:N0} 個"] = "Changed files (search): {0:N0}";
             d["（上限 {0:N0} 件に達したため検索を打ち切りました）"] = " (stopped at the {0:N0}-item limit)";
             d["（読めないフォルダ {0:N0} 件をスキップ）"] = " (skipped {0:N0} unreadable folder(s))";
             d["変更ファイル（絞り込み）: {0:N0} / {1:N0} 個"] = "Changed files (filtered): {0:N0} of {1:N0}";

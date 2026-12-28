@@ -173,5 +173,47 @@ internal static partial class Program
               File.ReadAllText(Path.Combine(restoreOut, "a", "b", "c", "changed1.txt")) == "v1" &&
               File.ReadAllText(Path.Combine(restoreOut, "x", "y", "changed2.txt")) == "v2",
             "変更ファイル一覧の項目を RestoreService.Restore で元の階層構造のまま復元できる");
+
+        // 7. B4: 上限超フォルダでも SearchDirectory が列挙しながら照合して後ろのファイルを見つける
+        string bigDir = D("rb_bigdir");
+        for (int i = 0; i < 40; i++)
+            F(Path.Combine(bigDir, $"item_{i:D4}.txt"), "x");
+        F(Path.Combine(bigDir, "zzz-target.txt"), "found");
+        Directory.CreateDirectory(Path.Combine(bigDir, BackupManager.VersionsFolderName));
+
+        var cappedList = RestoreBrowser.ListDirectory(bigDir, bigDir, maxItems: 10);
+        Check(cappedList.LimitReached && cappedList.Entries.Count == 10 &&
+              !cappedList.Entries.Any(e => e.Name == "zzz-target.txt"),
+            "B4 前提: 上限（10 件）に達した通常一覧には後ろの zzz-target.txt が含まれない");
+
+        var foundTail = RestoreBrowser.SearchDirectory(bigDir, bigDir, "zzz-target", maxItems: 10, CancellationToken.None);
+        Check(!foundTail.LimitReached && foundTail.Entries.Count == 1 && foundTail.Entries[0].Name == "zzz-target.txt",
+            $"B4: 上限超フォルダでも SearchDirectory で後ろのファイル zzz-target.txt を見つけられる（count={foundTail.Entries.Count}, limit={foundTail.LimitReached}）");
+
+        var cappedMatches = RestoreBrowser.SearchDirectory(bigDir, bigDir, "item_", maxItems: 5, CancellationToken.None);
+        Check(cappedMatches.LimitReached && cappedMatches.Entries.Count == 5,
+            $"B4: SearchDirectory は一致件数に対して上限（5 件）を適用する（count={cappedMatches.Entries.Count}, limit={cappedMatches.LimitReached}）");
+
+        var skipVer = RestoreBrowser.SearchDirectory(bigDir, bigDir, BackupManager.VersionsFolderName, maxItems: 10, CancellationToken.None);
+        Check(skipVer.Entries.Count == 0,
+            "B4: SearchDirectory もスナップショット直下の .FilesBackup-versions を除外する");
+
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            bool dirSearchCancelled = false;
+            try { RestoreBrowser.SearchDirectory(bigDir, bigDir, "item_", maxItems: 10, cts.Token); }
+            catch (OperationCanceledException) { dirSearchCancelled = true; }
+            Check(dirSearchCancelled, "B4: SearchDirectory はキャンセルに即応する");
+        }
+
+        // 8. NB5: 起点のフォルダが存在しないときは「0 件（スキップ 1）」にせず例外を投げる
+        string missingDir = Path.Combine(_root, "rb_does_not_exist");
+        bool flatThrew = false, recThrew = false;
+        try { RestoreBrowser.ListVersionChangedFiles(missingDir, maxItems: 100, CancellationToken.None); }
+        catch (IOException) { flatThrew = true; }
+        try { RestoreBrowser.SearchRecursive(missingDir, missingDir, "a", maxItems: 100, CancellationToken.None); }
+        catch (IOException) { recThrew = true; }
+        Check(flatThrew && recThrew, "NB5: 起点フォルダが存在しない場合は例外を投げ、読めないフォルダのエラーとして扱える");
     }
 }

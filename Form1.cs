@@ -2252,7 +2252,7 @@ namespace FilesBackup
             presets.Add(presetRow, lblPresetStatus);
             page.Controls.Add(presets);
 
-            var testCard = new Card(L.T("パスをテスト"), L.T("任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます"));
+            var testCard = new Card(L.T("パスをテスト"), L.T("任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます（隠し/システム属性・リンクによる除外は判定に含みません）"));
             inIgnoreTest = new ModernInput { Height = S(38), Placeholder = L.T(@"例: C:\work\app\node_modules\index.js、D:\docs\temp.tmp") };
             lblIgnoreTestResult = Label(L.T("パスを入力すると判定結果を表示します"), ThemedLabel.Style.Small, 22);
             inIgnoreTest.ValueChanged += (s, e) => UpdateIgnoreTestResult();

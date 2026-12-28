@@ -44,35 +44,6 @@ namespace FilesBackup.Services
 
         public IgnoreConfig Config { get; }
 
-        /// <summary>設定されたパスと、各ドライブ直下の強制除外パスを合わせたセットを返す（互換用）</summary>
-        internal HashSet<string> BuildEffectivePathSet()
-        {
-            var set = new HashSet<string>(_pathMap.Keys, StringComparer.OrdinalIgnoreCase);
-            foreach (var drive in SafeReadyDrives())
-            {
-                foreach (var name in ForcedRootFolders.Concat(ForcedRootFiles))
-                {
-                    try { set.Add(Path.GetFullPath(Path.Combine(drive, name)).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); }
-                    catch { }
-                }
-            }
-            return set;
-        }
-
-        private static IEnumerable<string> SafeReadyDrives()
-        {
-            var roots = new List<string>();
-            try
-            {
-                foreach (var d in DriveInfo.GetDrives())
-                {
-                    try { if (d.IsReady) roots.Add(d.RootDirectory.FullName); } catch { }
-                }
-            }
-            catch { }
-            return roots;
-        }
-
         public IgnoreMatcher(IgnoreConfig? config)
         {
             Config = (config ?? new IgnoreConfig()).Normalize();
@@ -111,6 +82,18 @@ namespace FilesBackup.Services
             _relativeGlobs = Config.Patterns.Where(IsRelativePathGlob).Select(p => (GlobToRegex(p), p)).ToList();
         }
 
+        /// <summary>各ドライブ・共有直下の強制除外項目か（pagefile.sys・System Volume Information など。世代フォルダは含まない）</summary>
+        public static bool IsForcedVolumeRootItem(string fullPath, string name, out string matchedRule)
+        {
+            if (ForcedRootNames.Contains(name) && IsAtVolumeRoot(fullPath))
+            {
+                matchedRule = name;
+                return true;
+            }
+            matchedRule = "";
+            return false;
+        }
+
         /// <summary>常に除外する項目か（各ドライブ直下の pagefile.sys など、このアプリの版フォルダ）</summary>
         public static bool IsAlwaysExcluded(string fullPath, string name, out string matchedRule)
         {
@@ -119,13 +102,7 @@ namespace FilesBackup.Services
                 matchedRule = BackupManager.VersionsFolderName;
                 return true;
             }
-            if (ForcedRootNames.Contains(name) && IsAtVolumeRoot(fullPath))
-            {
-                matchedRule = name;
-                return true;
-            }
-            matchedRule = "";
-            return false;
+            return IsForcedVolumeRootItem(fullPath, name, out matchedRule);
         }
 
         public static bool IsAlwaysExcluded(FileSystemInfo item) =>
@@ -139,31 +116,68 @@ namespace FilesBackup.Services
                    parent.TrimEnd('\\').Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>ファイル単体に対する除外判定（属性・リンク判定より先に確かめるルール）</summary>
-        public bool MatchesFileBeforeAttributes(string fullPath, string fileName, string extension)
+        private bool TryMatchFileBeforeAttributes(string fullPath, string fileName, string extension, out IgnoreMatchKind kind, out string rule)
         {
-            if (_extensions.Count > 0 && !string.IsNullOrEmpty(extension) && _extensions.ContainsKey(extension))
+            if (_extensions.Count > 0 && !string.IsNullOrEmpty(extension) && _extensions.TryGetValue(extension, out var extRule))
+            {
+                kind = IgnoreMatchKind.Extension;
+                rule = extRule;
                 return true;
-            if (TryMatchPath(fullPath, out _))
+            }
+            if (TryMatchPath(fullPath, out var pathRule))
+            {
+                kind = IgnoreMatchKind.Path;
+                rule = pathRule;
                 return true;
-            if (IsAlwaysExcluded(fullPath, fileName, out _))
+            }
+            if (IsAlwaysExcluded(fullPath, fileName, out var forcedRule))
+            {
+                kind = IgnoreMatchKind.AlwaysExcluded;
+                rule = forcedRule;
                 return true;
+            }
+            kind = IgnoreMatchKind.None;
+            rule = "";
             return false;
         }
+
+        private bool TryMatchDirectoryBeforeAttributes(string fullPath, string dirName, out IgnoreMatchKind kind, out string rule)
+        {
+            if (TryMatchPath(fullPath, out var pathRule))
+            {
+                kind = IgnoreMatchKind.Path;
+                rule = pathRule;
+                return true;
+            }
+            if (_folderNames.Count > 0 && _folderNames.TryGetValue(dirName, out var folderRule))
+            {
+                kind = IgnoreMatchKind.FolderName;
+                rule = folderRule;
+                return true;
+            }
+            if (IsAlwaysExcluded(fullPath, dirName, out var forcedRule))
+            {
+                kind = IgnoreMatchKind.AlwaysExcluded;
+                rule = forcedRule;
+                return true;
+            }
+            kind = IgnoreMatchKind.None;
+            rule = "";
+            return false;
+        }
+
+        /// <summary>ファイル単体に対する除外判定（属性・リンク判定より先に確かめるルール）</summary>
+        public bool MatchesFileBeforeAttributes(string fullPath, string fileName, string extension) =>
+            TryMatchFileBeforeAttributes(fullPath, fileName, extension, out _, out _);
 
         /// <summary>フォルダ単体に対する除外判定（属性・リンク判定より先に確かめるルール）</summary>
-        public bool MatchesDirectoryBeforeAttributes(string fullPath, string dirName)
-        {
-            if (TryMatchPath(fullPath, out _))
-                return true;
-            if (_folderNames.Count > 0 && _folderNames.ContainsKey(dirName))
-                return true;
-            if (IsAlwaysExcluded(fullPath, dirName, out _))
-                return true;
-            return false;
-        }
+        public bool MatchesDirectoryBeforeAttributes(string fullPath, string dirName) =>
+            TryMatchDirectoryBeforeAttributes(fullPath, dirName, out _, out _);
 
-        /// <summary>normalizedPath 自体またはその親フォルダが、パス指定・強制除外に含まれているか（コピー元自体のスキップ判定用）</summary>
+        /// <summary>
+        /// normalizedPath 自体またはその親フォルダが、パス指定・ドライブ直下の強制除外に含まれているか（コピー元自体のスキップ判定用）。
+        /// 世代フォルダ（.FilesBackup-versions）自体はコピー元として指定する既存構成を妨げないよう含めない。
+        /// </summary>
         public bool IsPathOrAncestorExcluded(string normalizedPath)
         {
             string trimmed = normalizedPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -173,41 +187,36 @@ namespace FilesBackup.Services
                     trimmed.StartsWith(p + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
+            if (trimmed.Length == 2 && trimmed[1] == ':')
+                return false;
+
             string name = Path.GetFileName(trimmed);
-            if (!string.IsNullOrEmpty(name) && IsAlwaysExcluded(trimmed, name, out _))
+            if (!string.IsNullOrEmpty(name) && IsForcedVolumeRootItem(trimmed, name, out _))
                 return true;
             foreach (var anc in EnumerateAncestors(trimmed))
             {
                 string ancName = Path.GetFileName(anc);
-                if (!string.IsNullOrEmpty(ancName) && IsAlwaysExcluded(anc, ancName, out _))
+                if (!string.IsNullOrEmpty(ancName) && IsForcedVolumeRootItem(anc, ancName, out _))
                     return true;
             }
             return false;
         }
 
-        /// <summary>ファイル単体に対する除外判定（詳細版）</summary>
+        /// <summary>ファイル単体に対する除外判定（詳細版。パステスト等で一致ルール種別を取得する用途）</summary>
         public IgnoreMatchResult MatchFile(string fullPath, string fileName, string extension, string? root = null)
         {
-            if (_extensions.Count > 0 && !string.IsNullOrEmpty(extension) && _extensions.TryGetValue(extension, out var extRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.Extension, extRule, fullPath);
-            if (TryMatchPath(fullPath, out var pathRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.Path, pathRule, fullPath);
-            if (IsAlwaysExcluded(fullPath, fileName, out var forcedRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.AlwaysExcluded, forcedRule, fullPath);
+            if (TryMatchFileBeforeAttributes(fullPath, fileName, extension, out var kind, out var rule))
+                return new IgnoreMatchResult(true, kind, rule, fullPath);
             if (TryMatchGlob(fullPath, root, out var globRule))
                 return new IgnoreMatchResult(true, IgnoreMatchKind.Pattern, globRule, fullPath);
             return IgnoreMatchResult.Included;
         }
 
-        /// <summary>フォルダ単体に対する除外判定（BackupManager.IsDirExcluded から直接呼ぶ）</summary>
+        /// <summary>フォルダ単体に対する除外判定（詳細版。パステスト等で一致ルール種別を取得する用途）</summary>
         public IgnoreMatchResult MatchDirectory(string fullPath, string dirName, string? root = null)
         {
-            if (TryMatchPath(fullPath, out var pathRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.Path, pathRule, fullPath);
-            if (_folderNames.Count > 0 && _folderNames.TryGetValue(dirName, out var folderRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.FolderName, folderRule, fullPath);
-            if (IsAlwaysExcluded(fullPath, dirName, out var forcedRule))
-                return new IgnoreMatchResult(true, IgnoreMatchKind.AlwaysExcluded, forcedRule, fullPath);
+            if (TryMatchDirectoryBeforeAttributes(fullPath, dirName, out var kind, out var rule))
+                return new IgnoreMatchResult(true, kind, rule, fullPath);
             if (TryMatchGlob(fullPath, root, out var globRule))
                 return new IgnoreMatchResult(true, IgnoreMatchKind.Pattern, globRule, fullPath);
             return IgnoreMatchResult.Included;
@@ -217,6 +226,10 @@ namespace FilesBackup.Services
         public bool IsExcludedForMirror(string dstFullPath, string dstName, string srcEquivalent, bool isDirectory, string? srcRoot, string? dstRoot)
         {
             if (IsAlwaysExcluded(dstFullPath, dstName, out _))
+                return true;
+            string srcTrimmed = srcEquivalent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string srcName = Path.GetFileName(srcTrimmed);
+            if (!string.IsNullOrEmpty(srcName) && IsAlwaysExcluded(srcTrimmed, srcName, out _))
                 return true;
             if (TryMatchPath(dstFullPath, out _) || TryMatchPath(srcEquivalent, out _))
                 return true;
@@ -253,14 +266,15 @@ namespace FilesBackup.Services
             string full;
             try
             {
-                full = Path.GetFullPath(rawPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                full = NormalizeRootedPreserveRoot(rawPath);
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 return IgnoreMatchResult.Included;
             }
 
-            string? volumeRoot = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? volumeRoot = Path.GetPathRoot(full);
+            if (volumeRoot != null) volumeRoot = Path.TrimEndingDirectorySeparator(volumeRoot);
             bool isVolumeRoot = volumeRoot != null && full.Equals(volumeRoot, StringComparison.OrdinalIgnoreCase);
 
             if (effectiveDir == null)
@@ -284,17 +298,18 @@ namespace FilesBackup.Services
                 string ancName = Path.GetFileName(ancestor);
                 if (string.IsNullOrEmpty(ancName)) continue;
 
-                // コピー元が特定できている場合、コピー元より上のフォルダにはフォルダ名・相対パターンを当てない（本番と同じ）
+                // コピー元が特定できている場合、コピー元自身およびコピー元より上のフォルダには
+                // フォルダ名・相対パターンを当てない（本番と同じ）
                 bool insideSource = matchedSourceRoot == null ||
                     (BackupManager.IsSameOrInside(ancestor, matchedSourceRoot) &&
-                     !ancestor.Equals(matchedSourceRoot, StringComparison.OrdinalIgnoreCase));
+                     !SamePath(ancestor, matchedSourceRoot));
 
                 if (insideSource)
                 {
                     var dirHit = MatchDirectory(ancestor, ancName, matchedSourceRoot);
                     if (dirHit.IsExcluded) return dirHit;
                 }
-                else if (IsAlwaysExcluded(ancestor, ancName, out var forcedRule))
+                else if (IsForcedVolumeRootItem(ancestor, ancName, out var forcedRule))
                 {
                     return new IgnoreMatchResult(true, IgnoreMatchKind.AlwaysExcluded, forcedRule, ancestor);
                 }
@@ -308,6 +323,17 @@ namespace FilesBackup.Services
             }
 
             string name = Path.GetFileName(full);
+
+            // テスト対象がコピー元フォルダ自身と一致する場合は、本番のコピー元スキップ判定（IsPathOrAncestorExcluded）と合わせる
+            if (matchedSourceRoot != null && SamePath(full, matchedSourceRoot))
+            {
+                if (TryMatchPathWithNetwork(full, out var srcPathRule))
+                    return new IgnoreMatchResult(true, IgnoreMatchKind.Path, srcPathRule, full);
+                if (IsForcedVolumeRootItem(full, name, out var srcForcedRule))
+                    return new IgnoreMatchResult(true, IgnoreMatchKind.AlwaysExcluded, srcForcedRule, full);
+                return IgnoreMatchResult.Included;
+            }
+
             if (effectiveDir == true)
             {
                 if (TryMatchPathWithNetwork(full, out var pRule))
@@ -456,6 +482,13 @@ namespace FilesBackup.Services
             return false;
         }
 
+        private static string NormalizeRootedPreserveRoot(string path) =>
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+        private static bool SamePath(string a, string b) =>
+            a.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+             .Equals(b.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+
         private static string? FindLongestMatchingRoot(string fullPath, IEnumerable<string>? sourceRoots)
         {
             if (sourceRoots == null) return null;
@@ -466,7 +499,9 @@ namespace FilesBackup.Services
                 try
                 {
                     if (!BackupManager.IsSameOrInside(fullPath, raw)) continue;
-                    string norm = Path.GetFullPath(raw).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    // ドライブ直下（"C:\"）の末尾 "\" を残さないと、後続の Path.GetFullPath("C:") が
+                    // カレントフォルダに解決されてしまうため Path.TrimEndingDirectorySeparator を使う
+                    string norm = NormalizeRootedPreserveRoot(raw);
                     if (best == null || norm.Length > best.Length)
                         best = norm;
                 }
