@@ -90,30 +90,43 @@ namespace FilesBackup
                     return;
                 }
 
-                // カウントダウン中に別のバックアップ（自動実行・トレイ等）や復元・アーカイブが始まっていれば見送る
-                if (IsBusy)
-                {
-                    Logger.Warn(L.T("別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました"));
-                    return;
-                }
-
-                using var powerLock = RunLock.TryAcquire();
-                if (!powerLock.Acquired || IsBusy)
-                {
-                    Logger.Warn(L.T("別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました"));
-                    return;
-                }
-
                 string actionName = decision.Action == PostBackupAction.Shutdown ? L.T("シャットダウン") : L.T("スリープ");
-                Logger.Info(L.F("バックアップ成功完了後の電源操作を実行します: {0}", actionName));
-                try
+                bool executed = false;
+                Exception? powerError = null;
+                using (var powerLock = RunLock.TryAcquire())
                 {
-                    PostBackupPower.Execute(decision, new WindowsPowerActionPlatform());
+                    try
+                    {
+                        executed = PostBackupPower.ExecuteIfIdle(
+                            decision,
+                            new WindowsPowerActionPlatform(),
+                            () =>
+                            {
+                                if (!powerLock.Acquired || IsBusy)
+                                    return false;
+                                Logger.Info(L.F("バックアップ成功完了後の電源操作を実行します: {0}", actionName));
+                                return true;
+                            });
+                    }
+                    catch (Exception ex)
+                    {
+                        powerError = ex;
+                    }
                 }
-                catch (Exception ex)
+
+                if (powerError != null)
                 {
-                    Logger.Error(L.F("完了後の電源操作（{0}）に失敗しました", actionName), ex);
-                    ShowError(L.F("完了後の電源操作（{0}）に失敗しました", actionName), ex);
+                    Logger.Error(L.F("完了後の電源操作（{0}）に失敗しました", actionName), powerError);
+                    ShowError(L.F("完了後の電源操作（{0}）に失敗しました", actionName), powerError);
+                    return;
+                }
+
+                if (!executed)
+                {
+                    string busyReason = L.T("別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました");
+                    Logger.Warn(busyReason);
+                    await ShowResultAsync(result, dryRun, extraNote: busyReason, showBalloon: false);
+                    return;
                 }
                 return;
             }
@@ -141,7 +154,7 @@ namespace FilesBackup
             int totalSeconds = Math.Max(1, countdownSeconds);
             int remaining = totalSeconds;
             bool isShutdown = action == PostBackupAction.Shutdown;
-            bool hasNotices = result.TaskResults.Any(t => t.LowSpaceWarning || !string.IsNullOrEmpty(t.Message));
+            bool hasNotices = result.TaskResults.Any(t => t.LowSpaceWarning || t.HasAttentionNotice);
 
             using var dialog = new Form
             {

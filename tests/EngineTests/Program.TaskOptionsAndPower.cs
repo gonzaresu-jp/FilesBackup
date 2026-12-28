@@ -578,6 +578,226 @@ internal static partial class Program
         var resSk = mSk.ExecuteAllWithResult();
         Check(resSk.Errors == 0 && Directory.Exists(sk100),
             "B1: 365 日設定のコピー元が未接続でスキップされても、共有コピー先の 100 日前の世代は消されない");
+
+        // N-f: CopyChunk に渡す容量上限も共有コピー先の統一値を使う（上限 100 B 側で 600 B を上書きしても、5000 B 側があるため版が残る）
+        string ccSrcA = D("nf_cc_srcA"), ccSrcB = D("nf_cc_srcB"), ccDst = D("nf_cc_dst");
+        F(Path.Combine(ccDst, "large.bin"), new string('1', 600), oldTime);
+        F(Path.Combine(ccSrcA, "large.bin"), new string('2', 600), DateTime.UtcNow);
+        F(Path.Combine(ccSrcB, "other.txt"), "b", oldTime);
+        F(Path.Combine(ccDst, "other.txt"), "b", oldTime);
+        var mCc = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = ccSrcA, Destination = ccDst, MaxVersionBytes = 100 },
+                new BackupTask { Source = ccSrcB, Destination = ccDst, MaxVersionBytes = 5000 },
+            },
+        };
+        var resCc = mCc.ExecuteAllWithResult();
+        Check(resCc.Errors == 0 && NewGens(ccDst).Count == 1 && !resCc.TaskResults[0].Message.Contains("前の版を残さずに上書き"),
+            "N-f: 共有コピー先で小さい上限側のタスクが上限超えファイルを上書きしても、大きい上限に従って前の版を残す");
+
+        // R1 再現 A: 片方が共有パス（7 日・上限 1000 B）、もう片方が Z:\bk（365 日・上限なし）で Z: の行き先を確かめられない場合
+        char z = UnusedDriveLetter();
+        string raShare = D("r1_a_share");
+        string raDstShare = Path.Combine(raShare, "bk");
+        string raSrc1 = D("r1_a_src1"), raSrc2 = D("r1_a_src2");
+        F(Path.Combine(raSrc1, "a.txt"), "a", oldTime);
+        F(Path.Combine(raSrc2, "b.txt"), "b", oldTime);
+        string ra100 = Gen(raDstShare, 100, 800);
+        string ra10 = Gen(raDstShare, 10, 800);
+
+        WithMapping(z, raShare, new(), () =>
+        {
+            var mRa = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = raSrc1, Destination = raDstShare, VersionRetentionDays = 7, MaxVersionBytes = 1000 },
+                    new BackupTask { Source = raSrc2, Destination = $@"{z}:\bk", VersionRetentionDays = 365, MaxVersionBytes = 0 },
+                },
+            };
+            var vRa = mRa.Validate();
+            Check(vRa.Warnings.Any(w => w.Contains("保持期間") && w.Contains("365")),
+                $"R1-A: Z: が未確定でも共有パス側と合わせて Validate で 365 日の適用を警告する（warnings={string.Join(" / ", vRa.Warnings)}）");
+            Check(vRa.Warnings.Any(w => w.Contains("容量の上限") && w.Contains("上限なし")),
+                $"R1-A: Z: が未確定でも共有パス側と合わせて Validate で上限なしの適用を警告する（warnings={string.Join(" / ", vRa.Warnings)}）");
+            BackupManager.ResolveSharedVersionPolicies(mRa.Tasks, mRa.Options, out _, out var raTaskWarnings);
+            Check(raTaskWarnings.ContainsKey(0) && raTaskWarnings.ContainsKey(1),
+                "R1-A: 編集画面向けのタスク警告が共有パス側・Z: 側の両方に付く");
+
+            var resRa = mRa.ExecuteAllWithResult();
+            Check(resRa.TaskResults[0].Status == "完了" && resRa.TaskResults[1].Status == "延期",
+                $"R1-A: 共有パス側は完了し Z: 側は延期する（{resRa.TaskResults[0].Status}, {resRa.TaskResults[1].Status}）");
+            Check(Directory.Exists(ra100) && Directory.Exists(ra10),
+                "R1-A: Z: の行き先を確かめられなくても、100 日前および上限超えの世代が消されない");
+        });
+
+        // R1 再現 B: 実行開始時は Z: が未確定だが、前のタスクの実行中に Z: の割り当てが確定した場合
+        string rbShare = D("r1_b_share");
+        string rbDstShare = Path.Combine(rbShare, "bk");
+        string rbSrc1 = D("r1_b_src1"), rbDst1 = D("r1_b_dst1");
+        string rbSrc2 = D("r1_b_src2"), rbSrc3 = D("r1_b_src3");
+        F(Path.Combine(rbSrc1, "trigger.txt"), "go");
+        F(Path.Combine(rbSrc2, "a.txt"), "a", oldTime);
+        F(Path.Combine(rbSrc3, "b.txt"), "b", oldTime);
+        string rb100 = Gen(rbDstShare, 100, 100);
+
+        WithMapping(z, rbShare, new(), () =>
+        {
+            bool connectedMidRun = false;
+            var mRb = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = rbSrc1, Destination = rbDst1 },
+                    new BackupTask { Source = rbSrc2, Destination = $@"{z}:\bk", VersionRetentionDays = 7 },
+                    new BackupTask { Source = rbSrc3, Destination = $@"{z}:\bk", VersionRetentionDays = 365 },
+                },
+                FreeSpaceOverride = dstPath =>
+                {
+                    // タスク 1 の実行中に Z: が接続されキャッシュが更新された状況を再現
+                    if (!connectedMidRun && dstPath.Equals(Path.GetFullPath(rbDst1), StringComparison.OrdinalIgnoreCase))
+                    {
+                        connectedMidRun = true;
+                        NetworkPaths.Source = new FakeMappings().Set(z, new(Connected: rbShare));
+                    }
+                    return 100L << 30;
+                },
+            };
+            var resRb = mRb.ExecuteAllWithResult();
+            Check(connectedMidRun, "R1-B: （前提）タスク 1 の実行中に Z: の割り当てが確定した");
+            Check(resRb.Errors == 0 && resRb.TaskResults.All(t => t.Status == "完了"),
+                $"R1-B: 3 タスクすべて完了する（errors={resRb.Errors}, statuses={string.Join(",", resRb.TaskResults.Select(t => t.Status))}）");
+            Check(Directory.Exists(rb100),
+                "R1-B: 実行中に Z: の割り当てが確定しても、警告どおり 365 日が適用され 100 日前の世代が残る");
+        });
+
+        // R1 再現 B2: 開始時に未記憶・未接続だった Z: が実行中に接続された場合でも、共有パス側で保護される
+        string rb2Share = D("r1_b2_share");
+        string rb2DstShare = Path.Combine(rb2Share, "bk");
+        string rb2Src1 = D("r1_b2_src1"), rb2Dst1 = D("r1_b2_dst1");
+        string rb2Src2 = D("r1_b2_src2"), rb2Src3 = D("r1_b2_src3");
+        F(Path.Combine(rb2Src1, "trigger.txt"), "go");
+        F(Path.Combine(rb2Src2, "a.txt"), "a", oldTime);
+        F(Path.Combine(rb2Src3, "b.txt"), "b", oldTime);
+        string rb2_100 = Gen(rb2DstShare, 100, 100);
+
+        WithMapping(z, null, new(), () =>
+        {
+            bool connectedMidRun = false;
+            var mRb2 = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = rb2Src1, Destination = rb2Dst1 },
+                    new BackupTask { Source = rb2Src2, Destination = rb2DstShare, VersionRetentionDays = 7 },
+                    new BackupTask { Source = rb2Src3, Destination = $@"{z}:\bk", VersionRetentionDays = 365 },
+                },
+                FreeSpaceOverride = dstPath =>
+                {
+                    if (!connectedMidRun && dstPath.Equals(Path.GetFullPath(rb2Dst1), StringComparison.OrdinalIgnoreCase))
+                    {
+                        connectedMidRun = true;
+                        NetworkPaths.Source = new FakeMappings().Set(z, new(Connected: rb2Share));
+                    }
+                    return 100L << 30;
+                },
+            };
+            var resRb2 = mRb2.ExecuteAllWithResult();
+            Check(connectedMidRun && resRb2.Errors == 0 && Directory.Exists(rb2_100),
+                "R1-B2: 開始時に未接続だった Z: が実行中に接続された場合も、共有パス側の 100 日前の世代が残る");
+        });
+
+        // R1 補足（不一致 Mismatch）: Z: の候補が 2 つの共有に分かれるとき、それぞれの共有ごとに正しく判定し無関係な共有同士を混ぜない
+        string rmShareA = D("r1_m_shareA"), rmShareB = D("r1_m_shareB");
+        string rmDstA = Path.Combine(rmShareA, "bk"), rmDstB = Path.Combine(rmShareB, "bk");
+        string rmSrcA = D("r1_m_srcA"), rmSrcZ = D("r1_m_srcZ"), rmSrcB = D("r1_m_srcB");
+        F(Path.Combine(rmSrcA, "a.txt"), "a", oldTime);
+        F(Path.Combine(rmSrcZ, "z.txt"), "z", oldTime);
+        F(Path.Combine(rmSrcB, "b.txt"), "b", oldTime);
+        string rmA100 = Gen(rmDstA, 100, 100);
+        string rmB100 = Gen(rmDstB, 100, 100);
+        string rmB10 = Gen(rmDstB, 10, 100);
+
+        WithMapping(z, rmShareA, new(Persistent: rmShareB), () =>
+        {
+            var mRm = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = rmSrcA, Destination = rmDstA, VersionRetentionDays = 365 },
+                    new BackupTask { Source = rmSrcZ, Destination = $@"{z}:\bk", VersionRetentionDays = 7 },
+                    new BackupTask { Source = rmSrcB, Destination = rmDstB, VersionRetentionDays = 14 },
+                },
+            };
+            var vRm = mRm.Validate();
+            Check(vRm.Warnings.Any(w => w.Contains("365")) && vRm.Warnings.Any(w => w.Contains("14")),
+                $"R1-Mismatch: 各共有ごとの警告（365 日と 14 日）が出る（warnings={string.Join(" / ", vRm.Warnings)}）");
+            var resRm = mRm.ExecuteAllWithResult();
+            Check(resRm.TaskResults[0].Status == "完了" && resRm.TaskResults[1].Status == "延期" && resRm.TaskResults[2].Status == "完了",
+                "R1-Mismatch: 共有 A・B は完了し Z: は延期する");
+            Check(Directory.Exists(rmA100) && !Directory.Exists(rmB100) && Directory.Exists(rmB10),
+                "R1-Mismatch: 共有 A は 365 日、共有 B は 14 日が独立して適用される");
+        });
+
+        // R1 補足（不一致 Mismatch・逆向き）: Z: 側が 365 日で共有 A（7 日）・共有 B（14 日）の両方が候補のとき、両方の 100 日前世代を守る
+        string rm2ShareA = D("r1_m2_shareA"), rm2ShareB = D("r1_m2_shareB");
+        string rm2DstA = Path.Combine(rm2ShareA, "bk"), rm2DstB = Path.Combine(rm2ShareB, "bk");
+        string rm2SrcA = D("r1_m2_srcA"), rm2SrcZ = D("r1_m2_srcZ"), rm2SrcB = D("r1_m2_srcB");
+        F(Path.Combine(rm2SrcA, "a.txt"), "a", oldTime);
+        F(Path.Combine(rm2SrcZ, "z.txt"), "z", oldTime);
+        F(Path.Combine(rm2SrcB, "b.txt"), "b", oldTime);
+        string rm2A100 = Gen(rm2DstA, 100, 100);
+        string rm2B100 = Gen(rm2DstB, 100, 100);
+
+        WithMapping(z, rm2ShareA, new(Persistent: rm2ShareB), () =>
+        {
+            var mRm2 = new BackupManager
+            {
+                Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+                Tasks =
+                {
+                    new BackupTask { Source = rm2SrcA, Destination = rm2DstA, VersionRetentionDays = 7 },
+                    new BackupTask { Source = rm2SrcZ, Destination = $@"{z}:\bk", VersionRetentionDays = 365 },
+                    new BackupTask { Source = rm2SrcB, Destination = rm2DstB, VersionRetentionDays = 14 },
+                },
+            };
+            BackupManager.ResolveSharedVersionPolicies(mRm2.Tasks, mRm2.Options, out var rm2Conflicts, out var rm2TaskWarns);
+            Check(rm2Conflicts.Count == 2 && rm2TaskWarns.ContainsKey(0) && rm2TaskWarns.ContainsKey(1) && rm2TaskWarns.ContainsKey(2) &&
+                  rm2TaskWarns[1].Contains('\n'),
+                "R1-Mismatch-Protect: 候補が 2 つある Z: のタスク警告に両共有の警告が含まれる");
+            var resRm2 = mRm2.ExecuteAllWithResult();
+            Check(Directory.Exists(rm2A100) && Directory.Exists(rm2B100),
+                "R1-Mismatch-Protect: Z: が 365 日のとき、候補となりうる共有 A・共有 B の両方で 100 日前の世代が守られる");
+        });
+
+        // N-d: 通常の版保存では HasAttentionNotice は立たず、上限超え上書きでは立つ
+        string ndSrc1 = D("nd_ok_src"), ndDst1 = D("nd_ok_dst");
+        F(Path.Combine(ndDst1, "normal.txt"), "old", oldTime);
+        F(Path.Combine(ndSrc1, "normal.txt"), "new", DateTime.UtcNow);
+        string ndSrc2 = D("nd_warn_src"), ndDst2 = D("nd_warn_dst");
+        F(Path.Combine(ndDst2, "big.bin"), new string('1', 1500), oldTime);
+        F(Path.Combine(ndSrc2, "big.bin"), new string('2', 1500), DateTime.UtcNow);
+        var mNd = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = ndSrc1, Destination = ndDst1 },
+                new BackupTask { Source = ndSrc2, Destination = ndDst2, MaxVersionBytes = 1000 },
+            },
+        };
+        var resNd = mNd.ExecuteAllWithResult();
+        Check(!string.IsNullOrEmpty(resNd.TaskResults[0].Message) && !resNd.TaskResults[0].HasAttentionNotice,
+            "N-d: 通常の前の版保存のメッセージだけでは HasAttentionNotice を立てない");
+        Check(resNd.TaskResults[1].HasAttentionNotice,
+            "N-d: 上限超えで前の版を残さなかった場合は HasAttentionNotice を立てる");
     }
 
     private static void PostBackupPowerDecision()

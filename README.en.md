@@ -66,7 +66,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 ![Editing a job](docs/task.png)
 
 - Select a job in the list to change its source or destination, reorder it or delete it.
-- **Per-job options**: override mirror mode, versioning (on/off, retention days, size limit) and hash comparison for an individual job. Any unset option inherits the global setting. When multiple jobs share the same destination with different retention periods or size limits, the most permissive setting (longest retention / largest or unlimited size limit) is applied and flagged in Pre-check and the job editor.
+- **Per-job options**: override mirror mode, versioning (on/off, retention days, size limit) and hash comparison for an individual job. Any unset option inherits the global setting. When multiple jobs share the same destination with different retention periods or size limits, the most permissive setting (longest retention / largest or unlimited size limit) is applied and flagged in Pre-check and the job editor (jobs with per-job versioning turned off are excluded; shared destinations are matched by resolved paths and do not follow junctions or symbolic links).
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
 ### Schedule

@@ -51,6 +51,7 @@ namespace FilesBackup
 
             lblTaskOptionsWarn = Label("", height: 38);
             lblTaskOptionsWarn.Visible = false;
+            lblTaskOptionsWarn.SizeChanged += (s, e) => FitTaskOptionsWarnLabel();
 
             card.Add(
                 OptionRow(L.T("ミラーモード"), cmbTaskMirror, L.T("コピー元に無いファイルをコピー先から削除します")),
@@ -90,6 +91,29 @@ namespace FilesBackup
             return card;
         }
 
+        private bool ConfirmEnableMirrorMode(int taskIndex)
+        {
+            var previewTasks = _tasks.Select(t => t.Clone()).ToList();
+            previewTasks[taskIndex].MirrorMode = true;
+            BackupManager.FindMirrorConflicts(previewTasks, _options, out var blocked);
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine(L.T("ミラーモードでは、コピー元に無いファイルをコピー先から削除します。"));
+            sb.AppendLine(L.T("スケジュールによる自動実行にも適用されます。"));
+            sb.AppendLine();
+            sb.AppendLine(L.T("・他の設定とフォルダが重なる設定には適用しません"));
+            sb.AppendLine(L.T("・除外設定に一致するファイルやリンクは削除しません"));
+            if (blocked.Contains(taskIndex))
+            {
+                sb.AppendLine();
+                sb.AppendLine(L.T("他の設定またはコピー元とフォルダが重なるため、ミラーモード（削除）は適用されません"));
+            }
+            sb.AppendLine();
+            sb.Append(L.T("有効にしますか？"));
+
+            return MessageBox.Show(sb.ToString(), L.T("ミラーモード"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+        }
+
         private void OnTaskMirrorOptionChanged()
         {
             if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
@@ -102,42 +126,23 @@ namespace FilesBackup
                 _ => null,
             };
 
-            if (next == true && prev != true)
+            bool prevEffective = prev ?? _options.MirrorMode;
+            bool nextEffective = next ?? _options.MirrorMode;
+            if (!prevEffective && nextEffective && !ConfirmEnableMirrorMode(_taskIndex))
             {
-                var previewTasks = _tasks.Select(t => t.Clone()).ToList();
-                previewTasks[_taskIndex].MirrorMode = true;
-                BackupManager.FindMirrorConflicts(previewTasks, _options, out var blocked);
-
-                var sb = new System.Text.StringBuilder();
-                sb.AppendLine(L.T("ミラーモードでは、コピー元に無いファイルをコピー先から削除します。"));
-                sb.AppendLine(L.T("スケジュールによる自動実行にも適用されます。"));
-                sb.AppendLine();
-                sb.AppendLine(L.T("・他の設定とフォルダが重なる設定には適用しません"));
-                sb.AppendLine(L.T("・除外設定に一致するファイルやリンクは削除しません"));
-                if (blocked.Contains(_taskIndex))
+                bool loading = _loading;
+                _loading = true;
+                try
                 {
-                    sb.AppendLine();
-                    sb.AppendLine(L.T("他の設定またはコピー元とフォルダが重なるため、ミラーモード（削除）は適用されません"));
-                }
-                sb.AppendLine();
-                sb.Append(L.T("有効にしますか？"));
-
-                if (MessageBox.Show(sb.ToString(), L.T("ミラーモード"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                {
-                    bool loading = _loading;
-                    _loading = true;
-                    try
+                    cmbTaskMirror.SelectedIndex = prev switch
                     {
-                        cmbTaskMirror.SelectedIndex = prev switch
-                        {
-                            true => 1,
-                            false => 2,
-                            null => 0,
-                        };
-                    }
-                    finally { _loading = loading; }
-                    return;
+                        true => 1,
+                        false => 2,
+                        null => 0,
+                    };
                 }
+                finally { _loading = loading; }
+                return;
             }
 
             OnTaskBoolOptionChanged(cmbTaskMirror, (t, v) => t.MirrorMode = v, refreshWarning: true);
@@ -153,8 +158,8 @@ namespace FilesBackup
                 lblTaskOptionsWarn.OverrideColor = Theme.Warning;
                 lblTaskOptionsWarn.ApplyTheme();
                 lblTaskOptionsWarn.Text = "⚠ " + warn;
-                lblTaskOptionsWarn.Height = warn.Contains('\n') ? S(64) : S(38);
                 lblTaskOptionsWarn.Visible = true;
+                FitTaskOptionsWarnLabel();
             }
             else
             {
@@ -165,6 +170,27 @@ namespace FilesBackup
             lblTaskOptionsWarn.Parent?.PerformLayout();
             lblTaskOptionsWarn.Parent?.Parent?.PerformLayout();
             lblTaskOptionsWarn.Parent?.Parent?.Parent?.PerformLayout();
+        }
+
+        /// <summary>警告の全文が途中で切れないように、文言と幅に合わせて高さを決める</summary>
+        private void FitTaskOptionsWarnLabel()
+        {
+            if (lblTaskOptionsWarn == null || lblTaskOptionsWarn.IsDisposed || !lblTaskOptionsWarn.Visible || lblTaskOptionsWarn.Text.Length == 0)
+                return;
+            int width = lblTaskOptionsWarn.Width > 0 ? lblTaskOptionsWarn.Width : S(480);
+            int height = TextRenderer.MeasureText(
+                lblTaskOptionsWarn.Text,
+                lblTaskOptionsWarn.Font,
+                new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak).Height + S(8);
+            height = Math.Max(height, S(38));
+            if (lblTaskOptionsWarn.Height != height)
+            {
+                lblTaskOptionsWarn.Height = height;
+                lblTaskOptionsWarn.Parent?.PerformLayout();
+                lblTaskOptionsWarn.Parent?.Parent?.PerformLayout();
+                lblTaskOptionsWarn.Parent?.Parent?.Parent?.PerformLayout();
+            }
         }
 
         private void OnTaskBoolOptionChanged(ComboBox combo, Action<BackupTask, bool?> assign, bool refreshWarning)
@@ -259,6 +285,10 @@ namespace FilesBackup
             if (_taskIndex < 0 || _taskIndex >= _tasks.Count) return;
             var task = _tasks[_taskIndex];
             if (!TaskOptionsResolver.HasOverrides(task)) return;
+
+            bool prevEffectiveMirror = task.MirrorMode ?? _options.MirrorMode;
+            if (!prevEffectiveMirror && _options.MirrorMode && !ConfirmEnableMirrorMode(_taskIndex))
+                return;
 
             task.MirrorMode = null;
             task.KeepVersions = null;

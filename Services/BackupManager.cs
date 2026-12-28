@@ -310,7 +310,8 @@ namespace FilesBackup.Services
         public readonly record struct SharedVersionPolicy(int RetentionDays, long MaxVersionBytes, bool HasRetentionConflict, bool HasLimitConflict);
 
         /// <summary>
-        /// コピー先（解決後の正規化パス）が同じ設定をまとめ、世代整理に使う最も残す側の値を決める。
+        /// 同じコピー先（解決後または未確定ネットワークドライブのありうる行き先）を共有する設定をまとめ、
+        /// 世代整理に使う最も残す側の値を決める。
         /// 保持日数は最大値、容量上限は 1 つでも上限なし（0）なら上限なし、そうでなければ最大値。
         /// 世代管理（実効 KeepVersions）が有効な設定だけを対象とする。
         /// </summary>
@@ -335,57 +336,184 @@ namespace FilesBackup.Services
                 if (!eff.KeepVersions)
                     continue;
 
-                string dstKey;
-                try { dstKey = NormalizePath(task.Destination); }
+                List<string> candidates;
+                try { candidates = PossibleNormalizedPaths(task.Destination); }
                 catch { continue; }
 
-                if (!groups.TryGetValue(dstKey, out var list))
+                foreach (string dstKey in candidates)
                 {
-                    list = new List<(int, BackupTask, BackupOptions)>();
-                    groups[dstKey] = list;
+                    if (!groups.TryGetValue(dstKey, out var list))
+                    {
+                        list = new List<(int, BackupTask, BackupOptions)>();
+                        groups[dstKey] = list;
+                    }
+                    list.Add((i, task, eff));
                 }
-                list.Add((i, task, eff));
             }
 
-            foreach (var (dstKey, entries) in groups)
+            // 同じ設定の組が未確定ドライブ文字と候補 UNC の両方で重複する場合は 1 件にまとめる
+            var emittedMemberSets = new HashSet<string>(StringComparer.Ordinal);
+            var seenMessages = new HashSet<string>(StringComparer.Ordinal);
+            var perTaskLines = new Dictionary<int, List<string>>();
+
+            // 設定にそのまま書かれたパスと一致するキーを優先して表示用パスを選ぶ
+            var orderedGroups = groups
+                .OrderByDescending(kv => kv.Value.Any(e => TryNormalizeRawPath(e.Task.Destination, out var raw) &&
+                                                           raw.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)))
+                .ThenBy(kv => kv.Value[0].Index);
+
+            foreach (var (dstKey, entries) in orderedGroups)
             {
-                int maxRetention = entries.Max(e => Math.Max(1, e.Effective.VersionRetentionDays));
-                bool anyUnlimited = entries.Any(e => e.Effective.MaxVersionBytes <= 0);
-                long maxLimit = anyUnlimited ? 0 : entries.Max(e => e.Effective.MaxVersionBytes);
+                var policy = BuildSharedVersionPolicy(dstKey, entries, out var taskLines);
+                policies[dstKey] = policy;
 
-                bool retentionConflict = entries.Count > 1 &&
-                    entries.Select(e => Math.Max(1, e.Effective.VersionRetentionDays)).Distinct().Count() > 1;
-                bool limitConflict = entries.Count > 1 &&
-                    entries.Select(e => Math.Max(0L, e.Effective.MaxVersionBytes)).Distinct().Count() > 1;
-
-                policies[dstKey] = new SharedVersionPolicy(maxRetention, maxLimit, retentionConflict, limitConflict);
-
-                if (!retentionConflict && !limitConflict)
+                if (taskLines.Count == 0)
                     continue;
 
-                string displayDst = entries[0].Task.Destination;
-                var taskLines = new List<string>();
-                if (retentionConflict)
+                string memberKey = string.Join(",", entries.Select(e => e.Index));
+                if (!emittedMemberSets.Add(memberKey))
+                    continue;
+
+                foreach (string msg in taskLines)
                 {
-                    string msg = L.F("同じコピー先（{0}）を使う設定の間で前の版の保持期間が異なるため、最も長い {1} 日を適用します", displayDst, maxRetention);
-                    conflictMessages.Add(msg);
-                    taskLines.Add(msg);
-                }
-                if (limitConflict)
-                {
-                    string msg = maxLimit <= 0
-                        ? L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、上限なしを適用します", displayDst)
-                        : L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、最も大きい上限（{1}）を適用します", displayDst, FormatBytes(maxLimit));
-                    conflictMessages.Add(msg);
-                    taskLines.Add(msg);
+                    if (seenMessages.Add(msg))
+                        conflictMessages.Add(msg);
                 }
 
-                string joined = string.Join("\n", taskLines);
                 foreach (var e in entries)
-                    taskWarnings[e.Index] = joined;
+                {
+                    if (!perTaskLines.TryGetValue(e.Index, out var list))
+                    {
+                        list = new List<string>();
+                        perTaskLines[e.Index] = list;
+                    }
+                    foreach (string msg in taskLines)
+                    {
+                        if (!list.Contains(msg, StringComparer.Ordinal))
+                            list.Add(msg);
+                    }
+                }
             }
 
+            foreach (var (idx, lines) in perTaskLines)
+                taskWarnings[idx] = string.Join("\n", lines);
+
             return policies;
+        }
+
+        /// <summary>
+        /// 実行時に解決済みのコピー先パスに対して、同じコピー先（または未確定ネットワークドライブのありうる行き先）を持つ
+        /// 世代管理有効な設定をその時点で集め直し、最も残す側の保持期間・容量上限を返す。
+        /// </summary>
+        public static SharedVersionPolicy ResolveSharedVersionPolicyForDestination(
+            IReadOnlyList<BackupTask> tasks,
+            BackupOptions globalOptions,
+            int currentTaskIndex,
+            string resolvedDestination,
+            out List<string> conflictMessages)
+        {
+            conflictMessages = new List<string>();
+            string targetKey = NormalizeFullPath(resolvedDestination);
+            var entries = new List<(int Index, BackupTask Task, BackupOptions Effective)>();
+
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                var task = tasks[i];
+                if (task == null || string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
+                    continue;
+
+                var eff = TaskOptionsResolver.Resolve(globalOptions, task);
+                if (!eff.KeepVersions)
+                    continue;
+
+                if (i == currentTaskIndex)
+                {
+                    entries.Add((i, task, eff));
+                    continue;
+                }
+
+                List<string> candidates;
+                try { candidates = PossibleNormalizedPaths(task.Destination); }
+                catch { continue; }
+
+                if (candidates.Any(c => c.Equals(targetKey, StringComparison.OrdinalIgnoreCase)))
+                    entries.Add((i, task, eff));
+            }
+
+            if (entries.Count == 0)
+            {
+                var fallback = currentTaskIndex >= 0 && currentTaskIndex < tasks.Count
+                    ? TaskOptionsResolver.Resolve(globalOptions, tasks[currentTaskIndex])
+                    : TaskOptionsResolver.Resolve(globalOptions, null);
+                return new SharedVersionPolicy(Math.Max(1, fallback.VersionRetentionDays), Math.Max(0, fallback.MaxVersionBytes), false, false);
+            }
+
+            return BuildSharedVersionPolicy(targetKey, entries, out conflictMessages);
+        }
+
+        private static SharedVersionPolicy BuildSharedVersionPolicy(
+            string dstKey,
+            List<(int Index, BackupTask Task, BackupOptions Effective)> entries,
+            out List<string> messages)
+        {
+            messages = new List<string>();
+
+            int maxRetention = entries.Max(e => Math.Max(1, e.Effective.VersionRetentionDays));
+            bool anyUnlimited = entries.Any(e => e.Effective.MaxVersionBytes <= 0);
+            long maxLimit = anyUnlimited ? 0 : entries.Max(e => e.Effective.MaxVersionBytes);
+
+            bool retentionConflict = entries.Count > 1 &&
+                entries.Select(e => Math.Max(1, e.Effective.VersionRetentionDays)).Distinct().Count() > 1;
+            bool limitConflict = entries.Count > 1 &&
+                entries.Select(e => Math.Max(0L, e.Effective.MaxVersionBytes)).Distinct().Count() > 1;
+
+            var policy = new SharedVersionPolicy(maxRetention, maxLimit, retentionConflict, limitConflict);
+            if (!retentionConflict && !limitConflict)
+                return policy;
+
+            string displayDst = ChooseSharedDestinationLabel(dstKey, entries);
+            if (retentionConflict)
+                messages.Add(L.F("同じコピー先（{0}）を使う設定の間で前の版の保持期間が異なるため、最も長い {1} 日を適用します", displayDst, maxRetention));
+            if (limitConflict)
+            {
+                messages.Add(maxLimit <= 0
+                    ? L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、上限なしを適用します", displayDst)
+                    : L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、最も大きい上限（{1}）を適用します", displayDst, FormatBytes(maxLimit)));
+            }
+            return policy;
+        }
+
+        private static string ChooseSharedDestinationLabel(
+            string dstKey,
+            List<(int Index, BackupTask Task, BackupOptions Effective)> entries)
+        {
+            foreach (var e in entries)
+            {
+                if (TryNormalizeRawPath(e.Task.Destination, out var raw) &&
+                    raw.Equals(dstKey, StringComparison.OrdinalIgnoreCase))
+                    return e.Task.Destination;
+            }
+
+            if (TryNormalizeRawPath(entries[0].Task.Destination, out var firstRaw) &&
+                entries.All(e => TryNormalizeRawPath(e.Task.Destination, out var raw) &&
+                                 raw.Equals(firstRaw, StringComparison.OrdinalIgnoreCase)))
+                return entries[0].Task.Destination;
+
+            return dstKey;
+        }
+
+        private static bool TryNormalizeRawPath(string path, out string normalized)
+        {
+            try
+            {
+                normalized = NormalizeFullPath(path);
+                return true;
+            }
+            catch
+            {
+                normalized = "";
+                return false;
+            }
         }
 
         /// <summary>実行前の検証（コピー元の有無、書き込み可否、ドライブの有無、ミラーの安全性など）</summary>
@@ -493,9 +621,13 @@ namespace FilesBackup.Services
             foreach (var m in mirrorConflicts)
                 Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
 
-            var sharedVersionPolicies = ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+            ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+            var loggedVersionConflicts = new HashSet<string>(StringComparer.Ordinal);
             foreach (var m in versionConflicts)
-                Logger.Warn(m);
+            {
+                if (loggedVersionConflicts.Add(m))
+                    Logger.Warn(m);
+            }
 
             var estimates = EstimateScanCounts();
 
@@ -524,7 +656,7 @@ namespace FilesBackup.Services
                     {
                         estimates.TryGetValue(Key(task), out int estimate);
                         bool mirror = TaskOptionsResolver.Resolve(Options, task).MirrorMode && !mirrorBlocked.Contains(i);
-                        RunTask(task, tr, mirror, dryRun, estimate, progress, ct, sharedVersionPolicies);
+                        RunTask(i, task, tr, mirror, dryRun, estimate, progress, ct, loggedVersionConflicts);
                     }
                     catch (OperationCanceledException)
                     {
@@ -758,9 +890,9 @@ namespace FilesBackup.Services
 
         private enum ConnectionState { Fine, Recovered, Lost }
 
-        private void RunTask(BackupTask task, TaskResult tr, bool mirror, bool dryRun, int estimate,
+        private void RunTask(int taskIndex, BackupTask task, TaskResult tr, bool mirror, bool dryRun, int estimate,
                              IProgress<BackupProgress>? progress, CancellationToken ct,
-                             IReadOnlyDictionary<string, SharedVersionPolicy>? sharedVersionPolicies = null)
+                             HashSet<string>? loggedVersionConflicts = null)
         {
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
             {
@@ -886,11 +1018,16 @@ namespace FilesBackup.Services
             var effective = TaskOptionsResolver.Resolve(Options, task);
             int effectiveRetentionDays = Math.Max(1, effective.VersionRetentionDays);
             long effectiveMaxVersionBytes = Math.Max(0, effective.MaxVersionBytes);
-            if (effective.KeepVersions && sharedVersionPolicies != null &&
-                sharedVersionPolicies.TryGetValue(dst.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), out var sharedPolicy))
+            if (effective.KeepVersions)
             {
+                var sharedPolicy = ResolveSharedVersionPolicyForDestination(Tasks, Options, taskIndex, dst, out var runtimeConflicts);
                 effectiveRetentionDays = sharedPolicy.RetentionDays;
                 effectiveMaxVersionBytes = sharedPolicy.MaxVersionBytes;
+                foreach (string msg in runtimeConflicts)
+                {
+                    if (loggedVersionConflicts == null || loggedVersionConflicts.Add(msg))
+                        Logger.Warn(msg);
+                }
             }
 
             // 世代管理：上書き・削除する前のファイルを移す先（この実行の日時のフォルダ）
@@ -1308,6 +1445,7 @@ namespace FilesBackup.Services
                 if (!string.IsNullOrEmpty(tr.Message)) notes.Add(tr.Message);
                 if (c.UnsupportedNames > 0)
                 {
+                    tr.HasAttentionNotice = true;
                     string? report = WriteBadNameReport(src, dst);
                     notes.Add(L.F("コピー先で使えない名前のファイル {0:N0} 件（NAS などは名前やパスの長さ、使える文字に制限があります）", c.UnsupportedNames) +
                               (report != null ? L.F("。一覧: {0}", report) : ""));
@@ -1315,22 +1453,37 @@ namespace FilesBackup.Services
                 if (c.FromShadow > 0)
                     notes.Add(L.F("使用中のファイル {0:N0} 件をスナップショットから取得", c.FromShadow));
                 if (c.Locked > 0)
+                {
+                    tr.HasAttentionNotice = true;
                     notes.Add(L.F("使用中でコピーできなかったファイル {0:N0} 件", c.Locked) +
                               LockedFilesHint(Options.UseShadowCopy));
+                }
                 if (c.ScrubChecked > 0)
+                {
+                    if (c.ScrubMismatch > 0) tr.HasAttentionNotice = true;
                     notes.Add(c.ScrubMismatch > 0
                         ? L.F("定期検証 {0:N0} 件のうち、内容が違った {1:N0} 件をコピーし直しました", c.ScrubChecked, c.ScrubMismatch)
                         : L.F("定期検証 {0:N0} 件：すべて一致", c.ScrubChecked));
+                }
                 if (c.Renamed > 0)
                     notes.Add(L.F("名前を変換して保存 {0:N0} 件（NAS で使えない名前のため。変換内容はログに記録）", c.Renamed));
                 if (c.OnlineOnly > 0)
+                {
+                    tr.HasAttentionNotice = true;
                     notes.Add(L.F("オンラインのみのファイル {0:N0} 件をスキップ（クラウドから未ダウンロード）", c.OnlineOnly));
+                }
                 if (c.Versioned > 0)
                     notes.Add(L.F("前の版を {0:N0} 件保存（{1}）", c.Versioned, VersionsFolderName));
                 if (c.UnreadableDirs > 0)
+                {
+                    tr.HasAttentionNotice = true;
                     notes.Add(L.F("読み取れないフォルダ {0:N0} 件をスキップ", c.UnreadableDirs));
+                }
                 if (c.Errors > MaxLoggedErrorsPerTask)
+                {
+                    tr.HasAttentionNotice = true;
                     notes.Add(L.F("エラーが多いため、ログには先頭 {0} 件だけ詳細を記録", MaxLoggedErrorsPerTask));
+                }
                 tr.Message = string.Join(" / ", notes);
 
                 Report(BackupPhase.Copying, "", force: true);
@@ -2114,12 +2267,22 @@ namespace FilesBackup.Services
                 Logger.Warn($"{warning}: {dstRoot}");
             }
             if (c.VersionTooLarge > 0)
+            {
+                tr.HasAttentionNotice = true;
                 notes.Add(L.F("前の版の上限（{0}）より大きいファイル {1:N0} 件は、前の版を残さずに上書きしました", FormatBytes(limit), c.VersionTooLarge));
+            }
             if (c.VersionsPruned > 0)
                 notes.Add(L.F("前の版を上限（{0}）に収めるため、古い世代を {1:N0} 件（{2}）削除", FormatBytes(limit), c.VersionsPruned, FormatBytes(c.VersionsPrunedBytes)));
             if (c.VersionsNotPruned.Count > 0)
+            {
+                tr.HasAttentionNotice = true;
                 notes.Add(L.F("大きさを確認できない、または削除できない古い世代が {0:N0} 件あります（ログを確認してください）", c.VersionsNotPruned.Count));
-            if (overLimit != null) notes.Add(overLimit);
+            }
+            if (overLimit != null)
+            {
+                tr.HasAttentionNotice = true;
+                notes.Add(overLimit);
+            }
             tr.Message = string.Join(" / ", notes);
         }
 
@@ -2571,10 +2734,13 @@ namespace FilesBackup.Services
             return candidates.Where(p => !string.IsNullOrWhiteSpace(p));
         }
 
+        private static string NormalizeFullPath(string path) =>
+            Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
         /// <summary>比較用に正規化したフルパス（末尾の区切り文字なし。"E:\" は "E:"）</summary>
         /// <remarks>ネットワークドライブは UNC パスに読み替える（Z:\ と \\server\share を同じ場所として扱うため）</remarks>
         private static string NormalizePath(string path) =>
-            Path.GetFullPath(NetworkPaths.Resolve(path)).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            NormalizeFullPath(NetworkPaths.Resolve(path));
 
         private static bool IsSameOrInsideNormalized(string p, string r) =>
             p.Equals(r, StringComparison.OrdinalIgnoreCase) ||
@@ -2594,7 +2760,9 @@ namespace FilesBackup.Services
 
         private static List<string> PossibleNormalizedPaths(string path) =>
             NetworkPaths.PossiblePaths(path)
-                .Select(p => Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).ToList();
+                .Select(NormalizeFullPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
         public static string FormatBytes(long bytes)
         {
