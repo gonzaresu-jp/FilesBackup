@@ -34,6 +34,7 @@
     <Compile Include="Program.StoreEdition.cs" />
     <Compile Include="Program.TaskEnableAndSingleRun.cs" />
     <Compile Include="Program.DropAndDiskSpace.cs" />
+    <Compile Include="Program.ProgressAndPermission.cs" />
   </ItemGroup>
 
 </Project>

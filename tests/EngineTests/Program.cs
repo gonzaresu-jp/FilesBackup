@@ -134,6 +134,9 @@ internal static partial class Program
             ("#76 単体実行・全設定無効の通知/取りこぼし/履歴状態/アーカイブ条件", TaskAlertsMissedRunHistoryAndArchive),
             ("#75 ドラッグ＆ドロップの受け付け判定（フォルダ・ファイル・存在しないパス）", DropPathAcceptancePolicy),
             ("#75 コピー先の空き容量・総容量の非同期取得・タイムアウト・整形", DestinationSpaceProbeAndFormat),
+            ("実行中進捗の共有と中止要求", BackupStatusSharingAndCancel),
+            ("進捗通知のタスク番号とフェーズ", ProgressTaskIndexAndErrors),
+            ("コピー先のアクセス拒否の分類と案内", DestinationAccessDeniedClassificationAndHint),
         };
 
         foreach (var (name, body) in tests)
