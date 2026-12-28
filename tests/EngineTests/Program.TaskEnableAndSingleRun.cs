@@ -203,4 +203,271 @@ internal static partial class Program
         overlapMgr.ExecuteAllWithResult(dryRun: false, trigger: "manual", targetTaskIndex: 0);
         Check(File.Exists(Path.Combine(sharedDst, "keep.txt")), "単体実行でも他設定と重なるコピー先ではミラー削除しない");
     }
+
+    private static void TaskAlertsMissedRunHistoryAndArchive()
+    {
+        var cfg = new AlertConfig { StaleAfterDays = 3 };
+        var now = new DateTime(2026, 12, 28, 12, 0, 0);
+
+        // ---- B1-1: 単体実行の成功で別設定の失敗警告が消えないこと & lastSuccess が更新されないこと ----
+        string srcA = D("t76_b1_srcA"), dstA = D("t76_b1_dstA");
+        F(Path.Combine(srcA, "a.txt"), "ok");
+        var singleMgr = new BackupManager
+        {
+            Tasks = new List<BackupTask>
+            {
+                new() { Source = srcA, Destination = dstA, Enabled = true },
+                new() { Source = @"C:\SrcB", Destination = @"Z:\DstB", Enabled = true },
+            },
+            Options = new BackupOptions { UseShadowCopy = false },
+        };
+
+        var fullFailRun = new BackupResult
+        {
+            Timestamp = now.AddHours(-2),
+            Trigger = "auto",
+            TaskResults =
+            {
+                new TaskResult { Source = srcA, Destination = dstA, Status = "完了" },
+                new TaskResult { Source = @"C:\SrcB", Destination = @"Z:\DstB", Status = "延期", Message = "接続できません" },
+            },
+        };
+        var oldSuccess = new BackupResult
+        {
+            Timestamp = now.AddDays(-5),
+            Trigger = "auto",
+            TaskResults =
+            {
+                new TaskResult { Source = srcA, Destination = dstA, Status = "完了" },
+                new TaskResult { Source = @"C:\SrcB", Destination = @"Z:\DstB", Status = "完了" },
+            },
+        };
+
+        // 実際に単体実行を行い、その結果が履歴に残った状態を作る
+        var singleSuccess = singleMgr.ExecuteAllWithResult(dryRun: false, trigger: "manual", targetTaskIndex: 0);
+        Check(singleSuccess.SingleTask, "単体実行の結果に SingleTask = true が記録される");
+        var savedSingle = Logger.LoadHistory().LastOrDefault();
+        Check(savedSingle != null && savedSingle.SingleTask, "履歴 JSON にも SingleTask = true が保存・復元される");
+        singleSuccess.Timestamp = now.AddHours(-1);
+
+        var healthAfterSingle = AlertService.Evaluate(new List<BackupResult> { oldSuccess, fullFailRun, singleSuccess }, cfg, now);
+        Check(healthAfterSingle.Level == AlertService.Level.Problem && !healthAfterSingle.Stale && healthAfterSingle.Detail.Contains("延期"),
+            $"単体実行の成功で別設定の失敗警告が消えない（Level={healthAfterSingle.Level}, Title={healthAfterSingle.Title}）");
+        Check(healthAfterSingle.LastSuccess == oldSuccess.Timestamp,
+            $"単体実行の成功で lastSuccess が上書きされない（LastSuccess={healthAfterSingle.LastSuccess}）");
+
+        // 60 日前の成功のあと単体実行だけ成功しても stale（しばらく成功していない）が解消しない
+        var oldOnly = new BackupResult
+        {
+            Timestamp = now.AddDays(-60),
+            Trigger = "auto",
+            TaskResults = { new TaskResult { Source = srcA, Destination = dstA, Status = "完了" } },
+        };
+        var healthStaleAfterSingle = AlertService.Evaluate(new List<BackupResult> { oldOnly, singleSuccess }, cfg, now);
+        Check(healthStaleAfterSingle.Level == AlertService.Level.Problem && healthStaleAfterSingle.Stale && healthStaleAfterSingle.LastSuccess == oldOnly.Timestamp,
+            $"単体実行だけでは stale が解消しない（Level={healthStaleAfterSingle.Level}, Stale={healthStaleAfterSingle.Stale}, LastSuccess={healthStaleAfterSingle.LastSuccess}）");
+
+        // ---- B1-2: FindMissedRun が単体実行を「予定の実行済み」とみなさないこと ----
+        var daily = new ScheduleConfig { Frequency = "毎日", Time = new TimeSpan(9, 0, 0) };
+        var scheduledAt = new DateTime(2026, 12, 28, 9, 0, 0);
+        var missed = SchedulerService.FindMissedRun(daily, new[] { singleSuccess }, now, now.AddDays(-10));
+        Check(missed == scheduledAt, $"単体実行だけでは取りこぼし通知が消えない（missed={missed}）");
+
+        // ---- B1-3: 全設定無効の自動実行は成功に数えないこと ----
+        var allDisabledToday = new BackupResult
+        {
+            Timestamp = now.AddHours(-1),
+            Trigger = "auto",
+            TaskResults =
+            {
+                new TaskResult { Source = srcA, Destination = dstA, Status = BackupManager.DisabledSkipStatus, Message = "設定が無効のためスキップしました" },
+                new TaskResult { Source = @"C:\SrcB", Destination = @"Z:\DstB", Status = BackupManager.DisabledSkipStatus, Message = "設定が無効のためスキップしました" },
+            },
+        };
+        var healthAllDisabled = AlertService.Evaluate(new List<BackupResult> { oldOnly, allDisabledToday }, cfg, now);
+        Check(healthAllDisabled.Level == AlertService.Level.Problem && healthAllDisabled.Stale,
+            $"60 日前の成功以降ずっと全設定無効なら stale 警告になる（Level={healthAllDisabled.Level}, Stale={healthAllDisabled.Stale}）");
+        Check(healthAllDisabled.LastSuccess == oldOnly.Timestamp,
+            $"全設定無効の実行は lastSuccess に数えない（LastSuccess={healthAllDisabled.LastSuccess}）");
+
+        // 履歴に全設定無効の実行しかない場合も lastSuccess は null（今日にならない）
+        var healthOnlyDisabled = AlertService.Evaluate(new List<BackupResult> { allDisabledToday }, cfg, now);
+        Check(healthOnlyDisabled.LastSuccess == null,
+            $"全設定無効の回しか無いとき lastSuccess は null（LastSuccess={healthOnlyDisabled.LastSuccess}）");
+
+        // 有効 1 件完了 + 無効 1 件スキップの全体実行は正常な成功として数える
+        var mixedOk = new BackupResult
+        {
+            Timestamp = now.AddHours(-1),
+            Trigger = "auto",
+            TaskResults =
+            {
+                new TaskResult { Source = srcA, Destination = dstA, Status = "完了" },
+                new TaskResult { Source = @"C:\SrcB", Destination = @"Z:\DstB", Status = BackupManager.DisabledSkipStatus },
+            },
+        };
+        var healthMixedOk = AlertService.Evaluate(new List<BackupResult> { oldOnly, mixedOk }, cfg, now);
+        Check(healthMixedOk.Level == AlertService.Level.Ok && healthMixedOk.LastSuccess == mixedOk.Timestamp,
+            "有効設定が1件以上完了した全体実行は成功として数える");
+
+        // 旧履歴 JSON（SingleTask プロパティ無し）との互換性
+        string legacyHistoryJson = """
+        [
+          {
+            "Timestamp": "2026-12-28T10:00:00",
+            "Duration": "00:00:05",
+            "Trigger": "auto",
+            "Cancelled": false,
+            "Errors": 0,
+            "TaskResults": [
+              { "Source": "C:\\LegacyA", "Destination": "D:\\LegacyB", "Status": "完了" }
+            ]
+          }
+        ]
+        """;
+        var legacyHistory = JsonSerializer.Deserialize<List<BackupResult>>(legacyHistoryJson)!;
+        Check(!legacyHistory[0].SingleTask, "SingleTask 無しの旧履歴 JSON は SingleTask = false として読める");
+        var legacyHealth = AlertService.Evaluate(legacyHistory, cfg, now);
+        Check(legacyHealth.Level == AlertService.Level.Ok && legacyHealth.LastSuccess == legacyHistory[0].Timestamp,
+            "SingleTask 無しの旧履歴 JSON を全体実行として正しく読み込める");
+        Check(SchedulerService.FindMissedRun(daily, legacyHistory, now, now.AddDays(-10)) == null,
+            "SingleTask 無しの旧履歴 JSON は予定の実行済みとして認識される");
+
+        // ---- B3: 無効な設定があっても履歴状態列で「エラーあり」「空き容量わずか」が隠れないこと ----
+        var errWithDisabled = new BackupResult
+        {
+            Errors = 3,
+            TaskResults =
+            {
+                new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = "完了（エラーあり）", Errors = 3 },
+                new TaskResult { Source = "C:\\B", Destination = "D:\\B", Status = BackupManager.DisabledSkipStatus },
+            },
+        };
+        Check(HistoryDisplay.SummaryStatus(errWithDisabled) == L.T("エラーあり"),
+            $"無効設定があってもエラーありを優先表示する（actual={HistoryDisplay.SummaryStatus(errWithDisabled)}）");
+
+        var lowSpaceWithDisabled = new BackupResult
+        {
+            TaskResults =
+            {
+                new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = "完了", LowSpaceWarning = true, Message = "空きわずか" },
+                new TaskResult { Source = "C:\\B", Destination = "D:\\B", Status = BackupManager.DisabledSkipStatus },
+            },
+        };
+        Check(HistoryDisplay.SummaryStatus(lowSpaceWithDisabled) == L.T("完了（空き容量わずか）"),
+            $"無効設定があっても空き容量わずかを優先表示する（actual={HistoryDisplay.SummaryStatus(lowSpaceWithDisabled)}）");
+
+        var okWithDisabled = new BackupResult
+        {
+            TaskResults =
+            {
+                new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = "完了" },
+                new TaskResult { Source = "C:\\B", Destination = "D:\\B", Status = BackupManager.DisabledSkipStatus },
+            },
+        };
+        Check(HistoryDisplay.SummaryStatus(okWithDisabled) == L.F("スキップあり（{0}件）", 1) && HistoryDisplay.HistoryState(okWithDisabled) == "ok",
+            $"エラーも警告も無く無効スキップのみのときはスキップあり表示・状態は ok（status={HistoryDisplay.SummaryStatus(okWithDisabled)}）");
+
+        var realSkipAndDisabled = new BackupResult
+        {
+            TaskResults =
+            {
+                new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = "スキップ", Message = "コピー元がありません" },
+                new TaskResult { Source = "C:\\B", Destination = "D:\\B", Status = BackupManager.DisabledSkipStatus },
+            },
+        };
+        Check(HistoryDisplay.SummaryStatus(realSkipAndDisabled) == L.F("スキップあり（{0}件）", 1) && HistoryDisplay.HistoryState(realSkipAndDisabled) == "warn",
+            $"通常スキップと無効スキップが混在するときは通常スキップ件数のみ数え warn になる（status={HistoryDisplay.SummaryStatus(realSkipAndDisabled)}）");
+
+        // ---- N1: 無効から有効に戻したとき LastResultFor が無効スキップを飛ばして直近の実行結果を返すこと ----
+        var taskA = new BackupTask { Source = "C:\\A", Destination = "D:\\A", Enabled = true };
+        var histForTaskA = new List<BackupResult>
+        {
+            new()
+            {
+                Timestamp = now.AddDays(-2),
+                TaskResults = { new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = "完了" } },
+            },
+            new()
+            {
+                Timestamp = now.AddDays(-1),
+                TaskResults = { new TaskResult { Source = "C:\\A", Destination = "D:\\A", Status = BackupManager.DisabledSkipStatus } },
+            },
+        };
+        var lastExec = HistoryDisplay.FindLastExecutedResult(histForTaskA, taskA);
+        Check(lastExec != null && lastExec.Value.Task.Status == "完了",
+            $"FindLastExecutedResult が無効スキップを飛ばして直近の完了を返す（actual={lastExec?.Task.Status}）");
+
+        // ---- N4: 暗号化アーカイブの 2 条件（無効設定は対象外 / 単体実行では作らない） ----
+        string arcSrcEnabled = D("t76_arc_src_en"), arcDstEnabled = D("t76_arc_dst_en");
+        string arcSrcDisabled = D("t76_arc_src_dis"), arcDstDisabled = D("t76_arc_dst_dis");
+        string arcOutFull = Path.Combine(_root, "t76_arc_out_full");
+        string arcOutNow = Path.Combine(_root, "t76_arc_out_now");
+        string arcOutSingle = Path.Combine(_root, "t76_arc_out_single");
+        F(Path.Combine(arcSrcEnabled, "en.txt"), "enabled");
+        F(Path.Combine(arcSrcDisabled, "dis.txt"), "disabled");
+
+        var arcCfgFull = new ArchiveConfig
+        {
+            Enabled = true,
+            Folder = arcOutFull,
+            IntervalDays = 1,
+            Keep = 4,
+            PasswordProtected = Secrets.Protect("pw-test"),
+        };
+        var arcMgr = new BackupManager
+        {
+            Tasks = new List<BackupTask>
+            {
+                new() { Source = arcSrcEnabled, Destination = arcDstEnabled, Enabled = true, Archive = true },
+                new() { Source = arcSrcDisabled, Destination = arcDstDisabled, Enabled = false, Archive = true },
+            },
+            Options = new BackupOptions { UseShadowCopy = false },
+            Archive = arcCfgFull,
+        };
+
+        // 全体実行: 有効な設定のみアーカイブを作り、無効な設定は作らない
+        arcMgr.ExecuteAllWithResult(dryRun: false, trigger: "manual");
+        Check(ArchiveService.ListArchives(arcOutFull, arcSrcEnabled).Count == 1,
+            "全体実行で有効なアーカイブ対象設定は ZIP を作る");
+        Check(ArchiveService.ListArchives(arcOutFull, arcSrcDisabled).Count == 0,
+            "全体実行で無効な設定（Archive=true）はアーカイブを作らない");
+
+        // 今すぐ作成: 無効な設定は対象外
+        var arcCfgNow = new ArchiveConfig
+        {
+            Enabled = true,
+            Folder = arcOutNow,
+            IntervalDays = 1,
+            Keep = 4,
+            PasswordProtected = Secrets.Protect("pw-test"),
+        };
+        var outcomesNow = arcMgr.CreateArchivesNow(arcCfgNow, CancellationToken.None);
+        Check(outcomesNow.Count == 1 && string.Equals(outcomesNow[0].Source, arcSrcEnabled, StringComparison.OrdinalIgnoreCase),
+            $"CreateArchivesNow は有効な設定のみ対象にする（count={outcomesNow.Count}）");
+        Check(ArchiveService.ListArchives(arcOutNow, arcSrcDisabled).Count == 0,
+            "CreateArchivesNow は無効な設定のアーカイブを作らない");
+
+        // 単体実行: 有効かつ Archive=true でも単体実行ではアーカイブを作らない
+        var arcCfgSingle = new ArchiveConfig
+        {
+            Enabled = true,
+            Folder = arcOutSingle,
+            IntervalDays = 1,
+            Keep = 4,
+            PasswordProtected = Secrets.Protect("pw-test"),
+        };
+        var singleArcMgr = new BackupManager
+        {
+            Tasks = new List<BackupTask>
+            {
+                new() { Source = arcSrcEnabled, Destination = arcDstEnabled, Enabled = true, Archive = true },
+            },
+            Options = new BackupOptions { UseShadowCopy = false },
+            Archive = arcCfgSingle,
+        };
+        singleArcMgr.ExecuteAllWithResult(dryRun: false, trigger: "manual", targetTaskIndex: 0);
+        Check(ArchiveService.ListArchives(arcOutSingle, arcSrcEnabled).Count == 0,
+            "単体実行では有効な Archive=true 設定であってもアーカイブを作らない");
+    }
 }

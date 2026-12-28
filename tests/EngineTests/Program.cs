@@ -131,6 +131,7 @@ internal static partial class Program
             ("#70 設定の有効/無効：旧 JSON 互換・絞り込み・インデックス追従", TaskEnabledLegacyJsonAndSelection),
             ("#70 無効な設定の全体実行・事前チェック・自動実行スキップ", TaskDisabledSkippedInFullAndAutoRun),
             ("#70 単体実行・単体プレビューとミラー保護", TaskSingleExecutionAndPreview),
+            ("#76 単体実行・全設定無効の通知/取りこぼし/履歴状態/アーカイブ条件", TaskAlertsMissedRunHistoryAndArchive),
             ("#75 ドラッグ＆ドロップの受け付け判定（フォルダ・ファイル・存在しないパス）", DropPathAcceptancePolicy),
             ("#75 コピー先の空き容量・総容量の非同期取得・タイムアウト・整形", DestinationSpaceProbeAndFormat),
         };

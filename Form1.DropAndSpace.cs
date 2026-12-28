@@ -220,6 +220,8 @@ namespace FilesBackup
                 lblOverviewSpace.ApplyTheme();
                 lblOverviewSpace.Text = L.T("有効なバックアップ設定のコピー先がありません。");
                 lblOverviewSpace.Height = S(22);
+                if (btnRefreshOverviewSpace != null && !btnRefreshOverviewSpace.IsDisposed)
+                    btnRefreshOverviewSpace.Enabled = true;
                 return;
             }
 

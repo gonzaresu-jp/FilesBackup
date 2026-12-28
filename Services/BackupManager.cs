@@ -399,7 +399,12 @@ namespace FilesBackup.Services
             string trigger = "manual",
             int? targetTaskIndex = null)
         {
-            var result = new BackupResult { Timestamp = DateTime.Now, Trigger = trigger };
+            var result = new BackupResult
+            {
+                Timestamp = DateTime.Now,
+                Trigger = trigger,
+                SingleTask = targetTaskIndex != null,
+            };
             var sw = Stopwatch.StartNew();
             _errorMessages.Clear();
             _errorCount = 0;

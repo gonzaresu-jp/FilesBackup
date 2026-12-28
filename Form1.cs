@@ -1490,6 +1490,8 @@ namespace FilesBackup
                     UpdateTiles();
                     RefreshSide();
                     _ = CheckHealthAsync();
+                    if (_page == "backup" && _sideKey == "overview")
+                        _ = RefreshOverviewSpaceAsync();
                 }
                 await ShowResultAsync(result, dryRun);
             }
@@ -1615,17 +1617,9 @@ namespace FilesBackup
             if (dryRun)
             {
                 sb.AppendLine();
-                // 接続できなかった（延期した）コピー先は問い合わせない。NAS の応答待ちで画面が固まらないよう、
-                // 空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
-                var targets = new List<(string Root, string Path)>();
-                var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in result.TaskResults)
-                {
-                    if (string.IsNullOrWhiteSpace(t.Destination) || t.Status == "延期") continue;
-                    string resolved = NetworkPaths.Resolve(t.Destination);
-                    string? root = SafeRoot(resolved);
-                    if (root != null && seenRoots.Add(root)) targets.Add((root, resolved));
-                }
+                // 接続できなかった（延期した）コピー先や無効スキップのコピー先は問い合わせない。
+                // NAS の応答待ちで画面が固まらないよう、空き容量は別のスレッドで取得し、応答が無ければ待たずに表示する
+                var targets = DestinationSpaceProbe.CollectPreviewSpaceTargets(result.TaskResults);
 
                 if (targets.Count > 0)
                 {
@@ -1654,16 +1648,6 @@ namespace FilesBackup
 
             MessageBox.Show(sb.ToString(), dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
                 MessageBoxButtons.OK, warn ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
-        }
-
-        private static string? SafeRoot(string path)
-        {
-            try
-            {
-                string? root = Path.GetPathRoot(Path.GetFullPath(path));
-                return string.IsNullOrEmpty(root) ? null : root;
-            }
-            catch { return null; }
         }
 
         // ================================================================
@@ -1734,12 +1718,7 @@ namespace FilesBackup
             TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", Theme.Small, Rectangle.Inflate(e.Bounds, -S(6), 0), Theme.TextMuted, flags);
         }
 
-        private static string HistoryState(BackupResult h)
-        {
-            if (h.Cancelled) return "cancel";
-            bool attention = h.Errors > 0 || h.TaskResults.Any(t => t.LowSpaceWarning || t.Status is "容量不足" or "エラー" or "延期" || (t.Status.StartsWith("スキップ") && t.Status != BackupManager.DisabledSkipStatus));
-            return attention ? "warn" : "ok";
-        }
+        private static string HistoryState(BackupResult h) => HistoryDisplay.HistoryState(h);
 
         private void FillHistory()
         {
@@ -1789,19 +1768,7 @@ namespace FilesBackup
             }
         }
 
-        private static string SummaryStatus(BackupResult h)
-        {
-            if (h.Cancelled) return L.T("中止");
-            int capacity = h.TaskResults.Count(t => t.Status == "容量不足");
-            int postponed = h.TaskResults.Count(t => t.Status == "延期");
-            int skipped = h.TaskResults.Count(t => t.Status.StartsWith("スキップ"));
-            if (capacity > 0) return L.F("容量不足（{0}件）", capacity);
-            if (postponed > 0) return L.F("延期（{0}件）", postponed);
-            if (skipped > 0) return L.F("スキップあり（{0}件）", skipped);
-            if (h.Errors > 0) return L.T("エラーあり");
-            if (h.TaskResults.Any(t => t.LowSpaceWarning)) return L.T("完了（空き容量わずか）");
-            return L.T("完了");
-        }
+        private static string SummaryStatus(BackupResult h) => HistoryDisplay.SummaryStatus(h);
 
         private void lvHistory_DoubleClick(object? sender, EventArgs e)
         {
@@ -3510,17 +3477,8 @@ namespace FilesBackup
             return $"{src} → {dst}";
         }
 
-        private (BackupResult, TaskResult)? LastResultFor(BackupTask task)
-        {
-            for (int i = _history.Count - 1; i >= 0; i--)
-            {
-                var t = _history[i].TaskResults.FirstOrDefault(r =>
-                    string.Equals(r.Source, task.Source, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(r.Destination, task.Destination, StringComparison.OrdinalIgnoreCase));
-                if (t != null) return (_history[i], t);
-            }
-            return null;
-        }
+        private (BackupResult, TaskResult)? LastResultFor(BackupTask task) =>
+            HistoryDisplay.FindLastExecutedResult(_history, task);
 
         private (string Glyph, Color? Color) TaskStatusGlyph(BackupTask task)
         {

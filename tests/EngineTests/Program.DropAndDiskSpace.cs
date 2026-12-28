@@ -169,5 +169,21 @@ internal static partial class Program
         });
         Check(overviewDests.Count == 2 && overviewDests[0] == @"D:\Backup\A" && overviewDests[1] == @"F:\Backup\D",
             "CollectOverviewDestinations が有効設定のコピー先だけを重複排除して返す");
+
+        // 6. プレビュー後の空き容量問い合わせ対象（B2: 延期・無効スキップを除外し、有効のみ対象）
+        var previewTargets = DestinationSpaceProbe.CollectPreviewSpaceTargets(
+            new[]
+            {
+                new TaskResult { Source = @"C:\A", Destination = @"C:\Backup\A", Status = "完了" },
+                new TaskResult { Source = @"C:\B", Destination = @"\\offline-nas\share\B", Status = BackupManager.DisabledSkipStatus },
+                new TaskResult { Source = @"C:\C", Destination = @"\\postponed-nas\share\C", Status = "延期" },
+                new TaskResult { Source = @"C:\D", Destination = @"C:\Backup\D", Status = "完了" },
+                new TaskResult { Source = @"C:\E", Destination = "", Status = "完了" },
+            },
+            p => p);
+        Check(previewTargets.Count == 1 &&
+              string.Equals(previewTargets[0].Root, @"C:\", StringComparison.OrdinalIgnoreCase) &&
+              previewTargets.All(t => !t.Path.Contains("offline-nas", StringComparison.OrdinalIgnoreCase)),
+            $"CollectPreviewSpaceTargets が無効スキップ・延期を除外して有効設定のみ返す（count={previewTargets.Count}, paths={string.Join(", ", previewTargets.Select(t => t.Path))}）");
     }
 }

@@ -164,5 +164,41 @@ namespace FilesBackup.Services
             }
             return destinations;
         }
+
+        /// <summary>
+        /// プレビュー結果から空き容量を問い合わせるコピー先を抽出する（延期・無効スキップを除外し、ルート単位で重複排除）。
+        /// </summary>
+        public static IReadOnlyList<(string Root, string Path)> CollectPreviewSpaceTargets(
+            IEnumerable<TaskResult> taskResults,
+            Func<string, string>? pathResolver = null)
+        {
+            var resolve = pathResolver ?? NetworkPaths.Resolve;
+            var targets = new List<(string Root, string Path)>();
+            var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in taskResults)
+            {
+                if (t == null || string.IsNullOrWhiteSpace(t.Destination) ||
+                    t.Status is "延期" or BackupManager.DisabledSkipStatus)
+                    continue;
+                string resolved = resolve(t.Destination);
+                string? root = SafeRoot(resolved);
+                if (root != null && seenRoots.Add(root))
+                    targets.Add((root, resolved));
+            }
+            return targets;
+        }
+
+        private static string? SafeRoot(string path)
+        {
+            try
+            {
+                string? root = Path.GetPathRoot(Path.GetFullPath(path));
+                return string.IsNullOrEmpty(root) ? null : root;
+            }
+            catch
+            {
+                return null;
+            }
+        }
     }
 }
