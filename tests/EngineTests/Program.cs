@@ -128,6 +128,9 @@ internal static partial class Program
             ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
             ("Store 版：共有設定には保存しない", StoreSharedConfigReadOnly),
             ("以前の版のタスク：別の実行ファイルなら残ることを警告する", LegacyTaskOfOtherExecutable),
+            ("#71 未保存変更の実行前確認（タスク・除外・スケジュール）", UnsavedRunGuard),
+            ("#71 除外設定の定番プリセットと重複排除", IgnorePresetsApplyAndDedup),
+            ("#71 除外マッチャーのパス一致テスト（本番と共通ロジック）", IgnoreMatcherTestPath),
         };
 
         foreach (var (name, body) in tests)

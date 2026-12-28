@@ -407,6 +407,11 @@ namespace FilesBackup
                 status.Text = L.T("保存されていない設定の変更があります。先に「バックアップ」で保存してください");
                 return;
             }
+            if (_ignoreDirty)
+            {
+                status.Text = L.T("保存されていない除外設定の変更があります。先に「除外設定」で保存してください");
+                return;
+            }
 
             var cfg = ConfigStore.LoadArchive();
             if (string.IsNullOrWhiteSpace(cfg.Folder) || string.IsNullOrEmpty(cfg.PasswordProtected))

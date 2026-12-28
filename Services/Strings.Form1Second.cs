@@ -141,6 +141,28 @@ namespace FilesBackup.Services
             d["削除する項目を選択してください。"] = "Select the items to delete.";
             d["除外設定を保存しました。"] = "Exclusions saved.";
             d["除外設定の保存に失敗しました"] = "Failed to save exclusions";
+            d["バックアップ設定"] = "Backup jobs";
+            d["スケジュールに保存されていない変更があります。"] = "There are unsaved changes to the schedule.";
+            d["除外設定に保存されていない変更があります。"] = "There are unsaved changes to the exclusions.";
+            d["除外設定の変更が保存されていません。保存してから続けますか？\n（「いいえ」は保存済みの設定で続けます）"] = "Your changes to the exclusions haven't been saved. Save before continuing?\n(\"No\" continues with the saved exclusions)";
+            d["スケジュールの変更が保存されていません。保存してから続けますか？\n（「いいえ」は保存済みの設定で続けます）"] = "Your changes to the schedule haven't been saved. Save before continuing?\n(\"No\" continues with the saved schedule)";
+            d["{0} の変更が保存されていません。保存してから続けますか？\n（「いいえ」は保存済みの設定で続けます）"] = "Your changes to {0} haven't been saved. Save before continuing?\n(\"No\" continues with the saved settings)";
+            d["保存されていない除外設定の変更があります。先に「除外設定」で保存してください"] = "There are unsaved exclusion changes. Save them under \"Exclusions\" first";
+            d["定番プリセット"] = "Common presets";
+            d["よく使われる除外ルールをまとめて追加します（既にある項目は重複して追加しません）"] = "Add commonly excluded rules at once (duplicates are skipped)";
+            d["開発プロジェクト"] = "Dev projects";
+            d["一時ファイル・キャッシュ"] = "Temp & cache";
+            d["ログ・クラッシュダンプ"] = "Logs & dumps";
+            d["「{0}」の項目はすべて既に追加されています。"] = "All items in \"{0}\" have already been added.";
+            d["「{0}」から {1} 件を追加しました（重複 {2} 件はスキップ）"] = "Added {1} item(s) from \"{0}\" ({2} duplicate(s) skipped)";
+            d["「{0}」から {1} 件を追加しました"] = "Added {1} item(s) from \"{0}\"";
+            d["パスをテスト"] = "Test a path";
+            d["任意のファイルやフォルダのパスを入力すると、編集中のルールで除外されるかすぐに確認できます"] = "Enter any file or folder path to immediately check whether it is excluded by the current rules";
+            d[@"例: C:\work\app\node_modules\index.js、D:\docs\temp.tmp"] = @"e.g. C:\work\app\node_modules\index.js, D:\docs\temp.tmp";
+            d["パスを入力すると判定結果を表示します"] = "Enter a path to see whether it is excluded";
+            d["強制除外"] = "Always excluded";
+            d["除外される（一致したルール: {0}「{1}」）"] = "Excluded (matched rule: {0} \"{1}\")";
+            d["対象になる（どの除外ルールにも一致しません）"] = "Included (no exclusion rules matched)";
 
             // ---- 設定：一般 ----
             d["一般"] = "General";

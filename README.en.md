@@ -94,6 +94,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 | Wildcard | `**/Cache/**`, `F:\work\*.bak`, `*.tar.gz` | `*` matches within one path segment, `**` spans folders, `?` matches one character. A pattern without a separator (`\`) matches by name in any folder |
 | Folder name | `.git`, `node_modules` | Folders with that name, wherever they are |
 
+- **Common presets** (Dev projects, Temp & cache, Logs & dumps) let you add typical exclusion rules at once without duplicates.
+- **Test a path**: enter any file or folder path to immediately see whether it is excluded and which rule matches, including unsaved edits.
+- Unsaved changes to Exclusions or Schedule display an unsaved banner and sidebar indicator, and prompt to save before starting a backup or preview.
 - **Exclude hidden/system files and folders** (optional).
 - **Junctions and symbolic links are not followed by default** (you can choose to follow them).
 - `System Volume Information`, `$RECYCLE.BIN`, `pagefile.sys`, `hiberfil.sys` and `swapfile.sys` at the root of each drive are always excluded.
