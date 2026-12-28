@@ -33,6 +33,7 @@
     <Compile Include="Program.LockCompat.cs" />
     <Compile Include="Program.StoreEdition.cs" />
     <Compile Include="Program.TaskEnableAndSingleRun.cs" />
+    <Compile Include="Program.DropAndDiskSpace.cs" />
   </ItemGroup>
 
 </Project>

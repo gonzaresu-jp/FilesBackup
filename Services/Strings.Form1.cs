@@ -210,6 +210,15 @@ namespace FilesBackup.Services
             d["この設定は保存されていないため実行できません。コピー元とコピー先を入力して「変更を保存」してください。"] = "This job has not been saved and cannot be run. Enter the source and destination, then click Save changes.";
             d["この設定は無効になっています。このまま、この設定だけプレビューを実行しますか？"] = "This job is disabled. Preview only this job anyway?";
             d["この設定は無効になっています。このまま、この設定だけバックアップを実行しますか？"] = "This job is disabled. Run only this job anyway?";
+
+            // #75 ドラッグ＆ドロップ対応とコピー先空き容量の可視化
+            d["コピー先の空き容量"] = "Destination free space";
+            d["有効な設定のコピー先の空き容量・総容量を非同期で表示します"] = "Shows free and total space for enabled destinations asynchronously";
+            d["確認中..."] = "Checking...";
+            d["再取得"] = "Refresh";
+            d["有効なバックアップ設定のコピー先がありません。"] = "No enabled backup destinations.";
+            d["コピー先の空き容量を確認中..."] = "Checking destination free space...";
+            d["コピー先の空き容量: 確認中..."] = "Destination free space: checking...";
         }
     }
 }

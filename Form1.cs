@@ -186,6 +186,7 @@ namespace FilesBackup
             _startupTimer.Dispose();
             _trimTimer.Dispose();
             _healthTimer.Dispose();
+            CancelSpaceProbes();
             if (trayIcon != null)
             {
                 var menu = trayIcon.ContextMenuStrip;
@@ -260,6 +261,7 @@ namespace FilesBackup
 
         private void BuildUi()
         {
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -330,6 +332,7 @@ namespace FilesBackup
             if (_unsavedInput.HasUnsavedInput) return;
 
             CaptureScheduleUi();
+            CancelSpaceProbes();
             SuspendLayout();
             foreach (Control c in Controls.Cast<Control>().ToList())
             {
@@ -544,6 +547,7 @@ namespace FilesBackup
                         _sideKey = "overview";
                         _taskIndex = -1;
                         ShowView("overview");
+                        _ = RefreshOverviewSpaceAsync();
                     }
                     break;
 
@@ -841,6 +845,8 @@ namespace FilesBackup
             opt.Add(tglMirror, tglHash, parallelRow);
             page.Controls.Add(opt);
 
+            page.Controls.Add(BuildOverviewSpaceCard());
+
             _loading = true;
             tglMirror.Checked = _options.MirrorMode;
             tglHash.Checked = _options.CompareByHash;
@@ -993,6 +999,9 @@ namespace FilesBackup
             rowSrc.AddFill(inSrc).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inSrc)));
             var rowDst = new RowPanel { Height = S(40), BackColor = Theme.Card };
             rowDst.AddFill(inDst).AddRight(Btn(L.T("フォルダを選択"), Glyph.Folder, click: (s, e) => PickFolder(inDst)));
+            lblTaskSpace = Label("", ThemedLabel.Style.Small, 20);
+            lblTaskSpace.Visible = false;
+            barTaskSpace = new ThinProgress { Height = S(6), Visible = false };
             lblTaskWarn = Label("", height: 22);
             lblTaskInfo = Label("", ThemedLabel.Style.Small, 20);
             tglTaskArchive = Toggle(L.T("暗号化 ZIP でも保存する"),
@@ -1004,7 +1013,7 @@ namespace FilesBackup
                 MarkTasksDirty();
                 UpdateArchiveTargets();
             };
-            folders.Add(tglTaskEnabled, Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskWarn, lblTaskInfo, tglTaskArchive);
+            folders.Add(tglTaskEnabled, Label(L.T("コピー元"), ThemedLabel.Style.Small, 20), rowSrc, Label(L.T("コピー先"), ThemedLabel.Style.Small, 20), rowDst, lblTaskSpace, barTaskSpace, lblTaskWarn, lblTaskInfo, tglTaskArchive);
             page.Controls.Add(folders);
 
             page.Controls.Add(BuildSingleTaskRunCard());
@@ -1025,7 +1034,9 @@ namespace FilesBackup
             inSrc.ValueChanged += (s, e) => OnTaskEdited(src: true);
             inDst.ValueChanged += (s, e) => OnTaskEdited(src: false);
             inSrc.Box.Leave += (s, e) => UpdateTaskInfo();
-            inDst.Box.Leave += (s, e) => UpdateTaskInfo();
+            inDst.Box.Leave += (s, e) => { UpdateTaskInfo(); _ = RefreshTaskSpaceAsync(); };
+            EnableFolderDrop(inSrc, isDestination: false);
+            EnableFolderDrop(inDst, isDestination: true);
 
             return page;
         }
@@ -1044,6 +1055,7 @@ namespace FilesBackup
             UpdateTaskHeader();
             UpdateTaskWarning();
             UpdateTaskInfo();
+            _ = RefreshTaskSpaceAsync();
 
             btnTaskUp.Enabled = index > 0;
             btnTaskDown.Enabled = index < _tasks.Count - 1;
@@ -1089,7 +1101,12 @@ namespace FilesBackup
             if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
             var task = _tasks[_taskIndex];
             if (src) task.Source = inSrc.Value.Trim();
-            else task.Destination = inDst.Value.Trim();
+            else
+            {
+                task.Destination = inDst.Value.Trim();
+                if (string.IsNullOrWhiteSpace(task.Destination))
+                    _ = RefreshTaskSpaceAsync();
+            }
             MarkTasksDirty();
             UpdateTaskHeader();
             UpdateTaskWarning();
@@ -1151,6 +1168,8 @@ namespace FilesBackup
             {
                 input.Value = dialog.SelectedPath;
                 UpdateTaskInfo();
+                if (ReferenceEquals(input, inDst))
+                    _ = RefreshTaskSpaceAsync();
             }
         }
 
@@ -2253,9 +2272,10 @@ namespace FilesBackup
             lstIgnore.KeyDown += (s, e) => { if (e.KeyCode == Keys.Delete) RemoveSelectedIgnore(); };
             lstIgnore.HandleCreated += (s, e) => DarkScrollbars(lstIgnore);
             var listActions = new RowPanel { Height = S(40), BackColor = Theme.Card };
-            listActions.AddLeft(Label(L.T("Delete キーでも削除できます"), ThemedLabel.Style.Small, 20, 260));
+            listActions.AddFill(Label(L.T("Delete キーでも削除できます（ファイル・フォルダのドラッグ＆ドロップで追加）"), ThemedLabel.Style.Small, 20));
             listActions.AddRight(Btn(L.T("選択した項目を削除"), Glyph.Delete, ButtonKind.Danger, (s, e) => RemoveSelectedIgnore()));
             cardIgnoreList.Add(lstIgnore, listActions);
+            EnableIgnoreListDrop(lstIgnore, cardIgnoreList, cardIgnoreList.Body);
             page.Controls.Add(cardIgnoreList);
 
             btnSaveIgnore = Btn(L.T("除外設定を保存"), Glyph.Save, ButtonKind.Primary, (s, e) => SaveIgnore());
