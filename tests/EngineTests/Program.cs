@@ -131,6 +131,8 @@ internal static partial class Program
             ("#71 未保存変更の実行前確認（タスク・除外・スケジュール）", UnsavedRunGuard),
             ("#71 除外設定の定番プリセットと重複排除", IgnorePresetsApplyAndDedup),
             ("#71 除外マッチャーのパス一致テスト（本番と共通ロジック）", IgnoreMatcherTestPath),
+            ("#72 復元画面のフィルタ・ソート純粋関数", RestoreFilterAndSortPure),
+            ("#72 復元画面の配下検索・上限・キャンセル・世代変更ファイル一覧", RestoreSearchAndVersionFlat),
         };
 
         foreach (var (name, body) in tests)

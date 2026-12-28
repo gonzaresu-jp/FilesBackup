@@ -193,6 +193,7 @@ namespace FilesBackup
                 menu?.Dispose();
             }
             _restoreCts?.Dispose();
+            DisposeRestoreBrowserResources();
             _warnIcon?.Dispose();
             _appIcon.Dispose();
         }

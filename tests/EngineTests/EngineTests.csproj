@@ -33,6 +33,7 @@
     <Compile Include="Program.LockCompat.cs" />
     <Compile Include="Program.StoreEdition.cs" />
     <Compile Include="Program.IgnoreGuardAndPresets.cs" />
+    <Compile Include="Program.RestoreBrowser.cs" />
   </ItemGroup>
 
 </Project>
