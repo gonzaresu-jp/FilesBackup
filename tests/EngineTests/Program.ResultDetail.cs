@@ -269,4 +269,302 @@ internal static partial class Program
               cfg.Paths.Contains(@"C:\Existing\Cache2", StringComparer.OrdinalIgnoreCase),
             "追加したパスが IgnoreConfig.Normalize でそのまま維持される");
     }
+
+    private static void ResultDetailB1SourceExclusionSafety()
+    {
+        // 実エンジン再現 1: コピー元直下のファイルが排他ロックされた場合
+        string src = D(@"rd_b1_root\Docs");
+        string dst = D(@"rd_b1_root\Backup");
+        string srcParent = Directory.GetParent(src)!.FullName;
+        string subDir = Path.Combine(src, "sub");
+        Directory.CreateDirectory(subDir);
+        F(Path.Combine(src, "ok1.txt"), "1");
+        F(Path.Combine(src, "ok2.txt"), "2");
+        F(Path.Combine(subDir, "ok3.txt"), "3");
+        string locked = F(Path.Combine(src, "locked.xlsx"), "secret");
+
+        BackupResult res1;
+        using (new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var mgr = new BackupManager
+            {
+                Tasks = { new BackupTask { Source = src, Destination = dst } },
+                Options = new BackupOptions { UseShadowCopy = false },
+            };
+            res1 = mgr.ExecuteAllWithResult();
+        }
+
+        Check(res1.FilesCopied == 3 && res1.Errors == 1,
+            $"コピー元直下ロック時の実エンジン実行（コピー {res1.FilesCopied} 件 / エラー {res1.Errors} 件）");
+        Check(res1.ErrorDetails is { Count: 1 } &&
+              string.Equals(res1.ErrorDetails[0].Folder, src, StringComparison.OrdinalIgnoreCase) &&
+              res1.ErrorDetails[0].Scope == BackupErrorScope.SourceFile,
+            "構造化 ErrorDetails にコピー元直下エラーのフォルダと範囲が記録される");
+
+        var excludable1 = ResultDetailHelper.SelectExcludableFolders(res1, new[] { src });
+        Check(excludable1.Count == 0,
+            "コピー元直下ロック時、コピー元フォルダ自体は除外候補に出ない");
+
+        var evalSrc = ResultDetailHelper.EvaluateFolderExclusion(Array.Empty<string>(), Array.Empty<string>(), src, new[] { src });
+        var evalAncestor = ResultDetailHelper.EvaluateFolderExclusion(Array.Empty<string>(), Array.Empty<string>(), srcParent, new[] { src });
+        Check(!evalSrc.Added && evalSrc.Status == ExclusionAddStatus.ContainsBackupSource &&
+              !evalAncestor.Added && evalAncestor.Status == ExclusionAddStatus.ContainsBackupSource,
+            "コピー元自体および祖先フォルダは ContainsBackupSource として追加を拒否");
+
+        // サブフォルダのロックは除外候補になり、追加してもコピー元全体のバックアップは止まらない
+        string subLocked = F(Path.Combine(subDir, "sub_locked.xlsx"), "secret2");
+        BackupResult resSub;
+        using (new FileStream(subLocked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var mgr = new BackupManager
+            {
+                Tasks = { new BackupTask { Source = src, Destination = dst } },
+                Options = new BackupOptions { UseShadowCopy = false },
+            };
+            resSub = mgr.ExecuteAllWithResult();
+        }
+        var excludableSub = ResultDetailHelper.SelectExcludableFolders(resSub, new[] { src });
+        Check(excludableSub.Count == 1 &&
+              string.Equals(excludableSub[0].Folder, subDir, StringComparison.OrdinalIgnoreCase),
+            "コピー元配下のサブフォルダは除外候補に出る");
+
+        var ignorePaths = new List<string>();
+        var addSub = ResultDetailHelper.TryAddExcludedFolder(ignorePaths, null, subDir, new[] { src });
+        Check(addSub.Added && ignorePaths.Count == 1, "サブフォルダは除外設定に追加できる");
+
+        F(Path.Combine(src, "after_exclude.txt"), "new");
+        var mgrAfter = new BackupManager
+        {
+            Tasks = { new BackupTask { Source = src, Destination = dst } },
+            Options = new BackupOptions { UseShadowCopy = false },
+        };
+        mgrAfter.ApplyIgnore(new IgnoreConfig { Paths = ignorePaths });
+        var resAfter = mgrAfter.ExecuteAllWithResult();
+        Check(resAfter.FilesCopied >= 1 && resAfter.Errors == 0 && resAfter.TaskResults[0].Status == "完了",
+            "サブフォルダ除外後もコピー元全体はスキップされず新規ファイルがバックアップされる");
+
+        // 実エンジン再現 2: コピー先接続不可（設定単位エラー）
+        string src2 = D(@"rd_b1_net\Docs");
+        F(Path.Combine(src2, "hello.txt"), "hello");
+        BackupResult res2 = null!;
+        WithMapping('Z', @"\\nas-b1\share", new DriveMappingEvidence(), () =>
+        {
+            var mgr = new BackupManager
+            {
+                Tasks = { new BackupTask { Source = src2, Destination = @"Z:\Backup" } },
+                Options = new BackupOptions { UseShadowCopy = false },
+            };
+            res2 = mgr.ExecuteAllWithResult();
+        });
+
+        Check(res2.Errors == 1 && res2.TaskResults.Count == 1 && res2.TaskResults[0].Status == "延期",
+            $"接続不可タスクの実エンジン実行（状態={res2.TaskResults[0].Status} / エラー={res2.Errors}）");
+        var summary2 = ResultDetailHelper.AnalyzeErrors(res2);
+        Check(summary2.TotalErrorCount == 1 && summary2.ByCategory.Any(c => c.Category == ErrorCategory.Network),
+            "接続不可エラーは集計サマリーには Network として残る");
+        var excludable2 = ResultDetailHelper.SelectExcludableFolders(res2, new[] { src2 });
+        Check(excludable2.Count == 0,
+            "接続不可の設定単位エラーは除外候補に含まれない");
+
+        // 複数設定で入れ子になったコピー元（別設定のコピー元を誤って除外しない）
+        var nestedResult = new BackupResult
+        {
+            Errors = 1,
+            TaskResults = { new TaskResult { Source = @"D:\Work", Destination = @"E:\Bak1" } },
+            ErrorDetails = new List<BackupErrorDetail>
+            {
+                new() { Message = @"D:\Work\Sub\a.txt -> being used by another process", Folder = @"D:\Work\Sub", Scope = BackupErrorScope.SourceFile },
+            },
+        };
+        var nestedCandidates = ResultDetailHelper.SelectExcludableFolders(nestedResult, new[] { @"D:\Work", @"D:\Work\Sub" });
+        Check(nestedCandidates.Count == 0,
+            "別設定のコピー元と一致するサブフォルダは除外候補から外れる");
+
+        // ドライブ文字と UNC の相互比較（B1 + NB4）
+        WithMapping('Z', @"\\nas-b1\share", new DriveMappingEvidence(Connected: @"\\nas-b1\share"), () =>
+        {
+            var uncAsSource = ResultDetailHelper.EvaluateFolderExclusion(
+                Array.Empty<string>(), null, @"\\nas-b1\share\Docs", new[] { @"Z:\Docs" });
+            var driveAncestorOfUnc = ResultDetailHelper.EvaluateFolderExclusion(
+                Array.Empty<string>(), null, @"Z:\", new[] { @"\\nas-b1\share\Docs" });
+            Check(uncAsSource.Status == ExclusionAddStatus.ContainsBackupSource &&
+                  driveAncestorOfUnc.Status == ExclusionAddStatus.ContainsBackupSource,
+                "ドライブ文字と UNC が同じ場所・祖先でも ContainsBackupSource を検出する");
+
+            var uncDup = ResultDetailHelper.EvaluateFolderExclusion(
+                new[] { @"Z:\Docs\cache" }, null, @"\\nas-b1\share\Docs\cache", new[] { @"Z:\Docs" });
+            var uncParent = ResultDetailHelper.EvaluateFolderExclusion(
+                new[] { @"Z:\Docs\cache" }, null, @"\\nas-b1\share\Docs\cache\deep", new[] { @"Z:\Docs" });
+            Check(uncDup.Status == ExclusionAddStatus.AlreadyExcludedExact &&
+                  uncParent.Status == ExclusionAddStatus.AlreadyExcludedByParent,
+                "ドライブ文字と UNC が同じ場所なら既存除外（完全一致・親一致）として検出する");
+        });
+
+        // NB1: コピー先側のエラー（容量不足・同名競合・旧履歴の削除失敗）は除外候補にならない
+        string srcNb1 = D(@"rd_nb1\Src");
+        string dstNb1 = D(@"rd_nb1\Dst");
+        F(Path.Combine(srcNb1, "big.bin"), "1234567890");
+        var mgrSpace = new BackupManager
+        {
+            Tasks = { new BackupTask { Source = srcNb1, Destination = dstNb1 } },
+            Options = new BackupOptions { UseShadowCopy = false },
+            FreeSpaceOverride = _ => 0,
+        };
+        var resSpace = mgrSpace.ExecuteAllWithResult();
+        Check(resSpace.Errors == 1 &&
+              ResultDetailHelper.AnalyzeErrors(resSpace).ByCategory.Any(c => c.Category == ErrorCategory.DiskFull) &&
+              ResultDetailHelper.SelectExcludableFolders(resSpace, new[] { srcNb1 }).Count == 0,
+            "容量不足エラーは集計に残しつつ除外候補（コピー先）には入れない");
+
+        var legacyDestResult = new BackupResult
+        {
+            Errors = 2,
+            TaskResults = { new TaskResult { Source = @"D:\Docs", Destination = @"E:\Backup" } },
+            ErrorMessages =
+            {
+                @"削除失敗 E:\Backup\old\a.txt: アクセスが拒否されました。",
+                @"ディスク容量不足のため中断: E:\Backup（空き 0 B / 必要 1 GB）",
+            },
+        };
+        Check(ResultDetailHelper.SelectExcludableFolders(legacyDestResult, new[] { @"D:\Docs" }).Count == 0,
+            "旧履歴（ErrorDetails なし）でもコピー先側のエラーは除外候補にならない");
+
+        // NB3: フォルダ名ルールがコピー元自身の名前に誤反応しない（エンジンと一致）
+        string srcDocs = D(@"rd_nb3\Docs");
+        string dstDocs = D(@"rd_nb3\Dst");
+        string subInDocs = Path.Combine(srcDocs, "Sub");
+        Directory.CreateDirectory(subInDocs);
+        F(Path.Combine(subInDocs, "keep.txt"), "ok");
+
+        var mgrNb3 = new BackupManager
+        {
+            Tasks = { new BackupTask { Source = srcDocs, Destination = dstDocs } },
+            Options = new BackupOptions { UseShadowCopy = false },
+        };
+        mgrNb3.ApplyIgnore(new IgnoreConfig { FolderNames = { "Docs" } });
+        var resNb3 = mgrNb3.ExecuteAllWithResult();
+        var evalNb3Sub = ResultDetailHelper.EvaluateFolderExclusion(null, new[] { "Docs" }, subInDocs, new[] { srcDocs });
+        var evalNb3Inner = ResultDetailHelper.EvaluateFolderExclusion(null, new[] { "Docs" }, Path.Combine(subInDocs, "Docs"), new[] { srcDocs });
+        Check(resNb3.FilesCopied == 1 &&
+              evalNb3Sub.Status == ExclusionAddStatus.Added &&
+              evalNb3Inner.Status == ExclusionAddStatus.AlreadyExcludedByFolderName,
+            "コピー元と同名のフォルダ名ルールはコピー元配下を除外済みと誤判定せず、内側の一致のみ除外済みと判定する");
+    }
+
+    private static void ResultDetailB2PathDelimiters()
+    {
+        var cases = new (string Label, string Input, string Expected)[]
+        {
+            ("リンク切れ（半角括弧）",
+                @"リンク先のファイルが見つかりません: D:\Data\Photos (old)\sub\x.jpg",
+                @"D:\Data\Photos (old)\sub"),
+            ("リンク切れ（x86）",
+                @"リンク先のファイルが見つかりません: C:\Program Files (x86)\App\x.dll",
+                @"C:\Program Files (x86)\App"),
+            ("同名競合（ハイフン）",
+                @"コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: E:\Backup - 2026\Docs\name",
+                @"E:\Backup - 2026\Docs"),
+            ("ミラー中止（ハイフン）",
+                @"コピー元にコピー対象のファイルが無いためミラー削除を中止: D:\Work - 2026\src",
+                @"D:\Work - 2026\src"),
+            ("サマリー行（x86）",
+                @"  C:\Program Files (x86)\App: 10 件",
+                @"C:\Program Files (x86)\App"),
+            ("英語：リンク切れ（半角括弧）",
+                @"The link target file was not found: D:\Data\Photos (old)\sub\x.jpg",
+                @"D:\Data\Photos (old)\sub"),
+            ("英語：同名競合（ハイフン）",
+                @"Cannot copy the file because the destination has a folder with the same name (keeping previous versions is off, so it is not moved automatically): E:\Backup - 2026\Docs\name",
+                @"E:\Backup - 2026\Docs"),
+            ("英語：ミラー中止（ハイフン）",
+                @"Mirror deletion cancelled because the source has no files to copy: D:\Work - 2026\src",
+                @"D:\Work - 2026\src"),
+            ("英語：サマリー行（x86）",
+                @"  C:\Program Files (x86)\App: 10",
+                @"C:\Program Files (x86)\App"),
+            ("容量不足（括弧・ハイフン含むパス）",
+                @"ディスク容量不足のため中断: E:\Backup (old) - 2026\Docs（空き 100 MB / 必要 2 GB）",
+                @"E:\Backup (old) - 2026\Docs"),
+            ("英語：容量不足（括弧・ハイフン含むパス）",
+                @"Stopped, not enough disk space: E:\Backup (old) - 2026\Docs (free 100 MB / needed 2 GB)",
+                @"E:\Backup (old) - 2026\Docs"),
+            ("前の版への移動失敗（ハイフン含むパス＋引用符内パス）",
+                @"ファイルとフォルダが入れ替わった項目を、前の版に移せませんでした: E:\Backup - 2026\Docs\item - Access to the path 'E:\Backup - 2026\Docs\item' is denied.",
+                @"E:\Backup - 2026\Docs"),
+            ("前の版への移動失敗（アポストロフィ＋ハイフン含むパス）",
+                @"Could not move the item whose file/folder type changed to the previous versions: E:\O'Brien - 2026\Docs\item - Access to the path 'E:\O'Brien - 2026\Docs\item' is denied.",
+                @"E:\O'Brien - 2026\Docs"),
+        };
+
+        foreach (var (label, input, expected) in cases)
+        {
+            string? actual = ResultDetailHelper.TryExtractFolder(input);
+            Check(string.Equals(actual, expected, StringComparison.Ordinal),
+                $"{label}: 期待={expected} / 実際={actual ?? "(null)"}");
+        }
+
+        // 実エンジン + 構造化 ErrorDetails: パスに " (" や " - " が含まれる実エラーでフォルダを正確に特定する
+        string b2Src = D(@"rd_b2\Work - 2026\Photos (old)");
+        string b2Sub = Path.Combine(b2Src, "Album (2026) - raw");
+        string b2Dst = D(@"rd_b2\Backup - 2026\Dst (1)");
+        Directory.CreateDirectory(b2Sub);
+        string b2Locked = F(Path.Combine(b2Sub, "locked.jpg"), "img");
+        // 同名競合をコピー先に作る（src 側はファイル、dst 側は同名フォルダ）
+        F(Path.Combine(b2Sub, "conflict_item"), "file-content");
+        string b2DstSub = Path.Combine(b2Dst, "Album (2026) - raw");
+        Directory.CreateDirectory(Path.Combine(b2DstSub, "conflict_item"));
+
+        BackupResult resB2;
+        using (new FileStream(b2Locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var mgr = new BackupManager
+            {
+                Tasks = { new BackupTask { Source = b2Src, Destination = b2Dst } },
+                Options = new BackupOptions { UseShadowCopy = false, KeepVersions = false },
+            };
+            resB2 = mgr.ExecuteAllWithResult();
+        }
+
+        var summaryB2 = ResultDetailHelper.AnalyzeErrors(resB2);
+        var excludableB2 = ResultDetailHelper.SelectExcludableFolders(resB2, new[] { b2Src });
+        Check(resB2.Errors == 2 && resB2.ErrorDetails is { Count: 2 },
+            $"括弧・ハイフン含むパスの実エンジン実行（エラー={resB2.Errors} / 構造化詳細={resB2.ErrorDetails?.Count ?? 0}）");
+        Check(summaryB2.ByFolder.Any(f => string.Equals(f.Folder, b2Sub, StringComparison.OrdinalIgnoreCase)) &&
+              summaryB2.ByFolder.Any(f => string.Equals(f.Folder, b2DstSub, StringComparison.OrdinalIgnoreCase)),
+            "構造化 ErrorDetails により括弧・ハイフン含むコピー元/コピー先フォルダが途中切断されず集計される");
+        Check(excludableB2.Count == 1 &&
+              string.Equals(excludableB2[0].Folder, b2Sub, StringComparison.OrdinalIgnoreCase),
+            "除外候補にはコピー元のサブフォルダのみが正確なパスで含まれ、コピー先競合は除外される");
+
+        // ミラー中止（ハイフン含むコピー元）の実エンジン構造化チェック
+        string emptySrc = D(@"rd_b2\Empty - 2026 (src)");
+        string mirrorDst = D(@"rd_b2\Mirror - 2026 (dst)");
+        F(Path.Combine(mirrorDst, "extra.txt"), "old");
+        var mgrMirror = new BackupManager
+        {
+            Tasks = { new BackupTask { Source = emptySrc, Destination = mirrorDst } },
+            Options = new BackupOptions { MirrorMode = true, UseShadowCopy = false },
+        };
+        var resMirror = mgrMirror.ExecuteAllWithResult();
+        var summaryMirror = ResultDetailHelper.AnalyzeErrors(resMirror);
+        Check(resMirror.Errors == 1 &&
+              summaryMirror.ByFolder.Count == 1 &&
+              string.Equals(summaryMirror.ByFolder[0].Folder, emptySrc, StringComparison.OrdinalIgnoreCase) &&
+              ResultDetailHelper.SelectExcludableFolders(resMirror, new[] { emptySrc }).Count == 0,
+            "ミラー中止（ハイフン・括弧含むコピー元）で正確なパスが集計され、除外候補には入らない");
+
+        // 旧履歴 JSON（ErrorDetails フィールド無し）との後方互換
+        string legacyJson = """{"Timestamp":"2026-04-09T10:00:00","Errors":1,"ErrorMessages":["リンク先のファイルが見つかりません: D:\\Data\\Photos (old)\\sub\\x.jpg"],"TaskResults":[{"Source":"D:\\Data","Destination":"E:\\Bak"}]}""";
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<BackupResult>(legacyJson)!;
+        Check(legacy.ErrorDetails == null &&
+              ResultDetailHelper.AnalyzeErrors(legacy).ByFolder.FirstOrDefault()?.Folder == @"D:\Data\Photos (old)\sub" &&
+              ResultDetailHelper.SelectExcludableFolders(legacy).FirstOrDefault()?.Folder == @"D:\Data\Photos (old)\sub",
+            "ErrorDetails の無い旧履歴 JSON でもフォールバック解析で正しく集計・候補抽出できる");
+
+        // NB2: 途中切断の分類（日英）
+        Check(ResultDetailHelper.ClassifyErrorCategory(@"D:\Docs → \\nas\share\Docs: 途中で接続が切れたため中断しました（次回の実行で続きからコピーします）") == ErrorCategory.Network,
+            "日本語の途中切断メッセージが Network に分類される");
+        Check(ResultDetailHelper.ClassifyErrorCategory(@"D:\Docs → \\nas\share\Docs: Stopped because the connection was lost (the next run will resume)") == ErrorCategory.Network,
+            "英語の途中切断メッセージが Network に分類される");
+    }
 }

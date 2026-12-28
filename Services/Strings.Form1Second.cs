@@ -69,6 +69,7 @@ namespace FilesBackup.Services
             d["このフォルダは既に除外設定に含まれています。"] = "This folder is already in your exclusions.";
             d["親フォルダ（{0}）が既に除外設定に含まれています。"] = "A parent folder ({0}) is already in your exclusions.";
             d["フォルダ名ルール（{0}）で既に除外されています。"] = "Already excluded by folder name rule ({0}).";
+            d["バックアップのコピー元（{0}）自体またはその上位フォルダのため、除外設定に追加できません。"] = "Cannot add to exclusions because this is a backup source ({0}) or its parent folder.";
             d["このパスは除外設定に追加できません。"] = "This path cannot be added to exclusions.";
             d["追加すると除外設定が未保存状態になります。「除外設定」画面で保存してください。"] = "Adding marks exclusions as unsaved. Save on the Exclusions page to apply.";
 

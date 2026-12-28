@@ -193,6 +193,8 @@ namespace FilesBackup.Services
                 {
                     if (h.ErrorMessages.Count > MaxErrorMessagesPerEntry)
                         h.ErrorMessages = h.ErrorMessages.Take(MaxErrorMessagesPerEntry).ToList();
+                    if (h.ErrorDetails is { Count: > MaxErrorMessagesPerEntry })
+                        h.ErrorDetails = h.ErrorDetails.Take(MaxErrorMessagesPerEntry).ToList();
                 }
 
                 string json = JsonSerializer.Serialize(history, HistoryJsonOptions);

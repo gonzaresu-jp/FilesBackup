@@ -1796,8 +1796,6 @@ namespace FilesBackup
             ShowHistoryDetailDialog(h, sb.ToString());
         }
 
-        private void ShowTextDialog(string title, string text) => ShowResultTextDialog(title, text);
-
         private void ClearHistory()
         {
             if (MessageBox.Show(L.T("履歴を全て削除しますか？"), L.T("確認"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;

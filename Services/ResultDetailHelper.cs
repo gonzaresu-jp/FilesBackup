@@ -36,6 +36,7 @@ namespace FilesBackup.Services
         AlreadyExcludedExact,
         AlreadyExcludedByParent,
         AlreadyExcludedByFolderName,
+        ContainsBackupSource,
         InvalidPath,
     }
 
@@ -87,8 +88,64 @@ namespace FilesBackup.Services
         {
             if (result == null) return false;
             int min = Math.Max(1, threshold);
-            if (result.ErrorMessages.Count >= min) return true;
-            return result.Errors >= min && result.ErrorMessages.Count > 0;
+            int recorded = result.ErrorDetails is { Count: > 0 } ? result.ErrorDetails.Count : result.ErrorMessages.Count;
+            if (recorded >= min) return true;
+            return result.Errors >= min && recorded > 0;
+        }
+
+        /// <summary>
+        /// BackupResult からエラー集計を行う。
+        /// 構造化された ErrorDetails がある場合は文字列パースに依存せずそのまま集計し、
+        /// 旧バージョンの履歴（ErrorDetails なし）は ErrorMessages から集計する。
+        /// </summary>
+        public static ErrorSummary AnalyzeErrors(BackupResult? result)
+        {
+            if (result == null)
+                return new ErrorSummary(0, 0, Array.Empty<FolderErrorCount>(), Array.Empty<CategoryErrorCount>(), 0);
+
+            if (result.ErrorDetails is { Count: > 0 })
+                return AnalyzeErrorDetails(result.ErrorDetails, result.Errors);
+
+            return AnalyzeErrors(result.ErrorMessages, result.Errors);
+        }
+
+        /// <summary>構造化されたエラー詳細一覧からフォルダ別・種別集計を行う</summary>
+        public static ErrorSummary AnalyzeErrorDetails(IEnumerable<BackupErrorDetail>? errorDetails, int? reportedTotalErrors = null)
+        {
+            var folderCounts = new Dictionary<string, (string Display, int Count)>(StringComparer.OrdinalIgnoreCase);
+            var categoryCounts = new Dictionary<ErrorCategory, int>();
+            int analyzed = 0;
+            int unknownFolders = 0;
+
+            if (errorDetails != null)
+            {
+                foreach (var detail in errorDetails)
+                {
+                    if (detail == null || string.IsNullOrWhiteSpace(detail.Message)) continue;
+                    analyzed++;
+
+                    string? folder = NormalizeFolderPath(detail.Folder);
+                    if (folder == null && detail.Scope == BackupErrorScope.Unknown)
+                        folder = TryExtractFolder(detail.Message);
+
+                    if (folder != null)
+                    {
+                        if (folderCounts.TryGetValue(folder, out var entry))
+                            folderCounts[folder] = (entry.Display, entry.Count + 1);
+                        else
+                            folderCounts[folder] = (folder, 1);
+                    }
+                    else
+                    {
+                        unknownFolders++;
+                    }
+
+                    var cat = ClassifyErrorCategory(detail.Message);
+                    categoryCounts[cat] = categoryCounts.TryGetValue(cat, out int c) ? c + 1 : 1;
+                }
+            }
+
+            return BuildErrorSummary(folderCounts, categoryCounts, analyzed, unknownFolders, reportedTotalErrors);
         }
 
         /// <summary>
@@ -127,6 +184,16 @@ namespace FilesBackup.Services
                 }
             }
 
+            return BuildErrorSummary(folderCounts, categoryCounts, analyzed, unknownFolders, reportedTotalErrors);
+        }
+
+        private static ErrorSummary BuildErrorSummary(
+            Dictionary<string, (string Display, int Count)> folderCounts,
+            Dictionary<ErrorCategory, int> categoryCounts,
+            int analyzed,
+            int unknownFolders,
+            int? reportedTotalErrors)
+        {
             var byFolder = folderCounts.Values
                 .Select(v => new FolderErrorCount(v.Display, v.Count))
                 .OrderByDescending(x => x.Count)
@@ -144,13 +211,95 @@ namespace FilesBackup.Services
             return new ErrorSummary(total, analyzed, byFolder, byCategory, unknownFolders);
         }
 
+        /// <summary>
+        /// 「除外設定に追加」の候補フォルダ一覧を組み立てる。
+        /// - 設定単位エラー（接続不可・切断・容量不足・ミラー中止等）やコピー先側エラーは候補に含めない
+        /// - コピー元フォルダ自体およびその上位フォルダは候補に含めない（追加すると設定ごとスキップされるため）
+        /// - コピー元一覧が分かっている場合は、いずれかのコピー元の配下にあるサブフォルダだけを候補にする
+        /// </summary>
+        public static IReadOnlyList<FolderErrorCount> SelectExcludableFolders(
+            BackupResult? result,
+            IEnumerable<string>? additionalBackupSources = null)
+        {
+            if (result == null) return Array.Empty<FolderErrorCount>();
+
+            var allSources = new List<string>();
+            if (result.TaskResults != null)
+            {
+                foreach (var tr in result.TaskResults)
+                    if (!string.IsNullOrWhiteSpace(tr?.Source))
+                        allSources.Add(tr.Source);
+            }
+            if (additionalBackupSources != null)
+            {
+                foreach (var src in additionalBackupSources)
+                    if (!string.IsNullOrWhiteSpace(src))
+                        allSources.Add(src);
+            }
+
+            var expandedSources = BuildExpandedSourceList(allSources);
+            var folderCounts = new Dictionary<string, (string Display, int Count)>(StringComparer.OrdinalIgnoreCase);
+
+            void Consider(string? rawFolder, BackupErrorScope scope)
+            {
+                if (scope is BackupErrorScope.Task or BackupErrorScope.DestinationItem)
+                    return;
+
+                string? normalized = NormalizeFolderPath(rawFolder);
+                if (normalized == null) return;
+
+                if (expandedSources.Count > 0)
+                {
+                    var candidateVariants = ExpandComparablePaths(normalized);
+                    if (ContainsAnyBackupSource(candidateVariants, expandedSources, out _))
+                        return;
+                    if (!IsStrictlyInsideAnyBackupSource(candidateVariants, expandedSources))
+                        return;
+                }
+
+                if (folderCounts.TryGetValue(normalized, out var entry))
+                    folderCounts[normalized] = (entry.Display, entry.Count + 1);
+                else
+                    folderCounts[normalized] = (normalized, 1);
+            }
+
+            if (result.ErrorDetails is { Count: > 0 })
+            {
+                foreach (var detail in result.ErrorDetails)
+                {
+                    if (detail == null || string.IsNullOrWhiteSpace(detail.Message)) continue;
+                    string? folder = detail.Folder;
+                    var scope = detail.Scope;
+                    if (folder == null && scope == BackupErrorScope.Unknown)
+                        TryParseErrorMessage(detail.Message, out folder, out scope);
+                    Consider(folder, scope);
+                }
+            }
+            else if (result.ErrorMessages != null)
+            {
+                foreach (var raw in result.ErrorMessages)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    if (TryParseErrorMessage(raw, out string? folder, out var scope))
+                        Consider(folder, scope);
+                }
+            }
+
+            return folderCounts.Values
+                .Select(v => new FolderErrorCount(v.Display, v.Count))
+                .OrderByDescending(x => x.Count)
+                .ThenBy(x => x.Folder, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.Folder, StringComparer.Ordinal)
+                .ToList();
+        }
+
         /// <summary>結果本文の先頭に、必要に応じてエラーサマリーを差し込んだ表示文字列を組み立てる</summary>
         public static string ComposeDisplayText(string bodyText, BackupResult result, ErrorSummary? summary = null, int summaryThreshold = DefaultSummaryThreshold)
         {
             if (!ShouldShowErrorSummary(result, summaryThreshold))
                 return bodyText;
 
-            var s = summary ?? AnalyzeErrors(result.ErrorMessages, result.Errors);
+            var s = summary ?? AnalyzeErrors(result);
             if (s.AnalyzedMessageCount == 0)
                 return bodyText;
 
@@ -258,7 +407,7 @@ namespace FilesBackup.Services
                 return ErrorCategory.DiskFull;
 
             if (ContainsAny(message,
-                "接続できません", "接続が切れました", "Cannot connect", "connection lost",
+                "接続できません", "接続が切れました", "接続が切れた", "Cannot connect", "connection lost", "connection was lost",
                 "network path was not found", "ネットワーク パスが見つかりません",
                 "semaphore timeout", "セマフォ タイムアウト", "network name is no longer available",
                 "指定されたネットワーク名は利用できません"))
@@ -319,9 +468,18 @@ namespace FilesBackup.Services
         /// エラーメッセージから対象フォルダ（ファイルエラーはその親フォルダ、タスク単位エラーはそのフォルダ）を抽出する。
         /// 抽出できない場合は null を返す。
         /// </summary>
-        public static string? TryExtractFolder(string message)
+        public static string? TryExtractFolder(string message) =>
+            TryParseErrorMessage(message, out string? folder, out _) ? folder : null;
+
+        /// <summary>
+        /// エラーメッセージの形式ごとに末尾の理由を安全に取り除き、対象フォルダと発生範囲（コピー元ファイル／コピー先／タスク単位）を返す。
+        /// パス中の " ("・"（"・" - " で誤切断しないよう、共通区切りではなくメッセージ形式ごとに解析する。
+        /// </summary>
+        public static bool TryParseErrorMessage(string message, out string? folder, out BackupErrorScope scope)
         {
-            if (string.IsNullOrWhiteSpace(message)) return null;
+            folder = null;
+            scope = BackupErrorScope.Unknown;
+            if (string.IsNullOrWhiteSpace(message)) return false;
             string msg = message.Trim();
 
             // 1. "{path} -> {reason}" または "{src} -> {dst}: {reason}"
@@ -334,18 +492,30 @@ namespace FilesBackup.Services
                     string right = msg[(arrow + 4)..].TrimStart();
                     // タスク単位のエラーは左辺自体がフォルダ
                     if (LooksLikeRootedPath(right))
-                        return NormalizeFolderPath(left);
-                    return ExtractParentFolder(left);
+                    {
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(left);
+                    }
+                    else
+                    {
+                        scope = BackupErrorScope.SourceFile;
+                        folder = ExtractParentFolder(left);
+                    }
+                    return folder != null;
                 }
             }
 
-            // 2. "{src} → {dst}: {reason}"（接続不可・アーカイブなどのタスク単位エラー）
+            // 2. "{src} → {dst}: {reason}"（接続不可・途中切断・アーカイブなどのタスク単位エラー）
             int uArrow = msg.IndexOf(" → ", StringComparison.Ordinal);
             if (uArrow > 0)
             {
                 string left = CleanPathToken(msg[..uArrow]);
                 if (LooksLikeRootedPath(left))
-                    return NormalizeFolderPath(left);
+                {
+                    scope = BackupErrorScope.Task;
+                    folder = NormalizeFolderPath(left);
+                    return folder != null;
+                }
             }
 
             // 3. "削除失敗 {file}: {reason}" / "Delete failed {file}: {reason}"
@@ -355,10 +525,14 @@ namespace FilesBackup.Services
                 int colon = rest.IndexOf(": ", StringComparison.Ordinal);
                 string token = CleanPathToken(colon >= 0 ? rest[..colon] : rest);
                 if (LooksLikeRootedPath(token))
-                    return ExtractParentFolder(token);
+                {
+                    scope = BackupErrorScope.DestinationItem;
+                    folder = ExtractParentFolder(token);
+                    return folder != null;
+                }
             }
 
-            // 4. "メッセージ: {path}" または "メッセージ: {path} - {reason}"（複数 ": " がある場合も順に探す）
+            // 4. "メッセージ: {path}[末尾の補足]"（複数 ": " がある場合も順に探す）
             int searchFrom = 0;
             while (searchFrom < msg.Length)
             {
@@ -368,26 +542,97 @@ namespace FilesBackup.Services
                 string tail = msg[(colonIdx + 2)..].TrimStart();
                 if (LooksLikeRootedPath(tail))
                 {
-                    string token = TrimTrailingReason(tail);
                     string prefix = msg[..colonIdx];
-                    bool isDirectoryMessage = ContainsAny(prefix,
-                        "ディスク容量不足", "not enough disk space",
-                        "ミラー削除を中止", "Mirror deletion cancelled",
-                        "コピー元が", "コピー先が", "destination is");
-                    return isDirectoryMessage ? NormalizeFolderPath(token) : ExtractParentFolder(token);
+
+                    // 4a. リンク切れ: 行末までがコピー元ファイルパス
+                    if (ContainsAny(prefix, "リンク先のファイルが見つかりません", "link target file was not found"))
+                    {
+                        scope = BackupErrorScope.SourceFile;
+                        folder = ExtractParentFolder(tail);
+                        return folder != null;
+                    }
+
+                    // 4b. ミラー削除中止: 行末までがコピー元フォルダパス
+                    if (ContainsAny(prefix, "ミラー削除を中止", "Mirror deletion cancelled"))
+                    {
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(tail);
+                        return folder != null;
+                    }
+
+                    // 4c. 前の版への移動失敗: "{dstPath} - {ex.Message}"
+                    if (ContainsAny(prefix, "前の版に移せませんでした", "to the previous versions"))
+                    {
+                        scope = BackupErrorScope.DestinationItem;
+                        folder = ExtractParentFolder(StripTrailingDashReason(tail));
+                        return folder != null;
+                    }
+
+                    // 4d. 同名のファイル/フォルダ競合: 行末までがコピー先パス
+                    if (ContainsAny(prefix, "同じ名前のフォルダ", "同じ名前のファイル", "with the same name"))
+                    {
+                        scope = BackupErrorScope.DestinationItem;
+                        folder = ExtractParentFolder(tail);
+                        return folder != null;
+                    }
+
+                    // 4e. ディスク容量不足: "{dst}（空き ...）" / "{dst} (free ...)"
+                    if (ContainsAny(prefix, "ディスク容量不足", "not enough disk space"))
+                    {
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(StripTrailingDiskSpaceSuffix(tail));
+                        return folder != null;
+                    }
+
+                    // 4f. 危険な設定エラー（FindConfigErrors）
+                    if (ContainsAny(prefix,
+                        "コピー先がコピー元の配下", "destination is inside the source",
+                        "コピー元とコピー先が重なっています", "source and destination overlap",
+                        "パスが不正です", "Invalid path"))
+                    {
+                        int sep = tail.IndexOf(" → ", StringComparison.Ordinal);
+                        string token = sep > 0 ? tail[..sep] : tail;
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(token);
+                        return folder != null;
+                    }
+
+                    if (ContainsAny(prefix, "コピー先がシステムドライブ直下", "root of the system drive"))
+                    {
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(tail);
+                        return folder != null;
+                    }
+
+                    if (ContainsAny(prefix, "コピー先がシステムの保護領域", "protected system location"))
+                    {
+                        scope = BackupErrorScope.Task;
+                        folder = NormalizeFolderPath(StripTrailingParenthesizedRootedPath(tail));
+                        return folder != null;
+                    }
+
+                    // 4g. その他の "メッセージ: パス" 形式（Windows パスに出現し得ない区切りだけを外し、括弧やハイフンは壊さない）
+                    string genericToken = StripPathIllegalTrailingDelimiter(tail);
+                    bool isDirectoryMessage = ContainsAny(prefix, "コピー元が", "コピー先が", "destination is", "source is");
+                    scope = isDirectoryMessage ? BackupErrorScope.Task : BackupErrorScope.Unknown;
+                    folder = isDirectoryMessage ? NormalizeFolderPath(genericToken) : ExtractParentFolder(genericToken);
+                    return folder != null;
                 }
 
                 searchFrom = colonIdx + 2;
             }
 
-            // 5. サマリー行の形式（"　C:\path: 10 件" など、ダイアログ内のテキスト選択からの抽出にも対応）
+            // 5. サマリー行の形式（"  C:\Program Files (x86)\App: 10 件" / "  C:\Program Files (x86)\App: 10"）
+            //    またはフォルダパス単体の選択。末尾の ": 件数"（パスに使えない ": " 以降）だけを外す
             if (LooksLikeRootedPath(msg))
             {
-                string token = TrimTrailingReason(msg);
-                return NormalizeFolderPath(token);
+                string token = StripPathIllegalTrailingDelimiter(msg);
+                scope = BackupErrorScope.Unknown;
+                folder = NormalizeFolderPath(token);
+                return folder != null;
             }
 
-            return null;
+            return false;
         }
 
         private static bool TryStripPrefix(string text, string prefix, out string rest)
@@ -401,12 +646,83 @@ namespace FilesBackup.Services
             return false;
         }
 
-        private static string TrimTrailingReason(string tail)
+        /// <summary>容量不足メッセージ末尾の「（空き …）」／「 (free …)」だけを外す</summary>
+        private static string StripTrailingDiskSpaceSuffix(string tail)
+        {
+            string trimmed = tail.TrimEnd();
+            if (trimmed.EndsWith('）'))
+            {
+                int idx = trimmed.LastIndexOf("（空き ", StringComparison.Ordinal);
+                if (idx > 0) return CleanPathToken(trimmed[..idx]);
+            }
+            if (trimmed.EndsWith(')'))
+            {
+                int idx = trimmed.LastIndexOf(" (free ", StringComparison.OrdinalIgnoreCase);
+                if (idx > 0) return CleanPathToken(trimmed[..idx]);
+            }
+            return CleanPathToken(trimmed);
+        }
+
+        /// <summary>システムの保護領域エラー末尾の「（C:\Windows）」／「 (C:\Windows)」だけを外す</summary>
+        private static string StripTrailingParenthesizedRootedPath(string tail)
+        {
+            string trimmed = tail.TrimEnd();
+            if (trimmed.EndsWith('）'))
+            {
+                int idx = trimmed.LastIndexOf('（');
+                if (idx > 0 && LooksLikeRootedPath(trimmed[(idx + 1)..^1]))
+                    return CleanPathToken(trimmed[..idx]);
+            }
+            if (trimmed.EndsWith(')'))
+            {
+                int idx = trimmed.LastIndexOf(" (", StringComparison.Ordinal);
+                if (idx > 0 && LooksLikeRootedPath(trimmed[(idx + 2)..^1]))
+                    return CleanPathToken(trimmed[..idx]);
+            }
+            return CleanPathToken(trimmed);
+        }
+
+        /// <summary>"{path} - {ex.Message}" 形式から末尾の " - 理由" だけを外す</summary>
+        private static string StripTrailingDashReason(string tail)
+        {
+            // ex.Message 内にパスが引用符付きで含まれる場合（例: 'E:\Backup - 2026\Docs\item' や '\\nas\share\a - b'）に
+            // その中の " - " を拾わないよう、パスに使えない文字または引用符付き UNC より前の最後の " - " を探す
+            int searchLimit = tail.Length;
+            int startAfterRoot = tail.Length >= 3 && tail[1] == ':' ? 2 : 0;
+            for (int i = startAfterRoot; i < tail.Length; i++)
+            {
+                char c = tail[i];
+                if (c is '"' or '<' or '>' or '|' or ':')
+                {
+                    searchLimit = i;
+                    break;
+                }
+                if (c == '\'' && i + 2 < tail.Length && tail[i + 1] == '\\' && tail[i + 2] == '\\')
+                {
+                    searchLimit = i;
+                    break;
+                }
+            }
+
+            if (searchLimit > 0)
+            {
+                int idx = tail.LastIndexOf(" - ", searchLimit - 1, StringComparison.Ordinal);
+                if (idx > 0)
+                    return CleanPathToken(tail[..idx]);
+            }
+
+            int fallback = tail.IndexOf(" - ", StringComparison.Ordinal);
+            return fallback > 0 ? CleanPathToken(tail[..fallback]) : CleanPathToken(tail);
+        }
+
+        /// <summary>Windows のパスに現れない区切り（": "・" -> "・" → "）だけを取り除く</summary>
+        private static string StripPathIllegalTrailingDelimiter(string tail)
         {
             int end = tail.Length;
-            foreach (var sep in new[] { " - ", " → ", " -> ", ": ", "（", " (" })
+            int minIdx = tail.Length >= 2 && tail[1] == ':' ? 2 : 0;
+            foreach (var sep in new[] { " -> ", " → ", ": " })
             {
-                int i = tail.IndexOf(sep, StringComparison.Ordinal);
+                int i = tail.IndexOf(sep, minIdx, StringComparison.Ordinal);
                 if (i > 0 && i < end) end = i;
             }
             return CleanPathToken(tail[..end]);
@@ -439,8 +755,9 @@ namespace FilesBackup.Services
         private static bool IsAsciiLetter(char c) => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 
         /// <summary>文字列ベースで親フォルダを返す（不正文字を含むパスでも例外を出さない）</summary>
-        private static string? ExtractParentFolder(string rawPath)
+        public static string? ExtractParentFolder(string? rawPath)
         {
+            if (string.IsNullOrWhiteSpace(rawPath)) return null;
             string p = CleanPathToken(rawPath);
             if (!LooksLikeRootedPath(p)) return null;
 
@@ -501,29 +818,40 @@ namespace FilesBackup.Services
 
         /// <summary>
         /// 指定したフォルダを除外設定に追加できるか判定する純粋関数。
-        /// 既に完全一致・親フォルダ・フォルダ名ルールで除外済みなら二重追加しない。
+        /// - コピー元フォルダ自体またはその上位フォルダなら追加を拒否する（ドライブ文字と UNC の両方で比較）
+        /// - 既に完全一致・親フォルダ・フォルダ名ルールで除外済みなら二重追加しない（ドライブ文字と UNC の両方で比較）
         /// </summary>
         public static ExclusionAddResult EvaluateFolderExclusion(
             IEnumerable<string>? existingPaths,
             IEnumerable<string>? existingFolderNames,
-            string? candidateFolder)
+            string? candidateFolder,
+            IEnumerable<string>? backupSources = null)
         {
             string? normalized = NormalizeFolderPath(candidateFolder);
             if (normalized == null)
                 return new ExclusionAddResult(ExclusionAddStatus.InvalidPath, "");
+
+            var candidateVariants = ExpandComparablePaths(normalized);
+            var expandedSources = BuildExpandedSourceList(backupSources);
+
+            if (expandedSources.Count > 0 &&
+                ContainsAnyBackupSource(candidateVariants, expandedSources, out string? matchedSource))
+            {
+                return new ExclusionAddResult(ExclusionAddStatus.ContainsBackupSource, normalized, matchedSource);
+            }
 
             if (existingPaths != null)
             {
                 string? parentMatch = null;
                 foreach (var raw in existingPaths)
                 {
-                    string? existing = NormalizeFolderPath(raw);
-                    if (existing == null) continue;
+                    var existingVariants = ExpandComparablePaths(raw);
+                    if (existingVariants.Count == 0) continue;
 
-                    if (string.Equals(normalized, existing, StringComparison.OrdinalIgnoreCase))
+                    if (AreSameLocation(candidateVariants, existingVariants))
                         return new ExclusionAddResult(ExclusionAddStatus.AlreadyExcludedExact, normalized, raw);
 
-                    if (parentMatch == null && IsInsideFolder(normalized, existing))
+                    if (parentMatch == null && IsStrictlyInsideLocation(candidateVariants, existingVariants))
                         parentMatch = raw;
                 }
 
@@ -539,7 +867,9 @@ namespace FilesBackup.Services
 
                 if (nameSet.Count > 0)
                 {
-                    foreach (var segment in GetFolderSegments(normalized))
+                    // エンジンはコピー元自身の名前・上位フォルダ名をフォルダ名ルールで除外しない。
+                    // コピー元の配下にあることが分かっている場合は、最も深いコピー元より下の階層だけを照合する
+                    foreach (var segment in GetEffectiveFolderSegmentsForNameRule(normalized, candidateVariants, expandedSources))
                     {
                         if (nameSet.TryGetValue(segment, out var matched))
                             return new ExclusionAddResult(ExclusionAddStatus.AlreadyExcludedByFolderName, normalized, matched);
@@ -551,17 +881,139 @@ namespace FilesBackup.Services
         }
 
         /// <summary>
-        /// 除外パス一覧にフォルダを追加する（既に除外済み・不正パスなら変更せず false 相当のステータスを返す）。
+        /// 除外パス一覧にフォルダを追加する（コピー元自体・上位フォルダ・既に除外済み・不正パスなら変更せず結果を返す）。
         /// </summary>
         public static ExclusionAddResult TryAddExcludedFolder(
             ICollection<string> existingPaths,
             IEnumerable<string>? existingFolderNames,
-            string? candidateFolder)
+            string? candidateFolder,
+            IEnumerable<string>? backupSources = null)
         {
-            var result = EvaluateFolderExclusion(existingPaths, existingFolderNames, candidateFolder);
+            var result = EvaluateFolderExclusion(existingPaths, existingFolderNames, candidateFolder, backupSources);
             if (result.Added)
                 existingPaths.Add(result.NormalizedPath);
             return result;
+        }
+
+        private static List<(string Raw, List<string> Variants)> BuildExpandedSourceList(IEnumerable<string>? backupSources)
+        {
+            var result = new List<(string Raw, List<string> Variants)>();
+            if (backupSources == null) return result;
+            foreach (var raw in backupSources)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var variants = ExpandComparablePaths(raw);
+                if (variants.Count > 0)
+                    result.Add((raw.Trim(), variants));
+            }
+            return result;
+        }
+
+        /// <summary>ドライブ文字と UNC パスの両方で比較できるよう、ありうる正規化済みパス一覧を返す</summary>
+        private static List<string> ExpandComparablePaths(string? rawPath)
+        {
+            string? normalized = NormalizeFolderPath(rawPath);
+            if (normalized == null) return new List<string>();
+
+            var list = new List<string> { normalized };
+            try
+            {
+                foreach (var p in NetworkPaths.PossiblePaths(normalized))
+                {
+                    string? n = NormalizeFolderPath(p);
+                    if (n != null && !list.Contains(n, StringComparer.OrdinalIgnoreCase))
+                        list.Add(n);
+                }
+            }
+            catch
+            {
+                // ネットワークドライブの解決に失敗しても正規化済みパスのみで比較を続ける
+            }
+            return list;
+        }
+
+        private static bool AreSameLocation(IReadOnlyList<string> left, IReadOnlyList<string> right)
+        {
+            foreach (var a in left)
+                foreach (var b in right)
+                    if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                        return true;
+            return false;
+        }
+
+        private static bool IsStrictlyInsideLocation(IReadOnlyList<string> candidate, IReadOnlyList<string> parent)
+        {
+            foreach (var c in candidate)
+                foreach (var p in parent)
+                    if (IsInsideFolder(c, p))
+                        return true;
+            return false;
+        }
+
+        private static bool ContainsAnyBackupSource(
+            IReadOnlyList<string> candidateVariants,
+            IReadOnlyList<(string Raw, List<string> Variants)> expandedSources,
+            out string? matchedSource)
+        {
+            foreach (var (raw, sourceVariants) in expandedSources)
+            {
+                // 候補がコピー元と同一、またはコピー元が候補の配下（＝候補がコピー元の上位）
+                if (AreSameLocation(candidateVariants, sourceVariants) ||
+                    IsStrictlyInsideLocation(sourceVariants, candidateVariants))
+                {
+                    matchedSource = raw;
+                    return true;
+                }
+            }
+            matchedSource = null;
+            return false;
+        }
+
+        private static bool IsStrictlyInsideAnyBackupSource(
+            IReadOnlyList<string> candidateVariants,
+            IReadOnlyList<(string Raw, List<string> Variants)> expandedSources)
+        {
+            foreach (var (_, sourceVariants) in expandedSources)
+            {
+                if (IsStrictlyInsideLocation(candidateVariants, sourceVariants))
+                    return true;
+            }
+            return false;
+        }
+
+        private static IEnumerable<string> GetEffectiveFolderSegmentsForNameRule(
+            string normalizedCandidate,
+            IReadOnlyList<string> candidateVariants,
+            IReadOnlyList<(string Raw, List<string> Variants)> expandedSources)
+        {
+            string? bestCandidate = null;
+            string? bestSource = null;
+            int bestSourceLen = -1;
+
+            foreach (var (_, sourceVariants) in expandedSources)
+            {
+                foreach (var c in candidateVariants)
+                {
+                    foreach (var s in sourceVariants)
+                    {
+                        if (IsInsideFolder(c, s) && s.Length > bestSourceLen)
+                        {
+                            bestSourceLen = s.Length;
+                            bestCandidate = c;
+                            bestSource = s;
+                        }
+                    }
+                }
+            }
+
+            if (bestCandidate != null && bestSource != null)
+            {
+                int start = bestSource.EndsWith('\\') ? bestSource.Length : bestSource.Length + 1;
+                if (start >= bestCandidate.Length) return Array.Empty<string>();
+                return bestCandidate[start..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            }
+
+            return GetFolderSegments(normalizedCandidate);
         }
 
         /// <summary>candidate が parent の配下（同一を含まない）かどうかをパス区切り境界つきで判定する</summary>

@@ -11,7 +11,9 @@ namespace FilesBackup
         private sealed record ResultDialogOptions(
             DateTime? LogDate = null,
             string? OpenLogButtonText = null,
-            IReadOnlyList<FolderErrorCount>? ErrorFolders = null);
+            IReadOnlyList<FolderErrorCount>? ErrorFolders = null,
+            IReadOnlyList<string>? BackupSources = null,
+            IReadOnlyList<BackupErrorDetail>? ErrorDetails = null);
 
         private sealed class ErrorFolderOption
         {
@@ -23,26 +25,50 @@ namespace FilesBackup
         /// <summary>手動バックアップ完了・プレビュー結果の専用ダイアログを表示する</summary>
         private void ShowBackupResultDialog(string title, string bodyText, BackupResult result)
         {
-            var summary = ResultDetailHelper.AnalyzeErrors(result.ErrorMessages, result.Errors);
+            var backupSources = CollectBackupSources(result);
+            var summary = ResultDetailHelper.AnalyzeErrors(result);
+            var excludableFolders = ResultDetailHelper.SelectExcludableFolders(result, backupSources);
             string displayText = ResultDetailHelper.ComposeDisplayText(bodyText, result, summary);
             DateTime logDate = result.Timestamp != default ? result.Timestamp : DateTime.Now;
 
             ShowResultTextDialog(title, displayText, new ResultDialogOptions(
                 LogDate: logDate,
                 OpenLogButtonText: L.T("ログを開く"),
-                ErrorFolders: summary.ByFolder));
+                ErrorFolders: excludableFolders,
+                BackupSources: backupSources,
+                ErrorDetails: result.ErrorDetails));
         }
 
         /// <summary>履歴の詳細ダイアログを表示する（該当日ログ・全文コピー・エラー集計・除外追加付き）</summary>
         private void ShowHistoryDetailDialog(BackupResult historyEntry, string bodyText)
         {
-            var summary = ResultDetailHelper.AnalyzeErrors(historyEntry.ErrorMessages, historyEntry.Errors);
+            var backupSources = CollectBackupSources(historyEntry);
+            var summary = ResultDetailHelper.AnalyzeErrors(historyEntry);
+            var excludableFolders = ResultDetailHelper.SelectExcludableFolders(historyEntry, backupSources);
             string displayText = ResultDetailHelper.ComposeDisplayText(bodyText, historyEntry, summary);
 
             ShowResultTextDialog(L.T("履歴の詳細"), displayText, new ResultDialogOptions(
                 LogDate: historyEntry.Timestamp,
                 OpenLogButtonText: L.T("この日のログを開く"),
-                ErrorFolders: summary.ByFolder));
+                ErrorFolders: excludableFolders,
+                BackupSources: backupSources,
+                ErrorDetails: historyEntry.ErrorDetails));
+        }
+
+        /// <summary>現在のバックアップ設定と結果内のタスクからコピー元パス一覧を集める</summary>
+        private List<string> CollectBackupSources(BackupResult? result)
+        {
+            var sources = new List<string>();
+            foreach (var t in _tasks)
+                if (!string.IsNullOrWhiteSpace(t.Source))
+                    sources.Add(t.Source);
+            if (result?.TaskResults != null)
+            {
+                foreach (var tr in result.TaskResults)
+                    if (!string.IsNullOrWhiteSpace(tr.Source))
+                        sources.Add(tr.Source);
+            }
+            return sources;
         }
 
         /// <summary>
@@ -51,17 +77,18 @@ namespace FilesBackup
         private void ShowResultTextDialog(string title, string text, ResultDialogOptions? options = null)
         {
             string normalizedText = (text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+            bool ownerHidden = !Visible || WindowState == FormWindowState.Minimized;
 
             using var dialog = new Form
             {
                 Text = title,
                 Size = new Size(S(900), S(600)),
                 MinimumSize = new Size(S(560), S(400)),
-                StartPosition = FormStartPosition.CenterParent,
+                StartPosition = ownerHidden ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
                 BackColor = Theme.Surface,
                 Font = Theme.Body,
                 MinimizeBox = false,
-                ShowInTaskbar = false,
+                ShowInTaskbar = ownerHidden,
                 Icon = _appIcon,
                 Padding = new Padding(S(16)),
             };
@@ -211,7 +238,7 @@ namespace FilesBackup
                         return;
                     }
 
-                    var eval = EvaluateFolderExclusionAgainstCurrentIgnore(opt.Entry.Folder);
+                    var eval = EvaluateFolderExclusionAgainstCurrentIgnore(opt.Entry.Folder, options?.BackupSources);
                     btnExclude.Enabled = eval.Added;
 
                     if (!string.IsNullOrEmpty(customStatus))
@@ -230,7 +257,7 @@ namespace FilesBackup
                 btnExclude.Click += (s, e) =>
                 {
                     if (cmbFolders.SelectedItem is not ErrorFolderOption opt) return;
-                    var res = TryAddFolderToIgnoreFromResult(opt.Entry.Folder);
+                    var res = TryAddFolderToIgnoreFromResult(opt.Entry.Folder, options?.BackupSources);
                     if (res.Added)
                     {
                         RefreshExcludeStatus(
@@ -246,7 +273,7 @@ namespace FilesBackup
                 // テキスト内の行（エラー一覧やサマリー行）を選択・クリックしたら、そのフォルダを自動で選択する
                 void SyncFolderFromTextSelection()
                 {
-                    string? folder = TryExtractFolderFromTextBoxSelection(box);
+                    string? folder = TryExtractFolderFromTextBoxSelection(box, options?.ErrorDetails);
                     if (string.IsNullOrEmpty(folder)) return;
                     for (int i = 0; i < cmbFolders.Items.Count; i++)
                     {
@@ -290,16 +317,23 @@ namespace FilesBackup
             dialog.ShowDialog(this);
         }
 
-        private ExclusionAddResult EvaluateFolderExclusionAgainstCurrentIgnore(string folder)
+        private ExclusionAddResult EvaluateFolderExclusionAgainstCurrentIgnore(
+            string folder,
+            IEnumerable<string>? additionalBackupSources = null)
         {
             var paths = _ignore.Where(x => x.Kind == IgnoreKind.Path).Select(x => x.Value);
             var folderNames = _ignore.Where(x => x.Kind == IgnoreKind.FolderName).Select(x => x.Value);
-            return ResultDetailHelper.EvaluateFolderExclusion(paths, folderNames, folder);
+            var sources = _tasks.Select(t => t.Source).Where(s => !string.IsNullOrWhiteSpace(s));
+            if (additionalBackupSources != null)
+                sources = sources.Concat(additionalBackupSources);
+            return ResultDetailHelper.EvaluateFolderExclusion(paths, folderNames, folder, sources);
         }
 
-        private ExclusionAddResult TryAddFolderToIgnoreFromResult(string folder)
+        private ExclusionAddResult TryAddFolderToIgnoreFromResult(
+            string folder,
+            IEnumerable<string>? additionalBackupSources = null)
         {
-            var eval = EvaluateFolderExclusionAgainstCurrentIgnore(folder);
+            var eval = EvaluateFolderExclusionAgainstCurrentIgnore(folder, additionalBackupSources);
             if (!eval.Added) return eval;
 
             _ignore.Add(new IgnoreItem(IgnoreKind.Path, eval.NormalizedPath));
@@ -320,12 +354,16 @@ namespace FilesBackup
                 L.F("親フォルダ（{0}）が既に除外設定に含まれています。", eval.MatchedRule ?? ""),
             ExclusionAddStatus.AlreadyExcludedByFolderName =>
                 L.F("フォルダ名ルール（{0}）で既に除外されています。", eval.MatchedRule ?? ""),
+            ExclusionAddStatus.ContainsBackupSource =>
+                L.F("バックアップのコピー元（{0}）自体またはその上位フォルダのため、除外設定に追加できません。", eval.MatchedRule ?? ""),
             ExclusionAddStatus.InvalidPath =>
                 L.T("このパスは除外設定に追加できません。"),
             _ => L.T("追加すると除外設定が未保存状態になります。「除外設定」画面で保存してください。"),
         };
 
-        private static string? TryExtractFolderFromTextBoxSelection(TextBox box)
+        private static string? TryExtractFolderFromTextBoxSelection(
+            TextBox box,
+            IReadOnlyList<BackupErrorDetail>? errorDetails = null)
         {
             if (box.IsDisposed || string.IsNullOrEmpty(box.Text)) return null;
 
@@ -336,6 +374,18 @@ namespace FilesBackup
             if (string.IsNullOrWhiteSpace(candidate)) return null;
             int newline = candidate.IndexOfAny(new[] { '\r', '\n' });
             if (newline >= 0) candidate = candidate[..newline];
+
+            if (errorDetails != null)
+            {
+                string trimmed = candidate.Trim();
+                foreach (var detail in errorDetails)
+                {
+                    if (!string.IsNullOrEmpty(detail.Folder) &&
+                        string.Equals(detail.Message.Trim(), trimmed, StringComparison.Ordinal))
+                        return detail.Folder;
+                }
+            }
+
             return ResultDetailHelper.TryExtractFolder(candidate);
         }
 

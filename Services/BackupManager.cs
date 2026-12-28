@@ -65,6 +65,7 @@ namespace FilesBackup.Services
 
         private readonly ManualResetEventSlim _running = new(true);
         private readonly ConcurrentQueue<string> _errorMessages = new();
+        private readonly ConcurrentQueue<BackupErrorDetail> _errorDetails = new();
         private int _errorCount;
         private long _lastProgressTicks;
 
@@ -384,6 +385,7 @@ namespace FilesBackup.Services
             var result = new BackupResult { Timestamp = DateTime.Now, Trigger = trigger };
             var sw = Stopwatch.StartNew();
             _errorMessages.Clear();
+            _errorDetails.Clear();
             _errorCount = 0;
             _runVersionDirs.Clear();
 
@@ -441,7 +443,7 @@ namespace FilesBackup.Services
                         tr.Status = "エラー";
                         tr.Message = ex.Message;
                         tr.Errors++;
-                        RecordError($"{task.Source} -> {task.Destination}: {ex.Message}");
+                        RecordError($"{task.Source} -> {task.Destination}: {ex.Message}", task.Source, BackupErrorScope.Task);
                         Logger.Error(L.F("タスクの実行に失敗しました: {0} -> {1}", task.Source, task.Destination), ex);
                     }
 
@@ -467,6 +469,7 @@ namespace FilesBackup.Services
             result.Duration = sw.Elapsed;
             result.Errors = _errorCount;
             result.ErrorMessages = _errorMessages.Take(MaxStoredErrors).ToList();
+            result.ErrorDetails = _errorDetails.IsEmpty ? null : _errorDetails.Take(MaxStoredErrors).ToList();
 
             Logger.Info(L.F(result.Cancelled
                     ? "=== {0}中止: コピー{1}件, スキップ{2}件, 削除{3}件, エラー{4}件 ({5:F1}秒, {6}) ==="
@@ -556,14 +559,14 @@ namespace FilesBackup.Services
                     if (outcome.ZipPath == null)
                     {
                         tr.Status = "エラー";
-                        RecordError($"{label}: {outcome.Message}");
+                        RecordError($"{label}: {outcome.Message}", task.Source, BackupErrorScope.Task);
                         Logger.Warn(outcome.Message);
                     }
                     else
                     {
                         // 読めなかったファイルは、バックアップ結果のエラー件数にも入れる（通知・履歴に反映する）
                         if (outcome.Errors > 0)
-                            RecordErrors(outcome.Errors, $"{label}: {outcome.Message}");
+                            RecordErrors(outcome.Errors, $"{label}: {outcome.Message}", task.Source, BackupErrorScope.Task);
                         tr.Status = outcome.Errors > 0 ? "完了（エラーあり）" : "完了";
                         int removed = ArchiveService.Prune(archive.Folder, task.Source, archive.Keep);
                         if (removed > 0) tr.Message += L.F(" / 古いアーカイブを {0} 件削除", removed);
@@ -580,7 +583,7 @@ namespace FilesBackup.Services
                     tr.Status = "エラー";
                     tr.Message = ex.Message;
                     tr.Errors++;
-                    RecordError($"{label}: {ex.Message}");
+                    RecordError($"{label}: {ex.Message}", task.Source, BackupErrorScope.Task);
                     Logger.Error(L.F("暗号化アーカイブを作成できませんでした: {0}", task.Source), ex);
                     outcomes?.Add(new ArchiveService.ArchiveOutcome(task.Source, null, 0, 0, 1, ex.Message));
                 }
@@ -679,7 +682,7 @@ namespace FilesBackup.Services
                 tr.Status = "スキップ";
                 tr.Message = configErrors[0];
                 tr.Errors++;
-                RecordError(configErrors[0]);
+                RecordError(configErrors[0], task.Source, BackupErrorScope.Task);
                 Logger.Warn(L.F("スキップ（危険な設定）: {0}", configErrors[0]));
                 return;
             }
@@ -715,7 +718,7 @@ namespace FilesBackup.Services
                 tr.Status = "延期";
                 tr.Message = L.F(isSource ? "コピー元に接続できません: {0}" : "コピー先に接続できません: {0}", reason);
                 tr.Errors++;
-                RecordError($"{taskLabel}: {tr.Message}");
+                RecordError($"{taskLabel}: {tr.Message}", path, BackupErrorScope.Task);
                 Logger.Warn(L.F(isSource ? "延期（コピー元に接続できません）: {0} - {1}" : "延期（コピー先に接続できません）: {0} - {1}", path, reason));
             }
 
@@ -828,7 +831,7 @@ namespace FilesBackup.Services
                     string root = Path.GetPathRoot(dst) ?? dst;
                     Logger.Warn(L.F("ディスク容量不足: {0} 空き{1}, 必要{2}", root, FormatBytes(free), FormatBytes(needed)));
                     Logger.Warn(L.F("スキップ（ディスク容量不足）: {0} -> {1}", src, dst));
-                    RecordError(L.F("ディスク容量不足のため中断: {0}（空き {1} / 必要 {2}）", dst, FormatBytes(free), FormatBytes(needed)));
+                    RecordError(L.F("ディスク容量不足のため中断: {0}（空き {1} / 必要 {2}）", dst, FormatBytes(free), FormatBytes(needed)), dst, BackupErrorScope.Task);
                     c.Errors++;
                     tr.Status = "容量不足";
                     tr.Message = L.F("空き {0} / 必要 {1}", FormatBytes(free), FormatBytes(needed));
@@ -985,7 +988,8 @@ namespace FilesBackup.Services
                             if (target == null || !target.Exists)
                             {
                                 c.Errors++;
-                                RecordError(L.F("リンク先のファイルが見つかりません: {0}", file.FullName));
+                                RecordError(L.F("リンク先のファイルが見つかりません: {0}", file.FullName),
+                                    ResultDetailHelper.ExtractParentFolder(file.FullName), BackupErrorScope.SourceFile);
                                 continue;
                             }
                             info = target;
@@ -1009,7 +1013,8 @@ namespace FilesBackup.Services
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
                             c.Errors++;
-                            RecordError($"{file.FullName} -> {ex.Message}");
+                            RecordError($"{file.FullName} -> {ex.Message}",
+                                ResultDetailHelper.ExtractParentFolder(file.FullName), BackupErrorScope.SourceFile);
                             continue;
                         }
 
@@ -1161,7 +1166,7 @@ namespace FilesBackup.Services
                     tr.Status = "延期";
                     tr.Message = L.T("途中で接続が切れたため中断しました（次回の実行で続きからコピーします）");
                     c.Errors++;
-                    RecordError($"{taskLabel}: {tr.Message}");
+                    RecordError($"{taskLabel}: {tr.Message}", src, BackupErrorScope.Task);
                     Logger.Warn(L.F("中断（接続が切れました）: {0} -> {1}", src, dst));
                 }
 
@@ -1173,7 +1178,7 @@ namespace FilesBackup.Services
                     if (sourceFiles == 0 && (mirrorFiles.Count > 0 || mirrorDirs.Count > 0))
                     {
                         Logger.Warn(L.F("コピー元にコピー対象のファイルが無いため、ミラーによる削除を行いません（ドライブの接続間違いの可能性）: {0}", src));
-                        RecordError(L.F("コピー元にコピー対象のファイルが無いためミラー削除を中止: {0}", src));
+                        RecordError(L.F("コピー元にコピー対象のファイルが無いためミラー削除を中止: {0}", src), src, BackupErrorScope.Task);
                         c.Errors++;
                     }
                     else
@@ -1331,7 +1336,8 @@ namespace FilesBackup.Services
                             {
                                 Interlocked.Increment(ref c.Locked);
                             }
-                            RecordError($"{s} -> {(badName ? L.T("コピー先で使えない名前: ") : "")}{ex.Message}");
+                            RecordError($"{s} -> {(badName ? L.T("コピー先で使えない名前: ") : "")}{ex.Message}",
+                                ResultDetailHelper.ExtractParentFolder(s), BackupErrorScope.SourceFile);
 
                             // 同じ原因のエラーが大量に出てもログが肥大化しないよう、詳細は先頭だけ書く（件数は集計する）
                             if (n <= MaxLoggedErrorsPerTask)
@@ -1608,7 +1614,8 @@ namespace FilesBackup.Services
                 Interlocked.Increment(ref c.Errors);
                 RecordError(L.F(isDirectory
                     ? "コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}"
-                    : "コピー先に同じ名前のファイルがあるため、フォルダをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}", dstPath));
+                    : "コピー先に同じ名前のファイルがあるため、フォルダをコピーできません（前の版を残す設定がオフのため、自動では動かしません）: {0}", dstPath),
+                    ResultDetailHelper.ExtractParentFolder(dstPath), BackupErrorScope.DestinationItem);
                 return false;
             }
 
@@ -1618,14 +1625,16 @@ namespace FilesBackup.Services
                 Interlocked.Increment(ref c.Errors);
                 RecordError(L.F(isDirectory
                     ? "コピー先に同じ名前のフォルダ（リンクまたは除外の対象）があるため、ファイルをコピーできません: {0}"
-                    : "コピー先に同じ名前のファイル（リンクまたは除外の対象）があるため、フォルダをコピーできません: {0}", dstPath));
+                    : "コピー先に同じ名前のファイル（リンクまたは除外の対象）があるため、フォルダをコピーできません: {0}", dstPath),
+                    ResultDetailHelper.ExtractParentFolder(dstPath), BackupErrorScope.DestinationItem);
                 return false;
             }
 
             if (isDirectory && !mirror)
             {
                 Interlocked.Increment(ref c.Errors);
-                RecordError(L.F("コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（ミラーモードではないため、コピー先のフォルダは自動では動かしません）: {0}", dstPath));
+                RecordError(L.F("コピー先に同じ名前のフォルダがあるため、ファイルをコピーできません（ミラーモードではないため、コピー先のフォルダは自動では動かしません）: {0}", dstPath),
+                    ResultDetailHelper.ExtractParentFolder(dstPath), BackupErrorScope.DestinationItem);
                 return false;
             }
 
@@ -1655,7 +1664,7 @@ namespace FilesBackup.Services
             {
                 Interlocked.Increment(ref c.Errors);
                 string message = L.F("ファイルとフォルダが入れ替わった項目を、前の版に移せませんでした: {0} - {1}", dstPath, ex.Message);
-                RecordError(message);
+                RecordError(message, ResultDetailHelper.ExtractParentFolder(dstPath), BackupErrorScope.DestinationItem);
                 Logger.Warn(message);
                 return false;
             }
@@ -2244,7 +2253,8 @@ namespace FilesBackup.Services
                 catch (Exception ex)
                 {
                     c.Errors++;
-                    RecordError(L.F("削除失敗 {0}: {1}", file, ex.Message));
+                    RecordError(L.F("削除失敗 {0}: {1}", file, ex.Message),
+                        ResultDetailHelper.ExtractParentFolder(file), BackupErrorScope.DestinationItem);
                     Logger.Error(L.F("削除失敗: {0}", file), ex);
                 }
 
@@ -2415,18 +2425,34 @@ namespace FilesBackup.Services
 
         // ================= 補助 =================
 
-        private void RecordError(string message)
+        private void RecordError(string message, string? folder = null, BackupErrorScope scope = BackupErrorScope.Unknown)
         {
             if (Interlocked.Increment(ref _errorCount) <= MaxStoredErrors)
+            {
                 _errorMessages.Enqueue(message);
+                _errorDetails.Enqueue(new BackupErrorDetail
+                {
+                    Message = message,
+                    Folder = ResultDetailHelper.NormalizeFolderPath(folder),
+                    Scope = scope,
+                });
+            }
         }
 
         /// <summary>まとめて数えるエラー（暗号化アーカイブの読めないファイルなど）。件数を足し、内容は1件にまとめて残す</summary>
-        private void RecordErrors(int count, string message)
+        private void RecordErrors(int count, string message, string? folder = null, BackupErrorScope scope = BackupErrorScope.Unknown)
         {
             if (count <= 0) return;
             if (Interlocked.Add(ref _errorCount, count) - count < MaxStoredErrors)
+            {
                 _errorMessages.Enqueue(message);
+                _errorDetails.Enqueue(new BackupErrorDetail
+                {
+                    Message = message,
+                    Folder = ResultDetailHelper.NormalizeFolderPath(folder),
+                    Scope = scope,
+                });
+            }
         }
 
         private static string Key(BackupTask t) => $"{t.Source}|{t.Destination}".ToLowerInvariant();
