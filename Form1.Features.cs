@@ -688,10 +688,15 @@ namespace FilesBackup
                 CancelRestoreSearch();
                 _restoreSearchDebounce?.Stop();
                 _restoreFilterDebounce?.Stop();
+                _restoreListRoot = "";
+                _restoreAllEntries = new();
                 _restoreSearchEntries = null;
                 _restoreSearchMode = RestoreSearchMode.None;
+                _restoreDirLimitReached = false;
                 _restoreDirInaccessible = 0;
                 _restoreSearchInaccessible = 0;
+                lvRestore.Items.Clear();
+                UpdateRestoreButtons();
                 if (_restoreFlatVersionMode)
                     _ = OpenRestoreVersionFlatAsync(_restoreDirRoot);
                 else
@@ -817,7 +822,7 @@ namespace FilesBackup
             if (e.Column < 0 || e.Column > 3) return;
             var clicked = (RestoreSortColumn)e.Column;
             (_restoreSortColumn, _restoreSortAscending) = RestoreBrowser.NextSort(_restoreSortColumn, _restoreSortAscending, clicked);
-            if (!_restoreDirLoading && _restoreSearchCts == null && _restoreSearchDebounce?.Enabled != true)
+            if (!_restoreDirLoading && _restoreListRoot.Length > 0 && _restoreSearchCts == null && _restoreSearchDebounce?.Enabled != true)
                 RenderRestoreList();
             lvRestore.Invalidate();
         }
@@ -1069,11 +1074,16 @@ namespace FilesBackup
 
             _restoreDir = root;
             _restoreDirRoot = root;
+            _restoreListRoot = "";
+            _restoreAllEntries = new();
             _restoreSearchEntries = null;
             _restoreSearchMode = RestoreSearchMode.None;
+            _restoreDirLimitReached = false;
             _restoreSearchLimitReached = false;
             _restoreDirInaccessible = 0;
             _restoreSearchInaccessible = 0;
+            lvRestore.Items.Clear();
+            UpdateRestoreButtons();
             lblRestorePath.Text = L.F("{0}（変更ファイル一覧）", root);
             btnRestoreSearchCancel.Visible = true;
             btnRestoreSearchCancel.Parent?.PerformLayout();
@@ -1110,7 +1120,13 @@ namespace FilesBackup
             btnRestoreSearchCancel.Parent?.PerformLayout();
             if (cancelled)
             {
+                _restoreListRoot = "";
+                _restoreAllEntries = new();
+                _restoreDirLimitReached = false;
+                _restoreDirInaccessible = 0;
+                lvRestore.Items.Clear();
                 SetRestoreStatus(L.T("読み込みを中止しました"));
+                UpdateRestoreButtons();
                 return;
             }
             if (error != null || result == null)
@@ -1278,7 +1294,10 @@ namespace FilesBackup
             }
             else if (query.Length > 0)
             {
-                lblRestoreStatus.Text = L.F("絞り込み結果: フォルダ {0:N0} 個、ファイル {1:N0} 個（全 {2:N0} 件中）", dirs, files, _restoreAllEntries.Count);
+                string status = L.F("絞り込み結果: フォルダ {0:N0} 個、ファイル {1:N0} 個（全 {2:N0} 件中）", dirs, files, _restoreAllEntries.Count);
+                if (_restoreDirLimitReached)
+                    status += L.F("（上限 {0:N0} 件まで表示）", MaxRestoreListItems);
+                lblRestoreStatus.Text = status;
             }
             else
             {

@@ -368,5 +368,134 @@ internal static partial class Program
               !binMatcher.TestPath(@"C:\w\bin\app.exe", isDirectory: false, sourceRoots: new[] { @"C:\w\bin" }).IsExcluded &&
               binMatcher.TestPath(@"C:\w\bin\bin\app.exe", isDirectory: false, sourceRoots: new[] { @"C:\w\bin" }).IsExcluded,
             "NB3: コピー元自身の名前がフォルダ名ルールと一致しても除外せず、配下の同名フォルダだけ除外する");
+
+        // R1 (B1 残り): ネットワークドライブが共有内サブフォルダ（Y: → \\nas\share\sub）に割り当てられているとき、
+        // コピー元側・コピー先側のどちらでもドライブ直下システム項目がミラー削除から保護され、コピー元でも除外される
+        char y = UnusedDriveLetter();
+        var mirrorNoSkipHidden = new BackupOptions { MirrorMode = true, KeepVersions = false, SkipHiddenAndSystem = false, UseShadowCopy = false };
+
+        // 1) コピー元がサブフォルダ割り当て（実際の BackupManager でミラー実行）
+        string r1SrcSub = D(Path.Combine("reg_r1_src_share", "sub"));
+        string r1DstForSrc = D("reg_r1_dst_for_src");
+        F(Path.Combine(r1SrcSub, "keep.txt"), "keep");
+        F(Path.Combine(r1DstForSrc, "keep.txt"), "keep");
+        F(Path.Combine(r1DstForSrc, "extra.txt"), "remove-me");
+        F(Path.Combine(r1DstForSrc, "$RECYCLE.BIN", "bin.dat"), "bin");
+        F(Path.Combine(r1DstForSrc, "System Volume Information", "svi.dat"), "svi");
+        F(Path.Combine(r1DstForSrc, "pagefile.sys"), "pf");
+        F(Path.Combine(r1DstForSrc, "hiberfil.sys"), "hf");
+        F(Path.Combine(r1DstForSrc, "swapfile.sys"), "sf");
+        F(Path.Combine(r1DstForSrc, "DumpStack.log"), "dl");
+        F(Path.Combine(r1DstForSrc, "DumpStack.log.tmp"), "dlt");
+        F(Path.Combine(r1DstForSrc, "nested", "pagefile.sys"), "nested-pf");
+
+        WithMapping(y, null, new(Connected: r1SrcSub), () =>
+        {
+            var r = M(new[] { ($"{y}:\\", r1DstForSrc) }, options: mirrorNoSkipHidden).ExecuteAllWithResult();
+            bool rootProtected =
+                Directory.Exists(Path.Combine(r1DstForSrc, "$RECYCLE.BIN")) &&
+                Directory.Exists(Path.Combine(r1DstForSrc, "System Volume Information")) &&
+                File.Exists(Path.Combine(r1DstForSrc, "pagefile.sys")) &&
+                File.Exists(Path.Combine(r1DstForSrc, "hiberfil.sys")) &&
+                File.Exists(Path.Combine(r1DstForSrc, "swapfile.sys")) &&
+                File.Exists(Path.Combine(r1DstForSrc, "DumpStack.log")) &&
+                File.Exists(Path.Combine(r1DstForSrc, "DumpStack.log.tmp"));
+            Check(r.TaskResults[0].Status == "完了" &&
+                  File.Exists(Path.Combine(r1DstForSrc, "keep.txt")) &&
+                  !File.Exists(Path.Combine(r1DstForSrc, "extra.txt")) &&
+                  rootProtected &&
+                  !File.Exists(Path.Combine(r1DstForSrc, "nested", "pagefile.sys")),
+                "R1: コピー元がサブフォルダ割り当てドライブのとき、直下システム項目はミラー削除から保護され、配下の同名ファイルと不要ファイルは削除される");
+        });
+
+        // 2) コピー先がサブフォルダ割り当て（実際の BackupManager でミラー実行）
+        string r1LocalSrc = D("reg_r1_local_src");
+        string r1DstSub = D(Path.Combine("reg_r1_dst_share", "sub"));
+        F(Path.Combine(r1LocalSrc, "keep.txt"), "keep");
+        F(Path.Combine(r1DstSub, "keep.txt"), "keep");
+        F(Path.Combine(r1DstSub, "extra.txt"), "remove-me");
+        F(Path.Combine(r1DstSub, "$RECYCLE.BIN", "bin.dat"), "bin");
+        F(Path.Combine(r1DstSub, "pagefile.sys"), "pf");
+        F(Path.Combine(r1DstSub, "nested", "pagefile.sys"), "nested-pf");
+
+        WithMapping(y, null, new(Connected: r1DstSub), () =>
+        {
+            var r = M(new[] { (r1LocalSrc, $"{y}:\\") }, options: mirrorNoSkipHidden).ExecuteAllWithResult();
+            Check(r.TaskResults[0].Status == "完了" &&
+                  File.Exists(Path.Combine(r1DstSub, "keep.txt")) &&
+                  !File.Exists(Path.Combine(r1DstSub, "extra.txt")) &&
+                  Directory.Exists(Path.Combine(r1DstSub, "$RECYCLE.BIN")) &&
+                  File.Exists(Path.Combine(r1DstSub, "pagefile.sys")) &&
+                  !File.Exists(Path.Combine(r1DstSub, "nested", "pagefile.sys")),
+                "R1: コピー先がサブフォルダ割り当てドライブのとき、直下システム項目はミラー削除から保護され、配下の同名ファイルと不要ファイルは削除される");
+        });
+
+        // 3) サブフォルダ割り当てドライブでのコピー元除外・コピー元スキップ・パステスト一致
+        string r1CopySrcSub = D(Path.Combine("reg_r1_copy_share", "sub"));
+        string r1CopyDst = Path.Combine(_root, "reg_r1_copy_dst");
+        F(Path.Combine(r1CopySrcSub, "keep.txt"), "keep");
+        F(Path.Combine(r1CopySrcSub, "$RECYCLE.BIN", "bin.dat"), "bin");
+        F(Path.Combine(r1CopySrcSub, "pagefile.sys"), "pf");
+        F(Path.Combine(r1CopySrcSub, "nested", "pagefile.sys"), "nested-pf");
+
+        WithMapping(y, null, new(Connected: r1CopySrcSub), () =>
+        {
+            var copyRes = M(new[] { ($"{y}:\\", r1CopyDst) }, options: new BackupOptions { SkipHiddenAndSystem = false, UseShadowCopy = false }).ExecuteAllWithResult();
+            Check(copyRes.TaskResults[0].Status == "完了" &&
+                  File.Exists(Path.Combine(r1CopyDst, "keep.txt")) &&
+                  File.Exists(Path.Combine(r1CopyDst, "nested", "pagefile.sys")) &&
+                  !Directory.Exists(Path.Combine(r1CopyDst, "$RECYCLE.BIN")) &&
+                  !File.Exists(Path.Combine(r1CopyDst, "pagefile.sys")),
+                "R1: サブフォルダ割り当てドライブ直下のシステム項目はコピー元でも除外され、配下の同名ファイルはコピーされる");
+
+            var m = new IgnoreMatcher(new IgnoreConfig());
+            Check(m.IsPathOrAncestorExcluded(Path.Combine(r1CopySrcSub, "$RECYCLE.BIN")) &&
+                  m.IsPathOrAncestorExcluded(Path.Combine(r1CopySrcSub, "$RECYCLE.BIN", "inner")),
+                "R1: サブフォルダ割り当てドライブ直下のシステム項目とその配下はコピー元スキップ対象になる");
+
+            var tUnc = m.TestPath(Path.Combine(r1CopySrcSub, "pagefile.sys"), isDirectory: false);
+            var tDrv = m.TestPath($@"{y}:\pagefile.sys", isDirectory: false);
+            var tAnc = m.TestPath(Path.Combine(r1CopySrcSub, "$RECYCLE.BIN", "a.txt"), isDirectory: false);
+            var tSub = m.TestPath(Path.Combine(r1CopySrcSub, "nested", "pagefile.sys"), isDirectory: false);
+            Check(tUnc.IsExcluded && tUnc.Kind == IgnoreMatchKind.AlwaysExcluded &&
+                  tDrv.IsExcluded && tDrv.Kind == IgnoreMatchKind.AlwaysExcluded &&
+                  tAnc.IsExcluded && tAnc.Kind == IgnoreMatchKind.AlwaysExcluded &&
+                  !tSub.IsExcluded,
+                "R1: パステストでもサブフォルダ割り当てドライブ直下のシステム項目が強制除外と判定される");
+        });
+
+        // 4) UNC 共有サブフォルダ（\\nas\share\sub）での判定と NB-3（直下パス除外・ネットワークドライブ読み替え）
+        WithMapping(y, null, new(Connected: @"\\nas\share\sub"), () =>
+        {
+            var m = new IgnoreMatcher(new IgnoreConfig());
+            Check(m.IsExcludedForMirror(@"C:\bk\$RECYCLE.BIN", "$RECYCLE.BIN", @"\\nas\share\sub\$RECYCLE.BIN", true, @"\\nas\share\sub", @"C:\bk") &&
+                  m.IsExcludedForMirror(@"\\nas\share\sub\pagefile.sys", "pagefile.sys", @"C:\src\pagefile.sys", false, @"C:\src", @"\\nas\share\sub") &&
+                  !m.IsExcludedForMirror(@"C:\bk\deep\pagefile.sys", "pagefile.sys", @"\\nas\share\sub\deep\pagefile.sys", false, @"\\nas\share\sub", @"C:\bk") &&
+                  m.TestPath(@"\\nas\share\sub\pagefile.sys", isDirectory: false).Kind == IgnoreMatchKind.AlwaysExcluded,
+                "R1: UNC 共有サブフォルダ割り当て（\\\\nas\\share\\sub）でもミラー保護・パステストが一致する");
+        });
+
+        // NB-3: ドライブ/共有直下そのもののパス除外、およびネットワークドライブ解決後のワイルドカード・コピー元判定
+        var rootPathMatcher = new IgnoreMatcher(new IgnoreConfig { Paths = { @"D:\", @"\\nas\share" } });
+        var hitDriveRoot = rootPathMatcher.TestPath(@"D:\work\a.txt", isDirectory: false);
+        var hitShareRoot = rootPathMatcher.TestPath(@"\\nas\share\work\a.txt", isDirectory: false);
+        Check(hitDriveRoot.IsExcluded && hitDriveRoot.Kind == IgnoreMatchKind.Path &&
+              hitShareRoot.IsExcluded && hitShareRoot.Kind == IgnoreMatchKind.Path,
+            "NB-3: ドライブ直下や共有直下をパス除外すると、配下のファイルもパステストで除外と判定される");
+
+        WithMapping(y, null, new(Connected: @"\\nas\share"), () =>
+        {
+            var globDrvMatcher = new IgnoreMatcher(new IgnoreConfig { Patterns = { $@"{y}:\w\*.bak" } });
+            var globUncMatcher = new IgnoreMatcher(new IgnoreConfig { Patterns = { @"\\nas\share\w\*.bak" } });
+            Check(!globDrvMatcher.TestPath($@"{y}:\w\a.bak", isDirectory: false).IsExcluded &&
+                  globUncMatcher.TestPath($@"{y}:\w\a.bak", isDirectory: false).Kind == IgnoreMatchKind.Pattern,
+                "NB-3: パステストはネットワークドライブを UNC に読み替えてワイルドカードを照合し、本番と一致する");
+
+            var srcBinMatcher = new IgnoreMatcher(new IgnoreConfig { FolderNames = { "bin" } });
+            string[] srcRoots = new[] { $@"{y}:\bin" };
+            Check(!srcBinMatcher.TestPath(@"\\nas\share\bin\app.exe", isDirectory: false, sourceRoots: srcRoots).IsExcluded &&
+                  srcBinMatcher.TestPath(@"\\nas\share\bin\bin\app.exe", isDirectory: false, sourceRoots: srcRoots).Kind == IgnoreMatchKind.FolderName,
+                "NB-3: コピー元をドライブ文字で指定して UNC でテストしても、コピー元自身にはフォルダ名ルールを当てない");
+        });
     }
 }

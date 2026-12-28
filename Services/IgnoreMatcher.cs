@@ -82,10 +82,10 @@ namespace FilesBackup.Services
             _relativeGlobs = Config.Patterns.Where(IsRelativePathGlob).Select(p => (GlobToRegex(p), p)).ToList();
         }
 
-        /// <summary>各ドライブ・共有直下の強制除外項目か（pagefile.sys・System Volume Information など。世代フォルダは含まない）</summary>
+        /// <summary>各ドライブ・共有直下および割り当て済みネットワークドライブ直下の強制除外項目か（pagefile.sys・System Volume Information など。世代フォルダは含まない）</summary>
         public static bool IsForcedVolumeRootItem(string fullPath, string name, out string matchedRule)
         {
-            if (ForcedRootNames.Contains(name) && IsAtVolumeRoot(fullPath))
+            if (ForcedRootNames.Contains(name) && IsAtVolumeOrMappedRoot(fullPath))
             {
                 matchedRule = name;
                 return true;
@@ -110,10 +110,23 @@ namespace FilesBackup.Services
 
         public static bool IsAtVolumeRoot(string fullPath)
         {
-            string? parent = Path.GetDirectoryName(fullPath);
-            string? root = Path.GetPathRoot(fullPath);
+            string trimmed = Path.TrimEndingDirectorySeparator(fullPath);
+            string? parent = Path.GetDirectoryName(trimmed);
+            string? root = Path.GetPathRoot(trimmed);
             return parent != null && root != null &&
-                   parent.TrimEnd('\\').Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+                   parent.TrimEnd('\\', '/').Equals(root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsAtVolumeOrMappedRoot(string fullPath)
+        {
+            if (IsAtVolumeRoot(fullPath))
+                return true;
+            string trimmed = Path.TrimEndingDirectorySeparator(fullPath);
+            string? parent = Path.GetDirectoryName(trimmed);
+            if (string.IsNullOrEmpty(parent))
+                return false;
+            string normalizedParent = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return NetworkPaths.GetMappedRoots().Contains(normalizedParent);
         }
 
         private bool TryMatchFileBeforeAttributes(string fullPath, string fileName, string extension, out IgnoreMatchKind kind, out string rule)
@@ -288,6 +301,10 @@ namespace FilesBackup.Services
             }
 
             string? matchedSourceRoot = FindLongestMatchingRoot(full, sourceRoots);
+
+            // ドライブ直下や共有直下そのものがパス除外されている場合も本番と同じく配下を除外と判定する
+            if (!isVolumeRoot && volumeRoot != null && TryMatchPathWithNetwork(volumeRoot, out var rootPathRule))
+                return new IgnoreMatchResult(true, IgnoreMatchKind.Path, rootPathRule, volumeRoot);
 
             // 親フォルダを上から順に確認する（本番の走査で親が除外されれば配下もすべて除外される）
             foreach (string ancestor in EnumerateAncestors(full))
@@ -483,7 +500,7 @@ namespace FilesBackup.Services
         }
 
         private static string NormalizeRootedPreserveRoot(string path) =>
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(NetworkPaths.Resolve(path)));
 
         private static bool SamePath(string a, string b) =>
             a.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
