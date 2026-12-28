@@ -104,7 +104,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Lists each run's date and time, type (scheduled / manual), duration, copied / skipped / deleted / error counts, amount copied and status.
   Filter in the second column by scheduled / manual or completed / needs attention / cancelled.
-- Double-click a row to see the results and errors for each job.
+- Double-click a row to see the results and errors for each job. From both the manual result and history detail dialogs, you can copy the full text, open that day's log file, and add errored folders to your exclusions (runs with many errors also show a per-folder and per-type summary at the top).
 - Files whose names can't be used on a NAS or similar (names too long, invalid characters) are counted separately from other errors.
 - Logs (`Logs\backup_YYYY-MM-DD.log` in the data folder; see "Settings files") are deleted automatically after 30 days.
   When many errors share the same cause, only the first 200 are logged in detail (all of them are counted).

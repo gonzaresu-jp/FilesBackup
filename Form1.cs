@@ -1611,8 +1611,10 @@ namespace FilesBackup
             if (!dryRun && !warn)
                 trayIcon.ShowBalloonTip(5000, L.T("バックアップ完了"), L.F("コピー: {0:N0}件 / スキップ: {1:N0}件", result.FilesCopied, result.FilesSkipped), ToolTipIcon.Info);
 
-            MessageBox.Show(sb.ToString(), dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
-                MessageBoxButtons.OK, warn ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            ShowBackupResultDialog(
+                dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
+                sb.ToString(),
+                result);
         }
 
         private static string? SafeRoot(string path)
@@ -1791,41 +1793,10 @@ namespace FilesBackup
                 foreach (var m in h.ErrorMessages) sb.AppendLine(m);
             }
 
-            ShowTextDialog(L.T("履歴の詳細"), sb.ToString());
+            ShowHistoryDetailDialog(h, sb.ToString());
         }
 
-        private void ShowTextDialog(string title, string text)
-        {
-            using var dialog = new Form
-            {
-                Text = title,
-                Size = new Size(S(900), S(580)),
-                StartPosition = FormStartPosition.CenterParent,
-                BackColor = Theme.Surface,
-                Font = Theme.Body,
-                MinimizeBox = false,
-                ShowInTaskbar = false,
-                Icon = _appIcon,
-                Padding = new Padding(S(16)),
-            };
-            var box = new TextBox
-            {
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Both,
-                WordWrap = false,
-                Dock = DockStyle.Fill,
-                Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n"),
-                BackColor = Theme.Surface,
-                ForeColor = Theme.Text,
-                BorderStyle = BorderStyle.None,
-            };
-            dialog.Controls.Add(box);
-            dialog.HandleCreated += (s, e) => ApplyTitleBarColors(dialog.Handle);
-            box.HandleCreated += (s, e) => DarkScrollbars(box);
-            dialog.Shown += (s, e) => { box.SelectionStart = 0; box.SelectionLength = 0; };
-            dialog.ShowDialog(this);
-        }
+        private void ShowTextDialog(string title, string text) => ShowResultTextDialog(title, text);
 
         private void ClearHistory()
         {
