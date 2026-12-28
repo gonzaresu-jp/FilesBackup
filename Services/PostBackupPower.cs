@@ -99,6 +99,19 @@ namespace FilesBackup.Services
                     return false;
             }
         }
+
+        /// <summary>
+        /// 実行直前の安全確認（他のバックアップや処理が始まっていないか）を通過した場合だけ電源操作を実行する。
+        /// 実行した場合 true、見送った場合 false。
+        /// </summary>
+        public static bool ExecuteIfIdle(PowerActionDecision decision, IPowerActionPlatform platform, Func<bool> canExecuteNow)
+        {
+            if (decision == null || !decision.ShouldExecute || decision.Action == PostBackupAction.None)
+                return false;
+            if (!canExecuteNow())
+                return false;
+            return Execute(decision, platform);
+        }
     }
 
     /// <summary>

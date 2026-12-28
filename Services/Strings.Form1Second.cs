@@ -257,6 +257,8 @@ namespace FilesBackup.Services
             d["・スケジュール: {0}\n"] = "• Schedule: {0}\n";
             d["含まれていません（現在の設定のまま）"] = "Not included (current schedule is kept)";
             d["・ミラーモード: {0}\n"] = "• Mirror mode: {0}\n";
+            d["有効（個別に無効: {0} 件）"] = "On ({0} job(s) overridden to Off)";
+            d["無効（個別に有効: {0} 件）"] = "Off ({0} job(s) overridden to On)";
             d["有効"] = "On";
             d["無効"] = "Off";
             d["（エクスポート日時: {0:yyyy/MM/dd HH:mm}）"] = "(Exported: {0:yyyy/MM/dd HH:mm})";

@@ -131,6 +131,7 @@ internal static partial class Program
             ("#74 設定ごとの個別オプション：継承・上書き・部分上書きの解決", TaskOptionsResolution),
             ("#74 設定ごとの個別オプション：旧設定 JSON 互換と保存往復", TaskOptionsJsonCompatibility),
             ("#74 設定ごとの個別オプション：バックアップ実行への反映と安全策", TaskOptionsEngineExecution),
+            ("#74 設定ごとの個別オプション：共有コピー先の世代保持・容量上限（B1 回帰）", TaskOptionsSharedDestinationVersions),
             ("#74 完了後の電源操作：実行可否判定と安全策", PostBackupPowerDecision),
         };
 

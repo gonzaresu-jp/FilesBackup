@@ -43,7 +43,7 @@ namespace FilesBackup
             var hint = Label(
                 L.T("手動バックアップがエラーなく完了したときだけ実行します（エラー・中止・一部失敗時は実行しません。実行前に 30 秒の猶予があります）"),
                 ThemedLabel.Style.Small,
-                20);
+                L.IsEnglish ? 36 : 20);
 
             panel.Controls.AddRange(new Control[] { row, hint });
             return panel;
@@ -76,14 +76,31 @@ namespace FilesBackup
 
             if (decision.ShouldExecute && result != null)
             {
-                trayIcon.ShowBalloonTip(5000, L.T("バックアップ完了"),
-                    L.F("コピー: {0:N0}件 / スキップ: {1:N0}件", result.FilesCopied, result.FilesSkipped),
-                    ToolTipIcon.Info);
+                int countdown = PostBackupPower.DefaultCountdownSeconds;
+                string balloonBody = decision.Action == PostBackupAction.Shutdown
+                    ? L.F("コピー: {0:N0}件 / スキップ: {1:N0}件（{2} 秒後にシャットダウンします）", result.FilesCopied, result.FilesSkipped, countdown)
+                    : L.F("コピー: {0:N0}件 / スキップ: {1:N0}件（{2} 秒後にスリープします）", result.FilesCopied, result.FilesSkipped, countdown);
+                trayIcon.ShowBalloonTip(5000, L.T("バックアップ完了"), balloonBody, ToolTipIcon.Info);
 
-                bool confirmed = ShowPowerCountdownDialog(decision.Action, result, PostBackupPower.DefaultCountdownSeconds);
+                bool confirmed = ShowPowerCountdownDialog(decision.Action, result, countdown);
                 if (!confirmed)
                 {
                     Logger.Info(L.T("完了後の電源操作をキャンセルしました"));
+                    await ShowResultAsync(result, dryRun, extraNote: L.T("完了後の電源操作をキャンセルしました。"), showBalloon: false);
+                    return;
+                }
+
+                // カウントダウン中に別のバックアップ（自動実行・トレイ等）や復元・アーカイブが始まっていれば見送る
+                if (IsBusy)
+                {
+                    Logger.Warn(L.T("別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました"));
+                    return;
+                }
+
+                using var powerLock = RunLock.TryAcquire();
+                if (!powerLock.Acquired || IsBusy)
+                {
+                    Logger.Warn(L.T("別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました"));
                     return;
                 }
 
@@ -124,17 +141,18 @@ namespace FilesBackup
             int totalSeconds = Math.Max(1, countdownSeconds);
             int remaining = totalSeconds;
             bool isShutdown = action == PostBackupAction.Shutdown;
+            bool hasNotices = result.TaskResults.Any(t => t.LowSpaceWarning || !string.IsNullOrEmpty(t.Message));
 
             using var dialog = new Form
             {
                 Text = isShutdown ? L.T("完了後のシャットダウン") : L.T("完了後のスリープ"),
-                ClientSize = new Size(S(500), S(230)),
+                ClientSize = new Size(S(500), S(hasNotices ? 264 : 230)),
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = Visible ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
                 MaximizeBox = false,
                 MinimizeBox = false,
-                ShowInTaskbar = !Visible,
-                TopMost = !Visible,
+                ShowInTaskbar = true,
+                TopMost = true,
                 BackColor = Theme.Surface,
                 ForeColor = Theme.Text,
                 Font = Theme.Body,
@@ -156,6 +174,15 @@ namespace FilesBackup
                 Text = L.F("コピー: {0:N0} 件（{1}） / スキップ: {2:N0} 件 / 所要時間: {3}",
                     result.FilesCopied, FormatBytes(result.BytesCopied), result.FilesSkipped, FormatDuration(result.Duration)),
             };
+            ThemedLabel? lblNotice = hasNotices
+                ? new ThemedLabel(ThemedLabel.Style.Small)
+                {
+                    Height = S(22),
+                    OverrideColor = Theme.Warning,
+                    Text = L.T("※ 一部の設定に確認事項があります（キャンセルすると結果の詳細を確認できます）"),
+                }
+                : null;
+            lblNotice?.ApplyTheme();
             var bar = new ThinProgress { Height = S(6), Value = 1f };
 
             void RefreshCountdown()
@@ -186,7 +213,11 @@ namespace FilesBackup
             buttons.AddRight(btnAbort);
             buttons.AddRight(btnNow);
 
-            stack.Controls.AddRange(new Control[] { lblMessage, lblSummary, bar, buttons });
+            stack.Controls.Add(lblMessage);
+            stack.Controls.Add(lblSummary);
+            if (lblNotice != null) stack.Controls.Add(lblNotice);
+            stack.Controls.Add(bar);
+            stack.Controls.Add(buttons);
             dialog.Controls.Add(stack);
             dialog.CancelButton = btnAbort;
 
@@ -207,6 +238,7 @@ namespace FilesBackup
             dialog.HandleCreated += (s, e) => ApplyTitleBarColors(dialog.Handle);
             dialog.Shown += (s, e) =>
             {
+                dialog.Activate();
                 btnAbort.Focus();
                 timer.Start();
             };

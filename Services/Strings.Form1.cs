@@ -223,6 +223,11 @@ namespace FilesBackup.Services
             d["完了後にシャットダウンする（未保存の作業が失われる恐れあり）"] = "Shut down when done (unsaved work may be lost)";
             d["手動バックアップがエラーなく完了したときだけ実行します（エラー・中止・一部失敗時は実行しません。実行前に 30 秒の猶予があります）"] = "Runs only when a manual backup succeeds with no errors (skipped on errors, cancellation, or partial failures; includes a 30-second countdown)";
             d["完了後の電源操作をキャンセルしました"] = "Cancelled the post-backup power action";
+            d["完了後の電源操作をキャンセルしました。"] = "Post-backup power action was cancelled.";
+            d["別の処理またはバックアップが実行中のため、完了後の電源操作を見送りました"] = "Skipped post-backup power action because another operation or backup is running";
+            d["コピー: {0:N0}件 / スキップ: {1:N0}件（{2} 秒後にシャットダウンします）"] = "Copied: {0:N0} / Skipped: {1:N0} (shutting down in {2} seconds)";
+            d["コピー: {0:N0}件 / スキップ: {1:N0}件（{2} 秒後にスリープします）"] = "Copied: {0:N0} / Skipped: {1:N0} (going to sleep in {2} seconds)";
+            d["※ 一部の設定に確認事項があります（キャンセルすると結果の詳細を確認できます）"] = "* Some jobs have notices (cancel to view the full results)";
             d["シャットダウン"] = "Shutdown";
             d["スリープ"] = "Sleep";
             d["バックアップ成功完了後の電源操作を実行します: {0}"] = "Executing post-backup power action after successful backup: {0}";

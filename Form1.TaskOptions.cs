@@ -15,6 +15,7 @@ namespace FilesBackup
         private ComboBox cmbTaskRetention = null!;
         private ComboBox cmbTaskVersionLimit = null!;
         private ComboBox cmbTaskHash = null!;
+        private ThemedLabel lblTaskOptionsWarn = null!;
         private ModernButton btnTaskResetOptions = null!;
         private int[] _taskRetentionValues = Array.Empty<int>();
         private long[] _taskVersionLimitValues = Array.Empty<long>();
@@ -26,7 +27,7 @@ namespace FilesBackup
                 L.T("この設定だけ全体設定と違う動作にしたい項目を変更します（「全体設定に従う」の項目は全体設定を継承します）"));
 
             int labelWidth = L.IsEnglish ? 190 : 170;
-            int comboWidth = L.IsEnglish ? 250 : 240;
+            int comboWidth = L.IsEnglish ? 310 : 240;
 
             cmbTaskMirror = Combo(Array.Empty<string>(), comboWidth);
             cmbTaskKeepVersions = Combo(Array.Empty<string>(), comboWidth);
@@ -48,18 +49,22 @@ namespace FilesBackup
             var resetRow = new RowPanel { Height = S(38), BackColor = Theme.Card };
             resetRow.AddLeft(btnTaskResetOptions);
 
+            lblTaskOptionsWarn = Label("", height: 38);
+            lblTaskOptionsWarn.Visible = false;
+
             card.Add(
                 OptionRow(L.T("ミラーモード"), cmbTaskMirror, L.T("コピー元に無いファイルをコピー先から削除します")),
                 OptionRow(L.T("前の版を残す（世代管理）"), cmbTaskKeepVersions, L.T("上書き・削除する前のファイルを残します")),
                 OptionRow(L.T("保持する期間"), cmbTaskRetention, L.T("世代管理が有効なときに古い版を削除する日数")),
                 OptionRow(L.T("容量の上限"), cmbTaskVersionLimit, L.T("世代管理が有効なときのコピー先ごとの合計上限")),
                 OptionRow(L.T("ハッシュで内容を比較"), cmbTaskHash, L.T("更新日時だけ新しく内容が同じファイルをスキップします")),
+                lblTaskOptionsWarn,
                 resetRow);
 
-            cmbTaskMirror.SelectedIndexChanged += (s, e) => OnTaskBoolOptionChanged(cmbTaskMirror, (t, v) => t.MirrorMode = v, refreshWarning: true);
+            cmbTaskMirror.SelectedIndexChanged += (s, e) => OnTaskMirrorOptionChanged();
             cmbTaskKeepVersions.SelectedIndexChanged += (s, e) =>
             {
-                OnTaskBoolOptionChanged(cmbTaskKeepVersions, (t, v) => t.KeepVersions = v, refreshWarning: false);
+                OnTaskBoolOptionChanged(cmbTaskKeepVersions, (t, v) => t.KeepVersions = v, refreshWarning: true);
                 UpdateTaskVersionDependentControls();
             };
             cmbTaskRetention.SelectedIndexChanged += (s, e) =>
@@ -69,6 +74,7 @@ namespace FilesBackup
                 _tasks[_taskIndex].VersionRetentionDays = idx <= 0 ? null : _taskRetentionValues[idx - 1];
                 MarkTasksDirty();
                 UpdateTaskOptionsResetButton();
+                UpdateTaskWarning();
             };
             cmbTaskVersionLimit.SelectedIndexChanged += (s, e) =>
             {
@@ -77,10 +83,88 @@ namespace FilesBackup
                 _tasks[_taskIndex].MaxVersionBytes = idx <= 0 ? null : _taskVersionLimitValues[idx - 1];
                 MarkTasksDirty();
                 UpdateTaskOptionsResetButton();
+                UpdateTaskWarning();
             };
             cmbTaskHash.SelectedIndexChanged += (s, e) => OnTaskBoolOptionChanged(cmbTaskHash, (t, v) => t.CompareByHash = v, refreshWarning: false);
 
             return card;
+        }
+
+        private void OnTaskMirrorOptionChanged()
+        {
+            if (_loading || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
+            var task = _tasks[_taskIndex];
+            bool? prev = task.MirrorMode;
+            bool? next = cmbTaskMirror.SelectedIndex switch
+            {
+                1 => true,
+                2 => false,
+                _ => null,
+            };
+
+            if (next == true && prev != true)
+            {
+                var previewTasks = _tasks.Select(t => t.Clone()).ToList();
+                previewTasks[_taskIndex].MirrorMode = true;
+                BackupManager.FindMirrorConflicts(previewTasks, _options, out var blocked);
+
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine(L.T("ミラーモードでは、コピー元に無いファイルをコピー先から削除します。"));
+                sb.AppendLine(L.T("スケジュールによる自動実行にも適用されます。"));
+                sb.AppendLine();
+                sb.AppendLine(L.T("・他の設定とフォルダが重なる設定には適用しません"));
+                sb.AppendLine(L.T("・除外設定に一致するファイルやリンクは削除しません"));
+                if (blocked.Contains(_taskIndex))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(L.T("他の設定またはコピー元とフォルダが重なるため、ミラーモード（削除）は適用されません"));
+                }
+                sb.AppendLine();
+                sb.Append(L.T("有効にしますか？"));
+
+                if (MessageBox.Show(sb.ToString(), L.T("ミラーモード"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                {
+                    bool loading = _loading;
+                    _loading = true;
+                    try
+                    {
+                        cmbTaskMirror.SelectedIndex = prev switch
+                        {
+                            true => 1,
+                            false => 2,
+                            null => 0,
+                        };
+                    }
+                    finally { _loading = loading; }
+                    return;
+                }
+            }
+
+            OnTaskBoolOptionChanged(cmbTaskMirror, (t, v) => t.MirrorMode = v, refreshWarning: true);
+        }
+
+        private void UpdateTaskOptionsWarning()
+        {
+            if (lblTaskOptionsWarn == null || lblTaskOptionsWarn.IsDisposed || _taskIndex < 0 || _taskIndex >= _tasks.Count) return;
+
+            BackupManager.ResolveSharedVersionPolicies(_tasks, _options, out _, out var taskWarnings);
+            if (taskWarnings.TryGetValue(_taskIndex, out var warn) && !string.IsNullOrEmpty(warn))
+            {
+                lblTaskOptionsWarn.OverrideColor = Theme.Warning;
+                lblTaskOptionsWarn.ApplyTheme();
+                lblTaskOptionsWarn.Text = "⚠ " + warn;
+                lblTaskOptionsWarn.Height = warn.Contains('\n') ? S(64) : S(38);
+                lblTaskOptionsWarn.Visible = true;
+            }
+            else
+            {
+                lblTaskOptionsWarn.Text = "";
+                lblTaskOptionsWarn.Visible = false;
+            }
+
+            lblTaskOptionsWarn.Parent?.PerformLayout();
+            lblTaskOptionsWarn.Parent?.Parent?.PerformLayout();
+            lblTaskOptionsWarn.Parent?.Parent?.Parent?.PerformLayout();
         }
 
         private void OnTaskBoolOptionChanged(ComboBox combo, Action<BackupTask, bool?> assign, bool refreshWarning)

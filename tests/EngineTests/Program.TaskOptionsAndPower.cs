@@ -231,6 +231,7 @@ internal static partial class Program
         F(Path.Combine(ovSrc1, "a.txt"), "a");
         F(Path.Combine(ovSrc2, "b.txt"), "b");
         F(Path.Combine(ovDst, "b.txt"), "b");
+        F(Path.Combine(ovDst, "orphan.txt"), "stay");
         var ovTasks = new List<BackupTask>
         {
             new() { Source = ovSrc1, Destination = ovDst, MirrorMode = true },
@@ -242,9 +243,11 @@ internal static partial class Program
             "全体ミラーオフでも個別ミラーオンでコピー先が重なれば競合としてブロックする");
         var mOv = new BackupManager { Options = globalOff, Tasks = ovTasks };
         Check(mOv.Validate().Warnings.Any(w => w.Contains("ミラーモードを適用しません")), "Validate も個別ミラーの競合を警告する");
-        mOv.ExecuteAllWithResult();
-        Check(File.Exists(Path.Combine(ovDst, "a.txt")) && File.Exists(Path.Combine(ovDst, "b.txt")),
-            "競合時は個別ミラーオンでも他設定のファイルを削除しない");
+        var rOv = mOv.ExecuteAllWithResult();
+        Check(rOv.FilesDeleted == 0 && rOv.TaskResults[0].FilesDeleted == 0 &&
+              File.Exists(Path.Combine(ovDst, "a.txt")) && File.Exists(Path.Combine(ovDst, "b.txt")) &&
+              File.Exists(Path.Combine(ovDst, "orphan.txt")),
+            "競合時は個別ミラーオンでも削除件数 0 で、他設定およびどのコピー元にも無いファイルが残る");
 
         // 全体オンでも全タスクが個別ミラーオフなら競合警告は出ない
         var bothOff = new List<BackupTask>
@@ -325,6 +328,256 @@ internal static partial class Program
             "個別 CompareByHash=true の設定は内容同一で日時だけ新しいファイルをスキップする");
         Check(rh.TaskResults[1].FilesCopied == 1 && rh.TaskResults[1].FilesSkipped == 0,
             "全体 CompareByHash=false を継承した設定は日時が新しいファイルをコピーする");
+
+        // 5. N8: 全体オフ・個別オン（KeepVersions）の世代整理と上限適用、全体上限なし・個別上限の EnforceVersionLimit、プレビュー時の型入れ替わり
+        string n8s1 = D("to_n8_kv_src"), n8d1 = D("to_n8_kv_dst");
+        F(Path.Combine(n8s1, "a.txt"), "same", oldTime);
+        F(Path.Combine(n8d1, "a.txt"), "same", oldTime);
+        string n8Old = Gen(n8d1, 10, 100);
+        string n8New = Gen(n8d1, 3, 100);
+
+        string n8s2 = D("to_n8_lim_src"), n8d2 = D("to_n8_lim_dst");
+        F(Path.Combine(n8s2, "a.txt"), "same", oldTime);
+        F(Path.Combine(n8d2, "a.txt"), "same", oldTime);
+        string n8gOld = Gen(n8d2, 3, 800);
+        string n8gNew = Gen(n8d2, 1, 800);
+
+        var mn8 = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = false, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = n8s1, Destination = n8d1, KeepVersions = true, VersionRetentionDays = 7 },
+                new BackupTask { Source = n8s2, Destination = n8d2, KeepVersions = true, MaxVersionBytes = 1000 },
+            },
+        };
+        var rn8 = mn8.ExecuteAllWithResult();
+        Check(rn8.Errors == 0 && !Directory.Exists(n8Old) && Directory.Exists(n8New),
+            "全体 KeepVersions=false でも個別 KeepVersions=true の古い世代は保持期間で整理される");
+        Check(!Directory.Exists(n8gOld) && Directory.Exists(n8gNew),
+            "全体 KeepVersions=false / MaxVersionBytes=0 でも個別 KeepVersions=true / MaxVersionBytes=1000 で古い世代が上限整理される");
+
+        // 全体 KeepVersions=true・上限なし のとき、個別 MaxVersionBytes=1000 で EnforceVersionLimit が効く
+        string n8s3 = D("to_n8_enf_src"), n8d3 = D("to_n8_enf_dst");
+        F(Path.Combine(n8s3, "a.txt"), "same", oldTime);
+        F(Path.Combine(n8d3, "a.txt"), "same", oldTime);
+        string n8eOld = Gen(n8d3, 3, 800);
+        string n8eNew = Gen(n8d3, 1, 800);
+        var mn8Enf = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks = { new BackupTask { Source = n8s3, Destination = n8d3, MaxVersionBytes = 1000 } },
+        };
+        var rn8Enf = mn8Enf.ExecuteAllWithResult();
+        Check(rn8Enf.Errors == 0 && !Directory.Exists(n8eOld) && Directory.Exists(n8eNew),
+            "全体上限なしでも個別 MaxVersionBytes=1000 で既存世代が上限整理される");
+
+        // プレビュー（dryRun）でのファイル↔フォルダ入れ替わりが個別 KeepVersions に従う
+        string swSrc1 = D("to_n8_sw1_src"), swDst1 = D("to_n8_sw1_dst");
+        F(Path.Combine(swSrc1, "as_file"), "file");
+        Directory.CreateDirectory(Path.Combine(swDst1, "as_file"));
+        F(Path.Combine(swDst1, "as_file", "inner.txt"), "x");
+        Directory.CreateDirectory(Path.Combine(swSrc1, "as_dir"));
+        F(Path.Combine(swSrc1, "as_dir", "inner.txt"), "y");
+        F(Path.Combine(swDst1, "as_dir"), "oldfile");
+
+        var mSwOn = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = false, MirrorMode = true, UseShadowCopy = false },
+            Tasks = { new BackupTask { Source = swSrc1, Destination = swDst1, KeepVersions = true } },
+        };
+        var rSwOn = mSwOn.ExecuteAllWithResult(dryRun: true);
+        Check(rSwOn.Errors == 0, $"プレビュー時、全体 KeepVersions=false でも個別 true なら型入れ替わりをエラーにしない（errors={rSwOn.Errors}）");
+
+        var mSwOff = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, MirrorMode = true, UseShadowCopy = false },
+            Tasks = { new BackupTask { Source = swSrc1, Destination = swDst1, KeepVersions = false } },
+        };
+        var rSwOff = mSwOff.ExecuteAllWithResult(dryRun: true);
+        Check(rSwOff.Errors == 2, $"プレビュー時、全体 KeepVersions=true でも個別 false なら型入れ替わり（ファイル↔フォルダ両方）をエラーにする（errors={rSwOff.Errors}）");
+
+        // ハッシュ比較の逆向き（全体オン＋設定1のみオフ）
+        string hs3 = D("to_h3_src"), hd3 = D("to_h3_dst");
+        string hs4 = D("to_h4_src"), hd4 = D("to_h4_dst");
+        F(Path.Combine(hd3, "same.txt"), "identical", oldTime);
+        F(Path.Combine(hs3, "same.txt"), "identical", DateTime.UtcNow);
+        F(Path.Combine(hd4, "same.txt"), "identical", oldTime);
+        F(Path.Combine(hs4, "same.txt"), "identical", DateTime.UtcNow);
+        var mhRev = new BackupManager
+        {
+            Options = new BackupOptions { CompareByHash = true, KeepVersions = false, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = hs3, Destination = hd3, CompareByHash = false },
+                new BackupTask { Source = hs4, Destination = hd4 },
+            },
+        };
+        var rhRev = mhRev.ExecuteAllWithResult();
+        Check(rhRev.TaskResults[0].FilesCopied == 1 && rhRev.TaskResults[1].FilesCopied == 0,
+            "全体 CompareByHash=true でも個別 false の設定は日時が新しいファイルをコピーする");
+    }
+
+    private static void TaskOptionsSharedDestinationVersions()
+    {
+        var oldTime = DateTime.UtcNow.AddHours(-2);
+
+        // B1 再現表 1: 同じコピー先（末尾区切り違い含む）で A=個別 7 日 / B=個別 365 日
+        string r1sA = D("b1_r1_srcA"), r1sB = D("b1_r1_srcB"), r1Dst = D("b1_r1_dst");
+        F(Path.Combine(r1sA, "a.txt"), "a", oldTime);
+        F(Path.Combine(r1sB, "b.txt"), "b", oldTime);
+        string r1g10 = Gen(r1Dst, 10, 100);
+        string r1g100 = Gen(r1Dst, 100, 100);
+        string r1g400 = Gen(r1Dst, 400, 100);
+
+        var mR1 = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = r1sA, Destination = r1Dst, VersionRetentionDays = 7 },
+                new BackupTask { Source = r1sB, Destination = r1Dst + Path.DirectorySeparatorChar, VersionRetentionDays = 365 },
+            },
+        };
+        var vR1 = mR1.Validate();
+        Check(vR1.Warnings.Any(w => w.Contains("保持期間") && w.Contains("365")),
+            $"B1: 個別 7 日 vs 365 日は Validate で最大値 365 日の適用を警告する（warnings={string.Join(" / ", vR1.Warnings)}）");
+        var resR1 = mR1.ExecuteAllWithResult();
+        Check(resR1.Errors == 0 && Directory.Exists(r1g10) && Directory.Exists(r1g100) && !Directory.Exists(r1g400),
+            "B1: 個別 7 日 vs 365 日の共有コピー先では 10 日前・100 日前が残り、400 日前だけ削除される");
+
+        // B1 再現表 2: 同じコピー先で A=継承（30 日）/ B=個別 365 日
+        string r2sA = D("b1_r2_srcA"), r2sB = D("b1_r2_srcB"), r2Dst = D("b1_r2_dst");
+        F(Path.Combine(r2sA, "a.txt"), "a", oldTime);
+        F(Path.Combine(r2sB, "b.txt"), "b", oldTime);
+        string r2g10 = Gen(r2Dst, 10, 100);
+        string r2g100 = Gen(r2Dst, 100, 100);
+
+        var mR2 = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = r2sA, Destination = r2Dst },
+                new BackupTask { Source = r2sB, Destination = r2Dst, VersionRetentionDays = 365 },
+            },
+        };
+        var vR2 = mR2.Validate();
+        Check(vR2.Warnings.Any(w => w.Contains("保持期間") && w.Contains("365")),
+            $"B1: 継承 30 日 vs 個別 365 日は Validate で警告する（warnings={string.Join(" / ", vR2.Warnings)}）");
+        var resR2 = mR2.ExecuteAllWithResult();
+        Check(resR2.Errors == 0 && Directory.Exists(r2g10) && Directory.Exists(r2g100),
+            "B1: 継承 30 日 vs 個別 365 日の共有コピー先では 10 日前・100 日前の両方が残る");
+
+        // B1 容量上限 1: 同じコピー先で A=上限 1000 B / B=上限なし（800 B 世代 x 2）
+        string l1sA = D("b1_l1_srcA"), l1sB = D("b1_l1_srcB"), l1Dst = D("b1_l1_dst");
+        F(Path.Combine(l1sA, "a.txt"), "a", oldTime);
+        F(Path.Combine(l1sB, "b.txt"), "b", oldTime);
+        string l1gOld = Gen(l1Dst, 3, 800);
+        string l1gNew = Gen(l1Dst, 1, 800);
+
+        var mL1 = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = l1sA, Destination = l1Dst, MaxVersionBytes = 1000 },
+                new BackupTask { Source = l1sB, Destination = l1Dst },
+            },
+        };
+        var vL1 = mL1.Validate();
+        Check(vL1.Warnings.Any(w => w.Contains("容量の上限") && w.Contains("上限なし")),
+            $"B1: 上限 1000 B vs 上限なしは Validate で上限なしの適用を警告する（warnings={string.Join(" / ", vL1.Warnings)}）");
+        var resL1 = mL1.ExecuteAllWithResult();
+        Check(resL1.Errors == 0 && Directory.Exists(l1gOld) && Directory.Exists(l1gNew),
+            "B1: 上限 1000 B vs 上限なしの共有コピー先では 800 B の世代 2 つがどちらも残る");
+
+        // B1 容量上限 2: 同じコピー先で A=上限 1000 B / B=上限 2000 B（800 B 世代 x 3 = 2400 B）→ 2000 B が使われ、古い 1 件だけ削除され 2 件（1600 B）が残る
+        string l2sA = D("b1_l2_srcA"), l2sB = D("b1_l2_srcB"), l2Dst = D("b1_l2_dst");
+        F(Path.Combine(l2sA, "a.txt"), "a", oldTime);
+        F(Path.Combine(l2sB, "b.txt"), "b", oldTime);
+        string l2g3 = Gen(l2Dst, 3, 800);
+        string l2g2 = Gen(l2Dst, 2, 800);
+        string l2g1 = Gen(l2Dst, 1, 800);
+
+        var mL2 = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = l2sA, Destination = l2Dst, MaxVersionBytes = 1000 },
+                new BackupTask { Source = l2sB, Destination = l2Dst, MaxVersionBytes = 2000 },
+            },
+        };
+        var vL2 = mL2.Validate();
+        Check(vL2.Warnings.Any(w => w.Contains("容量の上限")),
+            $"B1: 上限 1000 B vs 2000 B は Validate で警告する（warnings={string.Join(" / ", vL2.Warnings)}）");
+        var resL2 = mL2.ExecuteAllWithResult();
+        Check(resL2.Errors == 0 && !Directory.Exists(l2g3) && Directory.Exists(l2g2) && Directory.Exists(l2g1),
+            "B1: 上限 1000 B vs 2000 B の共有コピー先では大きい 2000 B が適用され、2 世代（1600 B）が残る");
+
+        // B1 MakeRoomFromVersions: コピー前の空き確保でも共有コピー先の上限（上限なし）を守る
+        const long margin = 512L * 1024 * 1024;
+        string mrSrcA = D("b1_mr_srcA"), mrSrcB = D("b1_mr_srcB"), mrDst = D("b1_mr_dst");
+        F(Path.Combine(mrDst, "a.bin"), new string('1', 600), oldTime);
+        F(Path.Combine(mrSrcA, "a.bin"), new string('2', 1000), DateTime.UtcNow);
+        F(Path.Combine(mrSrcB, "b.txt"), "b", oldTime);
+        F(Path.Combine(mrDst, "b.txt"), "b", oldTime);
+        string mrOld = Gen(mrDst, 3, 800);
+        string mrNew = Gen(mrDst, 1, 800);
+
+        var mMr = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = mrSrcA, Destination = mrDst, MaxVersionBytes = 1000 },
+                new BackupTask { Source = mrSrcB, Destination = mrDst },
+            },
+            // 1000B 必要だが 500B しか空きがない状態（1000B 上限なら mrOld(800B) を消して空きを作ってしまう）
+            FreeSpaceOverride = _ => margin + 500,
+        };
+        var resMr = mMr.ExecuteAllWithResult();
+        Check(resMr.TaskResults[0].Status == "容量不足" && Directory.Exists(mrOld) && Directory.Exists(mrNew),
+            "B1: コピー前の MakeRoomFromVersions でも共有コピー先の「上限なし」を守り、古い世代を削除しない");
+
+        // B1 補足: 片方が KeepVersions=false なら競合扱いにならず、KeepVersions=true 側の個別値が効く
+        string ncSrcA = D("b1_nc_srcA"), ncSrcB = D("b1_nc_srcB"), ncDst = D("b1_nc_dst");
+        F(Path.Combine(ncSrcA, "a.txt"), "a", oldTime);
+        F(Path.Combine(ncSrcB, "b.txt"), "b", oldTime);
+        string ncOld = Gen(ncDst, 10, 100);
+        var mNc = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = ncSrcA, Destination = ncDst, VersionRetentionDays = 7 },
+                new BackupTask { Source = ncSrcB, Destination = ncDst, KeepVersions = false },
+            },
+        };
+        var vNc = mNc.Validate();
+        Check(!vNc.Warnings.Any(w => w.Contains("保持期間") || w.Contains("容量の上限")),
+            "B1: 片方が KeepVersions=false なら世代管理の食い違い警告は出ない");
+        var resNc = mNc.ExecuteAllWithResult();
+        Check(resNc.Errors == 0 && !Directory.Exists(ncOld),
+            "B1: 片方が KeepVersions=false なら KeepVersions=true 側の保持期間（7 日）がそのまま適用される");
+
+        // B1 補足: 365 日側のコピー元が存在せずスキップされても、共有コピー先の 100 日前の世代は守られる
+        string skSrcA = D("b1_sk_srcA"), skDst = D("b1_sk_dst");
+        F(Path.Combine(skSrcA, "a.txt"), "a", oldTime);
+        string sk100 = Gen(skDst, 100, 100);
+        var mSk = new BackupManager
+        {
+            Options = new BackupOptions { KeepVersions = true, VersionRetentionDays = 30, MaxVersionBytes = 0, UseShadowCopy = false },
+            Tasks =
+            {
+                new BackupTask { Source = skSrcA, Destination = skDst, VersionRetentionDays = 7 },
+                new BackupTask { Source = Path.Combine(_root, "b1_sk_missing_src"), Destination = skDst, VersionRetentionDays = 365 },
+            },
+        };
+        var resSk = mSk.ExecuteAllWithResult();
+        Check(resSk.Errors == 0 && Directory.Exists(sk100),
+            "B1: 365 日設定のコピー元が未接続でスキップされても、共有コピー先の 100 日前の世代は消されない");
     }
 
     private static void PostBackupPowerDecision()
@@ -398,13 +651,47 @@ internal static partial class Program
         Check(PostBackupPower.Execute(dShutdown, platform) && platform.SleepCalls == 1 && platform.ShutdownCalls == 1,
             "Shutdown 許可時だけ Shutdown を 1 回呼ぶ");
 
-        // 5. 英語表示でもスキップ理由が英語になる
+        // 4b. N1: 実行直前の排他・ビジー再確認（RunLock が他で取られている場合は見送る）
+        var idlePlatform = new FakePowerPlatform();
+        using (var held = RunLock.TryAcquire())
+        {
+            Check(held.Acquired, "（準備）RunLock を取得できる");
+            bool ranWhileLocked = PostBackupPower.ExecuteIfIdle(dShutdown, idlePlatform, () =>
+            {
+                using var retry = RunLock.TryAcquire();
+                return retry.Acquired;
+            });
+            Check(!ranWhileLocked && idlePlatform.ShutdownCalls == 0,
+                "N1: RunLock 取得中（別バックアップ実行中）は電源操作を見送る");
+        }
+        bool ranWhenBusyFlag = PostBackupPower.ExecuteIfIdle(dSleep, idlePlatform, () => false);
+        Check(!ranWhenBusyFlag && idlePlatform.SleepCalls == 0,
+            "N1: IsBusy 相当（canExecuteNow=false）のときは電源操作を見送る");
+        bool ranWhenIdle = PostBackupPower.ExecuteIfIdle(dSleep, idlePlatform, () =>
+        {
+            using var retry = RunLock.TryAcquire();
+            return retry.Acquired;
+        });
+        Check(ranWhenIdle && idlePlatform.SleepCalls == 1,
+            "N1: RunLock を再取得できアイドル状態なら電源操作を実行する");
+
+        // 5. 英語表示でもスキップ理由や B1 の警告文が英語になる
         L.Set(english: true);
         try
         {
             var enCancel = PostBackupPower.Evaluate(PostBackupAction.Sleep, MakeResult(cancelled: true, tasks: ("中止", 0)));
             Check(enCancel.SkipReason != null && enCancel.SkipReason.Contains("cancelled"),
                 $"英語表示でスキップ理由が英語になる（{enCancel.SkipReason}）");
+
+            string enDst = D("b1_en_dst");
+            var enTasks = new List<BackupTask>
+            {
+                new() { Source = D("b1_en_s1"), Destination = enDst, VersionRetentionDays = 7, MaxVersionBytes = 1000 },
+                new() { Source = D("b1_en_s2"), Destination = enDst, VersionRetentionDays = 365, MaxVersionBytes = 0 },
+            };
+            BackupManager.ResolveSharedVersionPolicies(enTasks, new BackupOptions { KeepVersions = true }, out var enConflicts, out _);
+            Check(enConflicts.Count == 2 && enConflicts[0].Contains("365 days") && enConflicts[1].Contains("no limit"),
+                $"英語表示で共有コピー先の世代警告が英語になる（{string.Join(" / ", enConflicts)}）");
         }
         finally
         {

@@ -306,6 +306,88 @@ namespace FilesBackup.Services
             return messages.Distinct().ToList();
         }
 
+        /// <summary>同じコピー先を共有する世代管理有効な設定の間で解決した保持期間・容量上限</summary>
+        public readonly record struct SharedVersionPolicy(int RetentionDays, long MaxVersionBytes, bool HasRetentionConflict, bool HasLimitConflict);
+
+        /// <summary>
+        /// コピー先（解決後の正規化パス）が同じ設定をまとめ、世代整理に使う最も残す側の値を決める。
+        /// 保持日数は最大値、容量上限は 1 つでも上限なし（0）なら上限なし、そうでなければ最大値。
+        /// 世代管理（実効 KeepVersions）が有効な設定だけを対象とする。
+        /// </summary>
+        public static Dictionary<string, SharedVersionPolicy> ResolveSharedVersionPolicies(
+            IReadOnlyList<BackupTask> tasks,
+            BackupOptions globalOptions,
+            out List<string> conflictMessages,
+            out Dictionary<int, string> taskWarnings)
+        {
+            conflictMessages = new List<string>();
+            taskWarnings = new Dictionary<int, string>();
+            var policies = new Dictionary<string, SharedVersionPolicy>(StringComparer.OrdinalIgnoreCase);
+
+            var groups = new Dictionary<string, List<(int Index, BackupTask Task, BackupOptions Effective)>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                var task = tasks[i];
+                if (task == null || string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
+                    continue;
+
+                var eff = TaskOptionsResolver.Resolve(globalOptions, task);
+                if (!eff.KeepVersions)
+                    continue;
+
+                string dstKey;
+                try { dstKey = NormalizePath(task.Destination); }
+                catch { continue; }
+
+                if (!groups.TryGetValue(dstKey, out var list))
+                {
+                    list = new List<(int, BackupTask, BackupOptions)>();
+                    groups[dstKey] = list;
+                }
+                list.Add((i, task, eff));
+            }
+
+            foreach (var (dstKey, entries) in groups)
+            {
+                int maxRetention = entries.Max(e => Math.Max(1, e.Effective.VersionRetentionDays));
+                bool anyUnlimited = entries.Any(e => e.Effective.MaxVersionBytes <= 0);
+                long maxLimit = anyUnlimited ? 0 : entries.Max(e => e.Effective.MaxVersionBytes);
+
+                bool retentionConflict = entries.Count > 1 &&
+                    entries.Select(e => Math.Max(1, e.Effective.VersionRetentionDays)).Distinct().Count() > 1;
+                bool limitConflict = entries.Count > 1 &&
+                    entries.Select(e => Math.Max(0L, e.Effective.MaxVersionBytes)).Distinct().Count() > 1;
+
+                policies[dstKey] = new SharedVersionPolicy(maxRetention, maxLimit, retentionConflict, limitConflict);
+
+                if (!retentionConflict && !limitConflict)
+                    continue;
+
+                string displayDst = entries[0].Task.Destination;
+                var taskLines = new List<string>();
+                if (retentionConflict)
+                {
+                    string msg = L.F("同じコピー先（{0}）を使う設定の間で前の版の保持期間が異なるため、最も長い {1} 日を適用します", displayDst, maxRetention);
+                    conflictMessages.Add(msg);
+                    taskLines.Add(msg);
+                }
+                if (limitConflict)
+                {
+                    string msg = maxLimit <= 0
+                        ? L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、上限なしを適用します", displayDst)
+                        : L.F("同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、最も大きい上限（{1}）を適用します", displayDst, FormatBytes(maxLimit));
+                    conflictMessages.Add(msg);
+                    taskLines.Add(msg);
+                }
+
+                string joined = string.Join("\n", taskLines);
+                foreach (var e in entries)
+                    taskWarnings[e.Index] = joined;
+            }
+
+            return policies;
+        }
+
         /// <summary>実行前の検証（コピー元の有無、書き込み可否、ドライブの有無、ミラーの安全性など）</summary>
         public ValidationReport Validate()
         {
@@ -346,6 +428,10 @@ namespace FilesBackup.Services
 
             foreach (var m in FindMirrorConflicts(Tasks, Options, out _))
                 warnings.Add(L.F("ミラーモードを適用しません（{0}）", m));
+
+            ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+            foreach (var m in versionConflicts)
+                warnings.Add(m);
 
             return new ValidationReport(errors.Distinct().ToList(), warnings.Distinct().ToList());
         }
@@ -407,6 +493,10 @@ namespace FilesBackup.Services
             foreach (var m in mirrorConflicts)
                 Logger.Warn(L.F("ミラーモードを適用しません: {0}", m));
 
+            var sharedVersionPolicies = ResolveSharedVersionPolicies(Tasks, Options, out var versionConflicts, out _);
+            foreach (var m in versionConflicts)
+                Logger.Warn(m);
+
             var estimates = EstimateScanCounts();
 
             _runToken = ct;
@@ -434,7 +524,7 @@ namespace FilesBackup.Services
                     {
                         estimates.TryGetValue(Key(task), out int estimate);
                         bool mirror = TaskOptionsResolver.Resolve(Options, task).MirrorMode && !mirrorBlocked.Contains(i);
-                        RunTask(task, tr, mirror, dryRun, estimate, progress, ct);
+                        RunTask(task, tr, mirror, dryRun, estimate, progress, ct, sharedVersionPolicies);
                     }
                     catch (OperationCanceledException)
                     {
@@ -669,7 +759,8 @@ namespace FilesBackup.Services
         private enum ConnectionState { Fine, Recovered, Lost }
 
         private void RunTask(BackupTask task, TaskResult tr, bool mirror, bool dryRun, int estimate,
-                             IProgress<BackupProgress>? progress, CancellationToken ct)
+                             IProgress<BackupProgress>? progress, CancellationToken ct,
+                             IReadOnlyDictionary<string, SharedVersionPolicy>? sharedVersionPolicies = null)
         {
             if (string.IsNullOrWhiteSpace(task.Source) || string.IsNullOrWhiteSpace(task.Destination))
             {
@@ -793,13 +884,21 @@ namespace FilesBackup.Services
             int sourceFiles = 0;
 
             var effective = TaskOptionsResolver.Resolve(Options, task);
+            int effectiveRetentionDays = Math.Max(1, effective.VersionRetentionDays);
+            long effectiveMaxVersionBytes = Math.Max(0, effective.MaxVersionBytes);
+            if (effective.KeepVersions && sharedVersionPolicies != null &&
+                sharedVersionPolicies.TryGetValue(dst.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), out var sharedPolicy))
+            {
+                effectiveRetentionDays = sharedPolicy.RetentionDays;
+                effectiveMaxVersionBytes = sharedPolicy.MaxVersionBytes;
+            }
 
             // 世代管理：上書き・削除する前のファイルを移す先（この実行の日時のフォルダ）
             string? versionDir = effective.KeepVersions && !dryRun
                 ? Path.Combine(dst, VersionsFolderName, DateTime.Now.ToString(VersionStampFormat, CultureInfo.InvariantCulture))
                 : null;
             if (versionDir != null) _runVersionDirs.Add(versionDir);
-            long versionLimit = versionDir != null ? Math.Max(0, effective.MaxVersionBytes) : 0;
+            long versionLimit = versionDir != null ? effectiveMaxVersionBytes : 0;
 
             // NAS などで使えない名前の変換は、ネットワーク上のコピー先だけに行う（ローカルの NTFS では不要）
             bool convertNames = ConvertNamesOverride ?? (Options.FixUnsupportedNames && NetworkPaths.IsUnc(dst));
@@ -1196,7 +1295,7 @@ namespace FilesBackup.Services
                     string? overLimit = null;
                     if (!aborted)
                     {
-                        PruneVersions(dst, effective.VersionRetentionDays);
+                        PruneVersions(dst, effectiveRetentionDays);
                         if (versionLimit > 0) overLimit = EnforceVersionLimit(dst, versionLimit, c, ct);
                     }
                     // 接続が切れて中断した回でも、それまでに消した・消せなかった世代は結果に出す（空きの見込みは調べない）

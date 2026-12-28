@@ -78,6 +78,9 @@
             d["コピー先に接続できません（実行時は延期します）: {0}（{1}）"] = "Cannot connect to the destination (will be postponed): {0} ({1})";
             d["コピー先に書き込めません: {0}（{1}）"] = "Cannot write to the destination: {0} ({1})";
             d["ミラーモードを適用しません（{0}）"] = "Mirror mode will not be applied ({0})";
+            d["同じコピー先（{0}）を使う設定の間で前の版の保持期間が異なるため、最も長い {1} 日を適用します"] = "Jobs sharing the same destination ({0}) have different version retention periods, so the longest period ({1} days) will be used";
+            d["同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、上限なしを適用します"] = "Jobs sharing the same destination ({0}) have different version size limits, so no limit will be applied";
+            d["同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、最も大きい上限（{1}）を適用します"] = "Jobs sharing the same destination ({0}) have different version size limits, so the largest limit ({1}) will be used";
             d["フォルダがありません"] = "The folder does not exist";
 
             // BackupManager: run

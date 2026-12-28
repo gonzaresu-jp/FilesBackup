@@ -1113,6 +1113,7 @@ namespace FilesBackup
             lblTaskWarn.ApplyTheme();
             lblTaskWarn.Text = message;
             lblTaskWarn.Visible = message.Length > 0;
+            UpdateTaskOptionsWarning();
         }
 
         private void UpdateTaskInfo()
@@ -1222,10 +1223,13 @@ namespace FilesBackup
             if (showMessage)
             {
                 var conflicts = BackupManager.FindMirrorConflicts(_tasks, _options, out _);
+                BackupManager.ResolveSharedVersionPolicies(_tasks, _options, out var versionConflicts, out _);
                 string text = L.T("設定を保存しました。");
                 if (removed) text += "\n" + L.T("（空の設定・重複した設定は保存しませんでした）");
                 if (conflicts.Count > 0)
                     text += "\n\n" + L.T("次の設定にはミラーモード（削除）を適用しません:") + "\n" + string.Join("\n", conflicts);
+                if (versionConflicts.Count > 0)
+                    text += "\n\n" + string.Join("\n", versionConflicts);
                 MessageBox.Show(text, L.T("完了"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             return true;
@@ -1561,7 +1565,7 @@ namespace FilesBackup
             return L.F("約{0}時間{1}分", (int)t.TotalHours, t.Minutes);
         }
 
-        private async Task ShowResultAsync(BackupResult result, bool dryRun, string? extraNote = null)
+        private async Task ShowResultAsync(BackupResult result, bool dryRun, string? extraNote = null, bool showBalloon = true)
         {
             var sb = new StringBuilder();
             if (dryRun)
@@ -1626,7 +1630,7 @@ namespace FilesBackup
                 sb.AppendLine(extraNote);
 
             bool warn = result.Errors > 0 || result.Cancelled;
-            if (!dryRun && !warn)
+            if (!dryRun && !warn && showBalloon)
                 trayIcon.ShowBalloonTip(5000, L.T("バックアップ完了"), L.F("コピー: {0:N0}件 / スキップ: {1:N0}件", result.FilesCopied, result.FilesSkipped), ToolTipIcon.Info);
 
             MessageBox.Show(sb.ToString(), dryRun ? L.T("プレビュー") : (warn ? L.T("完了（確認が必要な項目あり）") : L.T("完了")),
@@ -3032,12 +3036,17 @@ namespace FilesBackup
             }
 
             int ignoreCount = bundle.Ignore.Paths.Count + bundle.Ignore.Extensions.Count + bundle.Ignore.Patterns.Count + bundle.Ignore.FolderNames.Count;
+            int mirrorOnOverrides = bundle.Tasks.Count(t => t.MirrorMode == true);
+            int mirrorOffOverrides = bundle.Tasks.Count(t => t.MirrorMode == false);
+            string mirrorSummary = bundle.Options.MirrorMode
+                ? (mirrorOffOverrides > 0 ? L.F("有効（個別に無効: {0} 件）", mirrorOffOverrides) : L.T("有効"))
+                : (mirrorOnOverrides > 0 ? L.F("無効（個別に有効: {0} 件）", mirrorOnOverrides) : L.T("無効"));
             string summary =
                 L.T("次の設定で、現在の設定を上書きします。よろしいですか？\n\n") +
                 L.F("・バックアップ設定: {0} 件\n", bundle.Tasks.Count) +
                 L.F("・除外設定: {0} 件\n", ignoreCount) +
                 L.F("・スケジュール: {0}\n", bundle.Schedule == null ? L.T("含まれていません（現在の設定のまま）") : ScheduleSummary(bundle.Schedule)) +
-                L.F("・ミラーモード: {0}\n", bundle.Options.MirrorMode ? L.T("有効") : L.T("無効")) +
+                L.F("・ミラーモード: {0}\n", mirrorSummary) +
                 L.F("（エクスポート日時: {0:yyyy/MM/dd HH:mm}）", bundle.ExportedAt);
 
             if (MessageBox.Show(summary, L.T("インポート"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
