@@ -284,6 +284,18 @@
             d["ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"] = "The downloaded file is corrupted (hash mismatch).";
             d["更新ファイルに FilesBackup.exe が含まれていません。"] = "The update file does not contain FilesBackup.exe.";
             d["アップデートを開始します: {0} → {1}（{2}）"] = "Starting update: {0} → {1} ({2})";
+
+            // PostBackupPower
+            d["プレビュー実行のため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped for preview runs.";
+            d["エラーで終了したため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because the backup ended with an error.";
+            d["自動実行では完了後の電源操作は行いません。"] = "Post-backup power action does not run for automatic backups.";
+            d["バックアップが中止されたため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because the backup was cancelled.";
+            d["エラーが発生したため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because errors occurred.";
+            d["実行されたバックアップ設定が無いため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because no backup jobs ran.";
+            d["一部またはすべての設定が正常に完了しなかったため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because one or more jobs did not complete cleanly.";
+            d["スリープを開始できませんでした（エラーコード: {0}）"] = "Could not put the PC to sleep (error code: {0})";
+            d["シャットダウンの権限を有効にできませんでした（エラーコード: {0}）。PC のポリシー等で制限されている可能性があります。"] = "Could not enable the shutdown privilege (error code: {0}). It may be restricted by PC policy.";
+            d["シャットダウンを開始できませんでした（エラーコード: {0}）"] = "Could not start shutdown (error code: {0})";
         }
     }
 }

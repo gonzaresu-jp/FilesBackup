@@ -198,6 +198,44 @@ namespace FilesBackup.Services
             d["復元または暗号化アーカイブの作成中は、バックアップを開始できません。終わってから、もう一度お試しください。"] = "Can't start a backup while a restore or encrypted archive is in progress. Please try again when it finishes.";
             d["アプリの設定の保存に失敗しました（次回の起動では元の設定に戻ります）"] = "Failed to save the app settings (the previous settings will be used next time)";
             d["割り当てを読み込めませんでした: {0}"] = "Couldn't reload the drive mappings: {0}";
+
+            // 設定ごとの個別オプション（#74 提案1）
+            d["個別オプション"] = "Per-job options";
+            d["この設定だけ全体設定と違う動作にしたい項目を変更します（「全体設定に従う」の項目は全体設定を継承します）"] = "Override specific options for this job only (items set to \"Follow global setting\" inherit the global option)";
+            d["コピー元に無いファイルをコピー先から削除します"] = "Deletes files from the destination that no longer exist in the source";
+            d["上書き・削除する前のファイルを残します"] = "Keeps previous files before overwriting or deleting";
+            d["世代管理が有効なときに古い版を削除する日数"] = "Days before older versions are removed when versioning is enabled";
+            d["世代管理が有効なときのコピー先ごとの合計上限"] = "Total size limit per destination when versioning is enabled";
+            d["更新日時だけ新しく内容が同じファイルをスキップします"] = "Skips files that are newer but have identical contents";
+            d["すべて全体設定に戻す"] = "Reset all to global defaults";
+            d["オン"] = "On";
+            d["全体設定に従う（現在: {0}）"] = "Follow global setting (current: {0})";
+            d["個別に設定：オン"] = "Override: On";
+            d["個別に設定：オフ"] = "Override: Off";
+            d["個別に設定：{0} 日"] = "Override: {0} days";
+            d["個別に設定：{0}"] = "Override: {0}";
+            d["他の設定またはコピー元とフォルダが重なるため、ミラーモード（削除）は適用されません"] = "Mirror mode (deletion) will not apply because this destination overlaps with another job or its own source";
+
+            // 完了後の電源操作（#74 提案2）
+            d["完了後の動作"] = "After backup";
+            d["何もしない"] = "Do nothing";
+            d["完了後にスリープする"] = "Sleep when done";
+            d["完了後にシャットダウンする（未保存の作業が失われる恐れあり）"] = "Shut down when done (unsaved work may be lost)";
+            d["手動バックアップがエラーなく完了したときだけ実行します（エラー・中止・一部失敗時は実行しません。実行前に 30 秒の猶予があります）"] = "Runs only when a manual backup succeeds with no errors (skipped on errors, cancellation, or partial failures; includes a 30-second countdown)";
+            d["完了後の電源操作をキャンセルしました"] = "Cancelled the post-backup power action";
+            d["シャットダウン"] = "Shutdown";
+            d["スリープ"] = "Sleep";
+            d["バックアップ成功完了後の電源操作を実行します: {0}"] = "Executing post-backup power action after successful backup: {0}";
+            d["完了後の電源操作（{0}）に失敗しました"] = "Failed to execute post-backup power action ({0})";
+            d["完了後の電源操作を見送りました: {0}"] = "Skipped post-backup power action: {0}";
+            d["完了後のシャットダウン"] = "Shutdown after backup";
+            d["完了後のスリープ"] = "Sleep after backup";
+            d["コピー: {0:N0} 件（{1}） / スキップ: {2:N0} 件 / 所要時間: {3}"] = "Copied: {0:N0} ({1}) / Skipped: {2:N0} / Duration: {3}";
+            d["バックアップが完了しました。あと {0} 秒で PC をシャットダウンします。\nほかのアプリで保存していない作業は失われる恐れがあります。"] = "Backup completed. This PC will shut down in {0} seconds.\nUnsaved work in other apps may be lost.";
+            d["バックアップが完了しました。あと {0} 秒で PC をスリープします。"] = "Backup completed. This PC will go to sleep in {0} seconds.";
+            d["キャンセル"] = "Cancel";
+            d["今すぐシャットダウン"] = "Shut down now";
+            d["今すぐスリープ"] = "Sleep now";
         }
     }
 }
