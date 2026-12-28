@@ -57,6 +57,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 - **Preview**: copies nothing, but shows how many files and how much data would be copied or deleted, and the free space at the destination.
 - **Start backup**: the window stays usable while a backup runs, and you can **pause / resume / cancel** it.
   Progress shows files checked, files and data copied, the current file, and an estimate of the time left for the current job.
+- **After backup**: before starting or while a manual backup is running, you can choose to put the PC to sleep or shut it down when done. It only runs if every job completes with no errors (skipped on errors, cancellation or partial failures), after a 30-second cancellable countdown (shutting down may lose unsaved work in other apps). Skipped unreadable folders are not counted as errors (if there are notices, the countdown indicates so and cancelling opens the full result). On some Modern Standby PCs, sleep may fail with an error.
 - The last run, copied files, errors and the next scheduled run are visible at a glance.
 - **Mirror mode**: deletes files from the destination that no longer exist in the source (with the safeguards described below).
 - **Parallel copies**: "Auto" decides from the drive types of the source and destination (1 for HDDs, 4 for SSDs and NAS).
@@ -64,7 +65,9 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Editing a job](docs/task.png)
 
-- Select a job in the list to change its source or destination, reorder it or delete it.
+- Select a job in the list to enable or disable it, change its source or destination, reorder or delete it, or run/preview only that job. Disabled jobs are skipped in full runs, pre-checks, and scheduled runs.
+- You can drag and drop folders from Explorer into the source and destination fields, and destination free/total space is shown asynchronously (also summarized on the Overview page).
+- **Per-job options**: override mirror mode, versioning (on/off, retention days, size limit) and hash comparison for an individual job. Any unset option inherits the global setting. When multiple jobs share the same destination with different retention periods or size limits, the most permissive setting (longest retention / largest or unlimited size limit) is applied and flagged in Pre-check and the job editor (jobs with per-job versioning turned off are excluded; shared destinations are matched by resolved paths, so matches through junctions or symbolic links, different server aliases or IP addresses for the same share, and `subst` drives are not detected as the same destination).
 - Dangerous settings (such as a destination inside the source) and missing sources are flagged right away.
 
 ### Schedule
@@ -94,6 +97,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 | Wildcard | `**/Cache/**`, `F:\work\*.bak`, `*.tar.gz` | `*` matches within one path segment, `**` spans folders, `?` matches one character. A pattern without a separator (`\`) matches by name in any folder |
 | Folder name | `.git`, `node_modules` | Folders with that name, wherever they are |
 
+- You can drag and drop files and folders from Explorer onto the exclusions list to add them.
 - **Common presets** (Dev projects, Temp & cache, Logs & dumps) let you add typical exclusion rules at once without duplicates.
 - **Test a path**: enter any file or folder path to immediately see whether it is excluded and which rule matches, including unsaved edits.
 - Unsaved changes to Exclusions or Schedule display an unsaved banner and sidebar indicator, and prompt to save before starting a backup or preview.
@@ -107,7 +111,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 - Lists each run's date and time, type (scheduled / manual), duration, copied / skipped / deleted / error counts, amount copied and status.
   Filter in the second column by scheduled / manual or completed / needs attention / cancelled.
-- Double-click a row to see the results and errors for each job.
+- Double-click a row to see the results and errors for each job. From both the manual result and history detail dialogs, you can copy the full text, open that day's log file, and add errored folders to your exclusions (runs with many errors also show a per-folder and per-type summary at the top).
 - Files whose names can't be used on a NAS or similar (names too long, invalid characters) are counted separately from other errors.
 - Logs (`Logs\backup_YYYY-MM-DD.log` in the data folder; see "Settings files") are deleted automatically after 30 days.
   When many errors share the same cause, only the first 200 are logged in detail (all of them are counted).
@@ -284,7 +288,18 @@ Settings → Export settings saves all settings to a single JSON file.
   "ExportedAt": "2026-11-26T22:00:00+09:00",
   "AppVersion": "2.0.0.0",
   "Tasks": [                                // Run from top to bottom
-    { "Source": "E:\\", "Destination": "Z:\\", "Archive": false }   // Archive = also save as an encrypted ZIP
+    {
+      "Source": "E:\\",
+      "Destination": "Z:\\",
+      "Archive": false,                     // Also save as an encrypted ZIP
+      "Enabled": true                       // Enabled (defaults to true)
+      // Optional per-job overrides (omit to inherit the global setting):
+      // "MirrorMode": true,
+      // "KeepVersions": true,
+      // "VersionRetentionDays": 30,
+      // "MaxVersionBytes": 0,              // 0 = no limit
+      // "CompareByHash": false
+    }
   ],
   "Ignore": {
     "Paths": ["F:\\steam"],                 // Absolute paths

@@ -498,7 +498,7 @@ namespace FilesBackup.Services
             if (configSavedAt > scheduled.Value)
                 return null;
 
-            bool ran = history.Any(h => !h.Cancelled && h.Timestamp >= scheduled.Value.AddMinutes(-5));
+            bool ran = history.Any(h => !h.Cancelled && !h.SingleTask && h.Timestamp >= scheduled.Value.AddMinutes(-5));
             return ran ? null : scheduled;
         }
     }

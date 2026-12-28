@@ -32,15 +32,22 @@ namespace FilesBackup.Services
             return config.AlertOnFileErrors && run.Errors > 0;
         }
 
+        /// <summary>すべての設定が無効スキップだった回か（実行対象が1件も無かったため成功に数えない）</summary>
+        public static bool IsAllDisabledSkip(BackupResult run) =>
+            run.Errors == 0 &&
+            run.TaskResults.Count > 0 &&
+            run.TaskResults.All(t => t.Status == BackupManager.DisabledSkipStatus);
+
         public static Health Evaluate(IReadOnlyList<BackupResult> history, AlertConfig config, DateTime now)
         {
-            var runs = history.Where(h => !h.Cancelled).OrderBy(h => h.Timestamp).ToList();
+            // 単体実行は別設定の失敗や全体の最終成功を上書きしないよう、全体実行のみを対象にする
+            var runs = history.Where(h => !h.Cancelled && !h.SingleTask).OrderBy(h => h.Timestamp).ToList();
             if (runs.Count == 0)
                 return new Health(Level.Ok, L.T("まだ実行していません"), "", null, null, false);
 
             var latest = runs[^1];
             bool latestFailed = IsFailed(latest, config);
-            DateTime? lastSuccess = runs.LastOrDefault(r => !IsFailed(r, config))?.Timestamp;
+            DateTime? lastSuccess = runs.LastOrDefault(r => !IsFailed(r, config) && !IsAllDisabledSkip(r))?.Timestamp;
 
             if (config.StaleAfterDays > 0)
             {

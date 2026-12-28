@@ -128,6 +128,25 @@ internal static partial class Program
             ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
             ("Store 版：共有設定には保存しない", StoreSharedConfigReadOnly),
             ("以前の版のタスク：別の実行ファイルなら残ることを警告する", LegacyTaskOfOtherExecutable),
+            ("#74 設定ごとの個別オプション：継承・上書き・部分上書きの解決", TaskOptionsResolution),
+            ("#74 設定ごとの個別オプション：旧設定 JSON 互換と保存往復", TaskOptionsJsonCompatibility),
+            ("#74 設定ごとの個別オプション：バックアップ実行への反映と安全策", TaskOptionsEngineExecution),
+            ("#74 設定ごとの個別オプション：共有コピー先の世代保持・容量上限（B1 回帰）", TaskOptionsSharedDestinationVersions),
+            ("#74 完了後の電源操作：実行可否判定と安全策", PostBackupPowerDecision),
+            ("#70 設定の有効/無効：旧 JSON 互換・絞り込み・インデックス追従", TaskEnabledLegacyJsonAndSelection),
+            ("#70 無効な設定の全体実行・事前チェック・自動実行スキップ", TaskDisabledSkippedInFullAndAutoRun),
+            ("#70 単体実行・単体プレビューとミラー保護", TaskSingleExecutionAndPreview),
+            ("#76 単体実行・全設定無効の通知/取りこぼし/履歴状態/アーカイブ条件", TaskAlertsMissedRunHistoryAndArchive),
+            ("#75 ドラッグ＆ドロップの受け付け判定（フォルダ・ファイル・存在しないパス）", DropPathAcceptancePolicy),
+            ("#75 コピー先の空き容量・総容量の非同期取得・タイムアウト・整形", DestinationSpaceProbeAndFormat),
+            ("実行中進捗の共有と中止要求", BackupStatusSharingAndCancel),
+            ("進捗通知のタスク番号とフェーズ", ProgressTaskIndexAndErrors),
+            ("コピー先のアクセス拒否の分類と案内", DestinationAccessDeniedClassificationAndHint),
+            ("#73 履歴詳細・結果：該当日ログのパス解決", ResultDetailLogPathResolution),
+            ("#73 履歴詳細・結果：エラー集計（件数順・同数時の安定性・大量件数）", ResultDetailErrorAggregation),
+            ("#73 履歴詳細・結果：除外フォルダ追加の判定と二重追加防止", ResultDetailExclusionAddition),
+            ("#73 回帰(B1)：コピー元自体・設定単位エラーを除外候補にしない", ResultDetailB1SourceExclusionSafety),
+            ("#73 回帰(B2/NB2)：括弧・ハイフン含むパス抽出と途中切断分類", ResultDetailB2PathDelimiters),
             ("#71 未保存変更の実行前確認（タスク・除外・スケジュール）", UnsavedRunGuard),
             ("#71 除外設定の定番プリセットと重複排除", IgnorePresetsApplyAndDedup),
             ("#71 除外マッチャーのパス一致テスト（本番と共通ロジック）", IgnoreMatcherTestPath),
@@ -2501,6 +2520,9 @@ internal static partial class Program
         {
             object value = prop.PropertyType == typeof(string) ? "x"
                 : prop.PropertyType == typeof(bool) ? true
+                : prop.PropertyType == typeof(bool?) ? (object)true
+                : prop.PropertyType == typeof(int?) ? (object)14
+                : prop.PropertyType == typeof(long?) ? (object)(10L << 30)
                 : prop.PropertyType == typeof(TimeSpan?) ? (object)time
                 : throw new NotSupportedException($"BackupTask.{prop.Name} の型（{prop.PropertyType.Name}）のテストを追加してください");
             prop.SetValue(src, value);

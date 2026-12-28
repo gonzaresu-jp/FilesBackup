@@ -41,8 +41,14 @@ namespace FilesBackup.Services
         }
 
         /// <summary>日付が変わっても当日のファイルへ書く</summary>
-        public static string GetLogPath() =>
-            Path.Combine(AppPaths.LogDir, $"backup_{DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log");
+        public static string GetLogPath() => GetLogPath(AppPaths.LogDir, DateTime.Now);
+
+        /// <summary>指定した日付のログファイルのパスを返す</summary>
+        public static string GetLogPath(DateTime date) => GetLogPath(AppPaths.LogDir, date);
+
+        /// <summary>指定したログフォルダと日付からログファイルのパスを組み立てる</summary>
+        public static string GetLogPath(string logDir, DateTime date) =>
+            Path.Combine(logDir, $"backup_{date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.log");
 
         private static void Write(string level, string message)
         {
@@ -187,6 +193,8 @@ namespace FilesBackup.Services
                 {
                     if (h.ErrorMessages.Count > MaxErrorMessagesPerEntry)
                         h.ErrorMessages = h.ErrorMessages.Take(MaxErrorMessagesPerEntry).ToList();
+                    if (h.ErrorDetails is { Count: > MaxErrorMessagesPerEntry })
+                        h.ErrorDetails = h.ErrorDetails.Take(MaxErrorMessagesPerEntry).ToList();
                 }
 
                 string json = JsonSerializer.Serialize(history, HistoryJsonOptions);

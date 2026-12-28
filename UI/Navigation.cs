@@ -132,6 +132,7 @@ namespace FilesBackup.UI
         public string Text { get; init; } = "";
         public string Count { get; init; } = "";
         public Color? GlyphColor { get; init; }
+        public Color? TextColor { get; init; }
         public Color? CountColor { get; init; }
         public string Tooltip { get; init; } = "";
 
@@ -312,7 +313,7 @@ namespace FilesBackup.UI
                 Theme.FillRound(g, Theme.SideHover, row, Sf(10));
 
             bool add = entry.Kind == SideEntryKind.Add;
-            Color textColor = add ? Theme.TextMuted : Theme.Text;
+            Color textColor = entry.TextColor ?? (add ? Theme.TextMuted : Theme.Text);
             Color glyphColor = entry.GlyphColor ?? (add ? Theme.TextMuted : Theme.Text);
 
             int iconX = r.X + S(18);

@@ -326,6 +326,7 @@ namespace FilesBackup.UI
         public const string Folder = "";
         public const string OpenFile = "";
         public const string Document = "";
+        public const string Copy = "";
         public const string Warning = "";
         public const string Error = "";
         public const string Completed = "";
