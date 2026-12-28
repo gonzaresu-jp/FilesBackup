@@ -128,6 +128,11 @@ internal static partial class Program
             ("Store 版：管理者運用モードが有効な環境", StoreLeavesMachineMode),
             ("Store 版：共有設定には保存しない", StoreSharedConfigReadOnly),
             ("以前の版のタスク：別の実行ファイルなら残ることを警告する", LegacyTaskOfOtherExecutable),
+            ("#74 設定ごとの個別オプション：継承・上書き・部分上書きの解決", TaskOptionsResolution),
+            ("#74 設定ごとの個別オプション：旧設定 JSON 互換と保存往復", TaskOptionsJsonCompatibility),
+            ("#74 設定ごとの個別オプション：バックアップ実行への反映と安全策", TaskOptionsEngineExecution),
+            ("#74 設定ごとの個別オプション：共有コピー先の世代保持・容量上限（B1 回帰）", TaskOptionsSharedDestinationVersions),
+            ("#74 完了後の電源操作：実行可否判定と安全策", PostBackupPowerDecision),
             ("#70 設定の有効/無効：旧 JSON 互換・絞り込み・インデックス追従", TaskEnabledLegacyJsonAndSelection),
             ("#70 無効な設定の全体実行・事前チェック・自動実行スキップ", TaskDisabledSkippedInFullAndAutoRun),
             ("#70 単体実行・単体プレビューとミラー保護", TaskSingleExecutionAndPreview),
@@ -2505,6 +2510,9 @@ internal static partial class Program
         {
             object value = prop.PropertyType == typeof(string) ? "x"
                 : prop.PropertyType == typeof(bool) ? true
+                : prop.PropertyType == typeof(bool?) ? (object)true
+                : prop.PropertyType == typeof(int?) ? (object)14
+                : prop.PropertyType == typeof(long?) ? (object)(10L << 30)
                 : prop.PropertyType == typeof(TimeSpan?) ? (object)time
                 : throw new NotSupportedException($"BackupTask.{prop.Name} の型（{prop.PropertyType.Name}）のテストを追加してください");
             prop.SetValue(src, value);

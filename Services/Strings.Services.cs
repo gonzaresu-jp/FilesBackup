@@ -78,6 +78,9 @@
             d["コピー先に接続できません（実行時は延期します）: {0}（{1}）"] = "Cannot connect to the destination (will be postponed): {0} ({1})";
             d["コピー先に書き込めません: {0}（{1}）"] = "Cannot write to the destination: {0} ({1})";
             d["ミラーモードを適用しません（{0}）"] = "Mirror mode will not be applied ({0})";
+            d["同じコピー先（{0}）を使う設定の間で前の版の保持期間が異なるため、最も長い {1} 日を適用します"] = "Jobs sharing the same destination ({0}) have different version retention periods, so the longest period ({1} days) will be used";
+            d["同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、上限なしを適用します"] = "Jobs sharing the same destination ({0}) have different version size limits, so no limit will be applied";
+            d["同じコピー先（{0}）を使う設定の間で前の版の容量の上限が異なるため、最も大きい上限（{1}）を適用します"] = "Jobs sharing the same destination ({0}) have different version size limits, so the largest limit ({1}) will be used";
             d["フォルダがありません"] = "The folder does not exist";
 
             // BackupManager: run
@@ -288,6 +291,18 @@
             d["ダウンロードしたファイルが壊れています（ハッシュが一致しません）。"] = "The downloaded file is corrupted (hash mismatch).";
             d["更新ファイルに FilesBackup.exe が含まれていません。"] = "The update file does not contain FilesBackup.exe.";
             d["アップデートを開始します: {0} → {1}（{2}）"] = "Starting update: {0} → {1} ({2})";
+
+            // PostBackupPower
+            d["プレビュー実行のため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped for preview runs.";
+            d["エラーで終了したため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because the backup ended with an error.";
+            d["自動実行では完了後の電源操作は行いません。"] = "Post-backup power action does not run for automatic backups.";
+            d["バックアップが中止されたため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because the backup was cancelled.";
+            d["エラーが発生したため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because errors occurred.";
+            d["実行されたバックアップ設定が無いため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because no backup jobs ran.";
+            d["一部またはすべての設定が正常に完了しなかったため、完了後の電源操作は行いません。"] = "Post-backup power action is skipped because one or more jobs did not complete cleanly.";
+            d["スリープを開始できませんでした（エラーコード: {0}）"] = "Could not put the PC to sleep (error code: {0})";
+            d["シャットダウンの権限を有効にできませんでした（エラーコード: {0}）。PC のポリシー等で制限されている可能性があります。"] = "Could not enable the shutdown privilege (error code: {0}). It may be restricted by PC policy.";
+            d["シャットダウンを開始できませんでした（エラーコード: {0}）"] = "Could not start shutdown (error code: {0})";
 
             // #70 設定ごとの有効/無効切替と単体実行
             d["有効なバックアップ設定がありません（すべて無効です）。"] = "No enabled backup entries (all entries are disabled).";

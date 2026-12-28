@@ -1,4 +1,6 @@
-﻿namespace FilesBackup.Models
+﻿using System.Text.Json.Serialization;
+
+namespace FilesBackup.Models
 {
     public class BackupTask
     {
@@ -13,6 +15,26 @@
 
         /// <summary>この設定を実行するか（false のときは全体実行・事前チェック・自動実行でスキップ）</summary>
         public bool Enabled { get; set; } = true;
+
+        /// <summary>この設定のミラーモード個別上書き（null なら全体設定を継承）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? MirrorMode { get; set; }
+
+        /// <summary>この設定の世代管理（前の版を残す）個別上書き（null なら全体設定を継承）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? KeepVersions { get; set; }
+
+        /// <summary>この設定の世代保持日数の個別上書き（null なら全体設定を継承）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? VersionRetentionDays { get; set; }
+
+        /// <summary>この設定の世代容量上限（バイト、0 は上限なし）の個別上書き（null なら全体設定を継承）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? MaxVersionBytes { get; set; }
+
+        /// <summary>この設定のハッシュ比較の個別上書き（null なら全体設定を継承）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? CompareByHash { get; set; }
 
         /// <summary>
         /// 同じ内容の複製を作る。項目を増やしたときに保存処理で取りこぼさないよう、

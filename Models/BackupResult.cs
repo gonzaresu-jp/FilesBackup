@@ -70,5 +70,9 @@ namespace FilesBackup.Models
 
         /// <summary>前の版が今回と同じだけ増えると、次回は保存先の空きが足りなくなる恐れがある（理由は Message）</summary>
         public bool LowSpaceWarning { get; set; }
+
+        /// <summary>読み取れないフォルダ・使用中ファイル・上限超過など、利用者の確認が必要な事項がある（通常の版保存や定期検証一致は含めない）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool HasAttentionNotice { get; set; }
     }
 }

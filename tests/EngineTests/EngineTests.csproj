@@ -32,6 +32,7 @@
     <Compile Include="Program.NetworkMapping.cs" />
     <Compile Include="Program.LockCompat.cs" />
     <Compile Include="Program.StoreEdition.cs" />
+    <Compile Include="Program.TaskOptionsAndPower.cs" />
     <Compile Include="Program.TaskEnableAndSingleRun.cs" />
     <Compile Include="Program.DropAndDiskSpace.cs" />
     <Compile Include="Program.ProgressAndPermission.cs" />
