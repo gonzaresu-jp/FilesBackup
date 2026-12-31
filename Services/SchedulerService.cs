@@ -132,7 +132,7 @@ namespace FilesBackup.Services
             void Delete(string name);
         }
 
-        private sealed class WindowsTaskRegistry(TaskService ts) : ITaskRegistry
+        internal sealed class WindowsTaskRegistry(TaskService ts) : ITaskRegistry
         {
             public List<string> FindScheduleTasks(string baseName) => ts.RootFolder.Tasks.Select(t => t.Name)
                 .Where(name => ScheduleIdFromTaskName(baseName, name) != null).ToList();
@@ -140,7 +140,14 @@ namespace FilesBackup.Services
             public bool IsOwn(string name) => ts.FindTask(name) is { } task && IsTaskOwnedByCurrentUser(task, out _);
             public string? ReadXml(string name) => ts.FindTask(name)?.Xml;
             public void Register(string name, TaskDefinition definition) => ts.RootFolder.RegisterTaskDefinition(name, definition);
-            public void RegisterXml(string name, string xml) => ts.RootFolder.RegisterTask(name, xml);
+            public void RegisterXml(string name, string xml)
+            {
+                // RootFolder.RegisterTask(name, xml) は、省略時のログオンの種類（S4U）で XML の指定を上書きする。
+                // 標準権限では登録できず、登録できても NAS への接続や通知ができなくなるので、定義として読み込んで元の指定のまま登録する
+                using var definition = ts.NewTask();
+                definition.XmlText = xml;
+                ts.RootFolder.RegisterTaskDefinition(name, definition);
+            }
             public void Delete(string name) => ts.RootFolder.DeleteTask(name, exceptionOnNotExists: false);
         }
 
@@ -207,6 +214,9 @@ namespace FilesBackup.Services
         internal static TaskDefinition BuildDefinition(TaskService ts, ScheduleConfig config, string exePath, ScheduleEntry? entry = null)
         {
             entry ??= ScheduleEntries.Of(config)[0];
+            // 識別子はタスクの名前と起動の引数にそのまま入る。読み込み時に直しているが、直していない値では登録しない
+            if (!ScheduleEntries.IsValidId(entry.Id))
+                throw new InvalidOperationException(L.F("スケジュール設定内容が不完全です: {0}", "Id"));
             if (ScheduleEntries.FindError(entry) is string error)
                 throw new InvalidOperationException(L.F("スケジュール設定内容が不完全です: {0}", error));
 

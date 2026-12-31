@@ -925,6 +925,27 @@ internal static partial class Program
             SchedulerService.Register(onStart, exe, taskName: name);   // 自分のタスクの上書きは確認なしで通る
             Check(SchedulerService.GetStatus(name).Exists, "自分が登録したタスクは、そのまま上書きできる");
 
+            // 登録に失敗したときに元へ戻す処理（RegisterXml）で、ログオンの種類とトリガーが変わらない
+            using (var ts = new TaskService())
+            {
+                var registry = new SchedulerService.WindowsTaskRegistry(ts);
+                string original = registry.ReadXml(name)!;
+                bool Restored()
+                {
+                    using var task = ts.FindTask(name);
+                    return task != null && task.Xml == original && task.Definition.Principal.LogonType == TaskLogonType.InteractiveToken &&
+                           task.Definition.Triggers.Count == 1 && task.Definition.Triggers[0] is LogonTrigger;
+                }
+                registry.Delete(name);
+                registry.RegisterXml(name, original);
+                Check(Restored(), "削除したタスクを元に戻しても、InteractiveToken・サインイン時のトリガーを含む定義が変わらない");
+
+                SchedulerService.Register(new ScheduleConfig { Frequency = "毎日", Time = new TimeSpan(3, 0, 0), RunWithHighestPrivileges = false }, exe, taskName: name);
+                Check(registry.ReadXml(name) != original, "元に戻す前は、別の内容で上書きされている");
+                registry.RegisterXml(name, original);
+                Check(Restored(), "上書きしたタスクも、元の定義に戻せる");
+            }
+
             Check(SchedulerService.Unregister(name), "解除するとタスクを削除する");
             Check(!SchedulerService.GetStatus(name).Exists, "解除後は未登録になる");
             Check(!SchedulerService.Unregister(name), "未登録のときの解除は何もしない（false）");

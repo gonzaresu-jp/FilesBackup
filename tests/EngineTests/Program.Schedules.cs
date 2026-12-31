@@ -391,6 +391,13 @@ internal static partial class Program
               SchedulerService.ScheduleIdFromTaskName(name, SchedulerService.LegacyTaskName) == null,
             "タスクの名前とスケジュールの対応（SID が似た別のユーザーのタスクを含めない）");
 
+        foreach (string badId in new[] { "", "a b", "A_1" })
+        {
+            bool rejected = false;
+            try { Defs(Schedules(Entry(badId, "毎日", "03:00:00"))); } catch (InvalidOperationException) { rejected = true; }
+            Check(rejected, $"タスクの名前と引数に使えない識別子（\"{badId}\"）のスケジュールは登録しない");
+        }
+
         // 以前の版のタスクが1つある状態から、2つに増やす
         var reg = new FakeTaskRegistry { Tasks = { [name] = "<old/>", ["Unrelated"] = "<u/>", [name + "9"] = "<other user/>" } };
         var nas = Entry("nas1", "毎週", "22:00:00");
