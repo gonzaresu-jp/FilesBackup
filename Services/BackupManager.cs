@@ -515,10 +515,13 @@ namespace FilesBackup.Services
         /// <summary>実行前の検証（コピー元の有無、書き込み可否、ドライブの有無、ミラーの安全性など）</summary>
         public ValidationReport Validate() => Validate(targetTaskIndex: null);
 
-        /// <summary>実行前の検証。targetTaskIndex を指定するとその設定だけ、null のときは有効な設定だけを対象にする</summary>
-        public ValidationReport Validate(int? targetTaskIndex)
+        /// <summary>
+        /// 実行前の検証。targetTaskIndex を指定するとその設定だけ、null のときは有効な設定だけを対象にする。
+        /// scope を指定すると、さらにスケジュールの対象の設定だけに絞る
+        /// </summary>
+        public ValidationReport Validate(int? targetTaskIndex, BackupScope? scope = null)
         {
-            var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex);
+            var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex, scope?.TaskIds);
             var activeTasks = selection.Targets.Select(x => x.Task).ToList();
             var errors = FindConfigErrors(activeTasks);
             var warnings = new List<string>();
@@ -612,19 +615,25 @@ namespace FilesBackup.Services
         /// すべてのタスクを順に実行する。
         /// dryRun = true のときはコピー・削除を行わず、件数だけ数える（履歴には残さない）。
         /// 中止された場合は例外ではなく Cancelled = true の結果を返す。
+        /// scope を指定すると、スケジュールの対象の設定だけを実行する。Tasks には、対象外の設定も含めて渡すこと
+        /// （ミラーモードの削除の安全策と、共有コピー先の世代の保持期間は、すべての設定の重なりから決めるため）。
         /// </summary>
         public BackupResult ExecuteAllWithResult(
             CancellationToken ct = default,
             IProgress<BackupProgress>? progress = null,
             bool dryRun = false,
             string trigger = "manual",
-            int? targetTaskIndex = null)
+            int? targetTaskIndex = null,
+            BackupScope? scope = null)
         {
             var result = new BackupResult
             {
                 Timestamp = DateTime.Now,
                 Trigger = trigger,
                 SingleTask = targetTaskIndex != null,
+                ScheduleIds = scope?.ScheduleIds.ToList(),
+                ScheduleName = scope?.Name,
+                Partial = scope?.TaskIds != null,
             };
             var sw = Stopwatch.StartNew();
             _errorMessages.Clear();
@@ -635,6 +644,7 @@ namespace FilesBackup.Services
             string label = dryRun ? L.T("プレビュー") : L.T("バックアップ");
             Logger.CleanOldLogs();
             Logger.Info(L.F("=== {0}開始 ===", label));
+            if (scope != null) Logger.Info(L.F("スケジュール: {0}", scope.Name));
 
             // 割り当てが見えているネットワークドライブを覚えておく（管理者権限のタスクで UNC パスに読み替えるため）
             NetworkPaths.Remember();
@@ -665,7 +675,7 @@ namespace FilesBackup.Services
                 if (_limiter != null)
                     Logger.Info(L.F("コピーの速さを {0}/秒 までに抑えます", FormatBytes(Options.MaxBytesPerSecond)));
 
-                var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex);
+                var selection = BackupTaskSelection.Select(Tasks, targetTaskIndex, scope?.TaskIds);
                 var targetIndices = selection.Targets.Select(x => x.Index).ToHashSet();
                 var skippedDisabled = selection.SkippedDisabled.Select(x => x.Index).ToHashSet();
 
@@ -723,7 +733,7 @@ namespace FilesBackup.Services
 
                 // ---- 暗号化アーカイブ（間隔が来たものだけ。単体実行では作らない）----
                 if (!dryRun && !result.Cancelled && targetTaskIndex == null && Archive is { Enabled: true } archive)
-                    RunArchives(archive, result, progress, ct);
+                    RunArchives(archive, result, progress, ct, taskIds: scope?.TaskIds);
             }
             finally
             {
@@ -773,10 +783,12 @@ namespace FilesBackup.Services
         }
 
         private void RunArchives(ArchiveConfig archive, BackupResult result, IProgress<BackupProgress>? progress, CancellationToken ct,
-                                 bool force = false, List<ArchiveService.ArchiveOutcome>? outcomes = null)
+                                 bool force = false, List<ArchiveService.ArchiveOutcome>? outcomes = null,
+                                 IReadOnlySet<string>? taskIds = null)
         {
-            // 同じコピー元（大文字・小文字や末尾の区切りだけが違うものを含む）は1回だけ作る（無効な設定は対象外）
-            var targets = Tasks.Where(t => t.Enabled && t.Archive && !string.IsNullOrWhiteSpace(t.Source))
+            // 同じコピー元（大文字・小文字や末尾の区切りだけが違うものを含む）は1回だけ作る（無効な設定・スケジュールの対象外の設定は除く）
+            var targets = Tasks.Where(t => t.Enabled && t.Archive && !string.IsNullOrWhiteSpace(t.Source) &&
+                                           (taskIds == null || t.Id != null && taskIds.Contains(t.Id)))
                                .GroupBy(t => ArchiveService.SourceKey(t.Source), StringComparer.Ordinal).Select(g => g.First()).ToList();
             if (targets.Count == 0) return;
 

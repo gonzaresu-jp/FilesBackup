@@ -16,8 +16,9 @@ namespace FilesBackup.Services
         /// 対象設定を絞り込む。
         /// <paramref name="targetIndex"/> が null のときは全体実行（Enabled == true を対象、false を SkippedDisabled に分類）。
         /// <paramref name="targetIndex"/> が指定されているときは単体実行（無効な設定でも明示指定として対象に含め、他の設定は対象外）。
+        /// <paramref name="taskIds"/> が指定されているときは、全体実行をその設定だけに絞る（スケジュールの対象。無効な設定は全体実行と同じくスキップ）。
         /// </summary>
-        public static TaskSelectionPlan Select(IReadOnlyList<BackupTask> tasks, int? targetIndex = null)
+        public static TaskSelectionPlan Select(IReadOnlyList<BackupTask> tasks, int? targetIndex = null, IReadOnlySet<string>? taskIds = null)
         {
             ArgumentNullException.ThrowIfNull(tasks);
 
@@ -39,6 +40,7 @@ namespace FilesBackup.Services
             {
                 var task = tasks[i];
                 if (task == null) continue;
+                if (taskIds != null && (task.Id == null || !taskIds.Contains(task.Id))) continue;
                 if (task.Enabled) targets.Add((i, task));
                 else skipped.Add((i, task));
             }

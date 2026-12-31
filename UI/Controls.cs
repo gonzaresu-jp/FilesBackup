@@ -473,6 +473,83 @@ namespace FilesBackup.UI
         }
     }
 
+    // ================= 日付の選択（毎月） =================
+
+    /// <summary>1～31 日と「月末」を選ぶ（毎月のスケジュール）</summary>
+    public class MonthDayChips : PaintedControl
+    {
+        private const int Columns = 11;
+        private const int Last = 32;   // 「月末」。31 日の後ろに、2つ分の幅で置く
+        private readonly HashSet<int> _selected = new();
+        private int _hover;
+
+        public event EventHandler? SelectionChanged;
+
+        public MonthDayChips()
+        {
+            Cursor = Cursors.Hand;
+        }
+
+        public IEnumerable<int> SelectedDays => _selected.Where(d => d != Last).Order();
+        public bool LastDaySelected => _selected.Contains(Last);
+
+        public void SetSelected(IEnumerable<int> days, bool lastDay)
+        {
+            _selected.Clear();
+            foreach (int d in days) if (d is >= 1 and <= 31) _selected.Add(d);
+            if (lastDay) _selected.Add(Last);
+            Invalidate();
+        }
+
+        /// <summary>すべての日が入る大きさ</summary>
+        public Size PreferredChipsSize => new(ChipRect(Columns).Right + S(2), ChipRect(Last).Bottom + S(2));
+
+        private Rectangle ChipRect(int day)
+        {
+            int size = S(34), step = size + S(6);
+            int row = (day - 1) / Columns, column = (day - 1) % Columns;
+            return new Rectangle(column * step, row * step, day == Last ? size + step : size, size);
+        }
+
+        private int HitTest(Point p) => Enumerable.Range(1, Last).FirstOrDefault(d => ChipRect(d).Contains(p));
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hit = HitTest(e.Location);
+            if (hit != _hover) { _hover = hit; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { _hover = 0; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            int day = e.Button == MouseButtons.Left ? HitTest(e.Location) : 0;
+            if (day > 0)
+            {
+                if (!_selected.Remove(day)) _selected.Add(day);
+                Invalidate();
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
+            }
+            base.OnMouseClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(ParentBack);
+            for (int day = 1; day <= Last; day++)
+            {
+                var r = ChipRect(day);
+                bool on = _selected.Contains(day);
+                Color fill = on ? Theme.Accent : (_hover == day ? Theme.ButtonHover : Theme.ButtonBg);
+                Theme.FillRound(g, fill, new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), r.Height / 2f, on ? Theme.Accent : Theme.ButtonBorder);
+                TextRenderer.DrawText(g, day == Last ? FilesBackup.Services.L.T("月末") : day.ToString(), Theme.Body, r, on ? Color.White : Theme.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+        }
+    }
+
     // ================= 数値のタイル =================
 
     public class StatTile : PaintedControl

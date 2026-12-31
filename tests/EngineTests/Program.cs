@@ -153,6 +153,16 @@ internal static partial class Program
             ("#71 除外マッチャー回帰：ミラー保護・世代フォルダコピー元・ドライブ直下テスト", IgnoreMatcherRegressions),
             ("#72 復元画面のフィルタ・ソート純粋関数", RestoreFilterAndSortPure),
             ("#72 復元画面の配下検索・上限・キャンセル・世代変更ファイル一覧", RestoreSearchAndVersionFlat),
+            ("#74 複数スケジュール：以前の設定の移行（同じ時刻・対象・タスク名）", ScheduleLegacyMigration),
+            ("#74 複数スケジュール：以前の版が登録したタスクは全設定を実行する", ScheduleLegacyTaskRunsEverything),
+            ("#74 複数スケジュール：複数時刻・毎週・毎月のトリガーと検証", ScheduleTriggersAndValidation),
+            ("#74 複数スケジュール：自動実行の対象の設定", ScheduleTargetSelection),
+            ("#74 複数スケジュール：設定とスケジュールの識別子", ScheduleTaskIdentifiers),
+            ("#74 複数スケジュール：登録・削除・失敗時の復旧", ScheduleRegistrationPlan),
+            ("#74 複数スケジュール：取りこぼし判定と履歴の保持", ScheduleMissedRunsAndHistory),
+            ("#74 複数スケジュール：失敗と停止の判定", ScheduleHealthPerSchedule),
+            ("#74 複数スケジュール：同時刻の起動は順番に実行する", ScheduleWaitsForRunningBackup),
+            ("#74 複数スケジュール：インポート/エクスポートの互換", ScheduleBundleCompatibility),
         };
 
         foreach (var (name, body) in tests)
@@ -669,6 +679,7 @@ internal static partial class Program
     {
         Logger.SaveHistory(new List<BackupResult>());
         ConfigStore.SaveAlert(config);
+        File.Delete(AppPaths.ScheduleConfigPath);   // 予定の間隔も判定に使うので、ほかのテストが残した設定を読まないようにする
         string state = AppPaths.AlertStatePath;
         if (Directory.Exists(state)) Directory.Delete(state, true);
         if (File.Exists(state)) File.Delete(state);

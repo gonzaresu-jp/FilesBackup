@@ -77,7 +77,6 @@ namespace FilesBackup.Services
             d["スケジュール"] = "Schedule";
             d["Windows のタスク スケジューラに登録して、自動でバックアップします"] = "Registers with Windows Task Scheduler to back up automatically";
             d["実行のタイミング"] = "When to run";
-            d["実行頻度は左の一覧で選びます"] = "Choose how often in the list on the left";
             d["時刻"] = "Time";
             d["曜日"] = "Days";
             d["実行の条件"] = "Conditions";
@@ -93,7 +92,6 @@ namespace FilesBackup.Services
             d["毎週、選んだ曜日に実行します"] = "Runs every week on the selected days";
             d["サインイン時に実行します"] = "Runs when you sign in";
             d["毎日、決まった時刻に実行します"] = "Runs every day at a set time";
-            d["曜日を1つ以上選んでください。"] = "Select at least one day.";
             d["入力エラー"] = "Invalid input";
             d["スケジュールを保存し、タスクに登録しました。"] = "The schedule was saved and registered as a task.";
             d["設定は保存しました。管理者としてアプリを再起動しますか？\n再起動後に「スケジュールを保存」をもう一度押してください。"] = "Your settings were saved. Restart the app as administrator?\nAfter restarting, click \"Save schedule\" again.";

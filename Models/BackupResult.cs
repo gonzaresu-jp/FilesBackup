@@ -30,6 +30,18 @@ namespace FilesBackup.Models
         /// <summary>1つの設定だけを指定した単体実行か（旧バージョンの履歴では false）</summary>
         public bool SingleTask { get; set; }
 
+        /// <summary>実行したスケジュールの識別子（スケジュールを指定しない実行・旧バージョンの履歴では null）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<string>? ScheduleIds { get; set; }
+
+        /// <summary>実行したときのスケジュールの名前（表示用）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ScheduleName { get; set; }
+
+        /// <summary>一部の設定だけを対象にしたスケジュールの実行か（ほかの設定の成否は、この回からは分からない）</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Partial { get; set; }
+
         /// <summary>ユーザーにより中止された</summary>
         public bool Cancelled { get; set; }
 

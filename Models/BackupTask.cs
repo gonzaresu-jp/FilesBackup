@@ -4,6 +4,13 @@ namespace FilesBackup.Models
 {
     public class BackupTask
     {
+        /// <summary>
+        /// この設定の識別子。スケジュールが対象の設定を指すのに使う（以前の版の設定では null。読み込むときに
+        /// <see cref="FilesBackup.Services.BackupTaskIds.Ensure"/> で補う）
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Id { get; set; }
+
         public string Source { get; set; } = "";
         public string Destination { get; set; } = "";
 

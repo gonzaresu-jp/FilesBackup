@@ -32,8 +32,8 @@ namespace FilesBackup
             if (Logger.CompactHistoryIfLarge())
                 MemoryTrimmer.Trim();   // 大きなファイルを読み込んだ分のメモリを返す
 
-            if (args.Length > 1 && args[1].Equals("auto", StringComparison.OrdinalIgnoreCase))
-                return RunAuto();
+            if (args.Length > 1 && args[1].Equals(AutoRunPolicy.AutoArg, StringComparison.OrdinalIgnoreCase))
+                return RunAuto(AutoRunPolicy.ParseScheduleId(args));
 
             if (args.Length > 2 && args[1].Equals(MakeIconArg, StringComparison.OrdinalIgnoreCase))
             {
@@ -143,13 +143,24 @@ namespace FilesBackup
         /// 利用者が不在でも止まらないよう、メッセージボックスは出さず通知とログだけにする。
         /// 失敗時は終了コード 1 を返し、タスク スケジューラの再試行に任せる。
         /// </summary>
-        private static int RunAuto()
+        /// <param name="scheduleId">起動されたスケジュール。null は以前の版が登録したタスクで、有効な設定をすべて実行する</param>
+        private static int RunAuto(string? scheduleId)
         {
-            using var runLock = RunLock.TryAcquire();
+            // スケジュールの指定が無ければ、実行中のバックアップが全設定を受け持つので飛ばす（以前の版と同じ）。
+            // 指定があれば対象が違うことがあるので、終わるのを待ってから実行する
+            using var runLock = scheduleId == null
+                ? RunLock.TryAcquire()
+                : AutoRunPolicy.WaitForRunLock(AutoRunPolicy.RunLockWait, TimeSpan.FromSeconds(5));
             if (!runLock.Acquired)
             {
                 Logger.Warn("自動バックアップをスキップしました（別のバックアップが実行中です）");
-                return 0;
+                if (scheduleId == null) return 0;
+
+                // 飛ばすと次の予定（毎月なら1か月先）まで実行されないので、終了コード 1 で再試行させ、知らせる
+                string message = L.T("別のバックアップが終わらないため、開始できませんでした");
+                AutoRunPolicy.TryRecordFailure(new TimeoutException(message), DateTime.Now, scheduleId);
+                NotifyAutoRun(L.T("自動バックアップに失敗しました"), message, ToolTipIcon.Error);
+                return 1;
             }
 
             int exitCode = 0;
@@ -161,7 +172,19 @@ namespace FilesBackup
             {
                 Logger.Info("=== 自動バックアップ開始 ===");
 
+                // 待っている間に設定が変わることがあるので、ロックを取ってから読む
                 var tasks = ConfigStore.LoadTasks();
+                var target = ScheduleTargets.Resolve(scheduleId, scheduleId == null ? null : ConfigStore.LoadSchedule(), tasks);
+                if (target.Status == ScheduleTargets.Status.Disabled)
+                {
+                    Logger.Warn($"無効なスケジュールのため実行しませんでした: {scheduleId}");
+                    return 0;
+                }
+                if (target.Status != ScheduleTargets.Status.Ok)
+                    return ReportUnusableSchedule(scheduleId!, target.Status);
+                if (target.MissingTasks > 0)
+                    Logger.Warn($"スケジュールの対象のうち {target.MissingTasks} 件は、もう設定に無いため除きました: {target.Scope!.Name}");
+
                 var manager = new BackupManager
                 {
                     Tasks = tasks,
@@ -177,7 +200,7 @@ namespace FilesBackup
 
                 using var cts = new CancellationTokenSource();
                 using var statusReporter = new BackupStatusReporter("auto", tasks.Count, cts);
-                var result = manager.ExecuteAllWithResult(ct: cts.Token, progress: statusReporter, trigger: "auto");
+                var result = manager.ExecuteAllWithResult(ct: cts.Token, progress: statusReporter, trigger: "auto", scope: target.Scope);
                 int postponed = result.TaskResults.Count(t => t.Status == "延期");
                 int failed = result.TaskResults.Count(t => AlertService.IsFailedStatus(t.Status) && t.Status != "延期");
 
@@ -226,10 +249,16 @@ namespace FilesBackup
                 exitCode = 1;
 
                 // 履歴に残さないと、下の失敗の確認が前回の成功を見て「正常」と判断し、メールも出ない
-                AutoRunPolicy.TryRecordFailure(ex, DateTime.Now);
+                AutoRunPolicy.TryRecordFailure(ex, DateTime.Now, scheduleId);
             }
 
-            // 失敗・しばらく成功していないときは、通知の内容をそちらにする（メールの設定があれば送る）
+            NotifyAutoRun(title, text, icon);
+            return exitCode;
+        }
+
+        /// <summary>自動実行の結果を通知する。失敗・しばらく成功していないときは、内容をそちらにする（メールの設定があれば送る）</summary>
+        private static void NotifyAutoRun(string title, string text, ToolTipIcon icon)
+        {
             try
             {
                 var notice = AlertService.CheckAndRecord(sendEmail: true);
@@ -245,6 +274,26 @@ namespace FilesBackup
                 Logger.Error("失敗の通知を確認できませんでした", ex);
             }
 
+            ShowAutoRunNotice(title, text, icon);
+        }
+
+        /// <summary>
+        /// 登録済みのタスクのスケジュールが設定に無い・対象の設定が残っていないときは、何もバックアップされない。
+        /// 気づけるよう、失敗として履歴に残して知らせる。やり直しても結果は同じなので、終了コードは 0（再試行させない）
+        /// </summary>
+        private static int ReportUnusableSchedule(string scheduleId, ScheduleTargets.Status status)
+        {
+            string message = status == ScheduleTargets.Status.NoTargets
+                ? L.T("スケジュールの対象の設定が、すべて削除されています。「スケジュール」で対象を選び直して保存してください。")
+                : L.T("起動されたスケジュールが設定にありません。「スケジュール」で内容を確認して、保存し直してください。");
+            Logger.Error($"自動バックアップを実行できませんでした（スケジュール: {scheduleId}）: {message}");
+            AutoRunPolicy.TryRecordFailure(new InvalidOperationException(message), DateTime.Now, scheduleId);
+            NotifyAutoRun(L.T("自動バックアップに失敗しました"), message, ToolTipIcon.Error);
+            return 0;
+        }
+
+        private static void ShowAutoRunNotice(string title, string text, ToolTipIcon icon)
+        {
             try
             {
                 using var appIcon = UI.Theme.CreateAppIcon();
@@ -260,8 +309,6 @@ namespace FilesBackup
                 Thread.Sleep(3000);
             }
             catch { }
-
-            return exitCode;
         }
     }
 }

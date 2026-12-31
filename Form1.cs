@@ -105,8 +105,7 @@ namespace FilesBackup
         private PageHeader scheduleHeader = null!;
         private ThemedLabel lblFrequency = null!, lblScheduleStatus = null!, lblLegacyTask = null!;
         private Card bannerLegacyTask = null!, bannerScheduleUnsaved = null!;
-        private ComboBox cmbHour = null!, cmbMinute = null!;
-        private RowPanel rowTime = null!, rowDays = null!;
+        private RowPanel rowDays = null!;
         private DayChips dayChips = null!;
         private ThemedLabel? lblHighestUnavailable;   // 最高特権を使えない版だけ
         private ToggleSwitch tglHighest = null!, tglAcOnly = null!, tglWake = null!, tglNotify = null!;
@@ -256,7 +255,6 @@ namespace FilesBackup
             {
                 _schedule = ConfigStore.LoadSchedule() ?? new ScheduleConfig
                 {
-                    Frequency = "毎日",
                     Time = new TimeSpan(12, 0, 0),
                     RunWithHighestPrivileges = false,   // 新規は標準権限
                     AcPowerOnly = true,
@@ -264,6 +262,9 @@ namespace FilesBackup
                 };
             }
             catch (Exception ex) { ShowError(L.T("スケジュールの読み込みに失敗しました"), ex); }
+            ScheduleEntries.Normalize(_schedule);
+            _scheduleIndex = 0;
+            _scheduleUiIndex = -1;
 
             _history = Logger.LoadHistory();
             _taskStatus = SchedulerService.GetStatus();
@@ -544,7 +545,7 @@ namespace FilesBackup
                 "backup" => "overview",
                 "history" => "all",
                 "restore" => _restoreTask >= 0 && _restoreTask < _tasks.Count ? $"task:{_restoreTask}" : FirstRestoreKey(),
-                "schedule" => _schedule.Frequency,
+                "schedule" => ScheduleSideKey,
                 "ignore" => "all",
                 "settings" => "general",
                 _ => "",
@@ -599,7 +600,9 @@ namespace FilesBackup
                 }
 
                 case "schedule":
-                    _sideKey = _schedule.Frequency;
+                    if (sideKey != null && sideKey.StartsWith("schedule:") && int.TryParse(sideKey[9..], out int scheduleIndex))
+                        _scheduleIndex = scheduleIndex;
+                    _sideKey = ScheduleSideKey;
                     LoadScheduleUi();
                     ShowView("schedule");
                     _ = RefreshTaskStatusAsync();   // 以前の版のアンインストールなど、アプリの外での変更を反映する
@@ -685,18 +688,14 @@ namespace FilesBackup
                 case "schedule":
                 {
                     var st = _taskStatus;
-                    side.SetEntries(L.T("スケジュール"), new[]
+                    side.SetEntries(L.T("スケジュール"), ScheduleSideEntries().Concat(new[]
                     {
-                        SideEntry.Header(L.T("実行頻度")),
-                        SideEntry.Item("毎日", Glyph.Repeat, L.T("毎日"), _scheduleDirty && _schedule.Frequency == "毎日" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
-                        SideEntry.Item("毎週", Glyph.Calendar, L.T("毎週"), _scheduleDirty && _schedule.Frequency == "毎週" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
-                        SideEntry.Item("起動時", Glyph.Power, L.T("サインイン時"), _scheduleDirty && _schedule.Frequency == "起動時" ? L.T("未保存") : "", countColor: _scheduleDirty ? Theme.Accent : null),
                         SideEntry.Separator(),
                         SideEntry.Header(L.T("登録状況")),
                         SideEntry.Info(Glyph.Clock, L.T("次回"), st?.NextRun?.ToString("MM/dd HH:mm") ?? "—"),
                         SideEntry.Info(Glyph.History, L.T("前回"), st?.LastRun?.ToString("MM/dd HH:mm") ?? "—"),
                         SideEntry.Info(Glyph.Shield, L.T("権限"), st is { Exists: true } ? L.T(st.RunLevel) : L.T("未登録")),
-                    }, _schedule.Frequency);
+                    }), _sideKey);
                     break;
                 }
 
@@ -747,7 +746,7 @@ namespace FilesBackup
                 case "backup":
                     if (key == "add-task")
                     {
-                        _tasks.Add(new BackupTask());
+                        _tasks.Add(new BackupTask { Id = BackupTaskIds.New() });
                         MarkTasksDirty();
                         Navigate("backup", $"task:{_tasks.Count - 1}");
                         inSrc.Box.Focus();
@@ -767,13 +766,8 @@ namespace FilesBackup
                     break;
 
                 case "schedule":
-                    if (key is "毎日" or "毎週" or "起動時" && _schedule.Frequency != key)
-                    {
-                        _schedule.Frequency = key;
-                        MarkScheduleDirty();
-                        LoadScheduleUi();
-                        RefreshSide();
-                    }
+                    if (key == "add-schedule") AddSchedule();
+                    else if (key.StartsWith("schedule:")) Navigate("schedule", key);
                     break;
 
                 case "ignore":
@@ -925,7 +919,7 @@ namespace FilesBackup
             }
 
             tileNext.Value = _taskStatus?.NextRun?.ToString("MM/dd HH:mm") ?? "—";
-            tileNext.Sub = _taskStatus is { Exists: true } ? ScheduleSummary(_schedule) : L.T("スケジュール未登録");
+            tileNext.Sub = _taskStatus is { Exists: true } ? ScheduleEntries.Summary(_schedule) : L.T("スケジュール未登録");
         }
 
         private void tglMirror_CheckedChanged(object? sender, EventArgs e)
@@ -1292,6 +1286,8 @@ namespace FilesBackup
                 BackupManager.ResolveSharedVersionPolicies(_tasks, _options, out var versionConflicts, out _);
                 string text = L.T("設定を保存しました。");
                 if (removed) text += "\n" + L.T("（空の設定・重複した設定は保存しませんでした）");
+                if (_taskStatus is { Exists: true } && ScheduleCoverageNote() is string coverage)
+                    text += "\n\n" + coverage;
                 if (conflicts.Count > 0)
                     text += "\n\n" + L.T("次の設定にはミラーモード（削除）を適用しません:") + "\n" + string.Join("\n", conflicts);
                 if (versionConflicts.Count > 0)
@@ -1462,7 +1458,7 @@ namespace FilesBackup
             SetTaskRunButtonsEnabled(enabled);
         }
 
-        private async Task RunBackupAsync(bool dryRun, int? targetTaskIndex = null, bool skipUnsavedCheck = false)
+        private async Task RunBackupAsync(bool dryRun, int? targetTaskIndex = null, bool skipUnsavedCheck = false, BackupScope? scope = null)
         {
             if (_backupRunning || _startingBackup) return;
             if (BlockIfRestoringOrArchiving()) return;
@@ -1493,7 +1489,7 @@ namespace FilesBackup
 
                 if (!dryRun)
                 {
-                    var report = await Task.Run(() => manager.Validate(targetTaskIndex));
+                    var report = await Task.Run(() => manager.Validate(targetTaskIndex, scope));
                     if (report.Errors.Count > 0)
                     {
                         var answer = MessageBox.Show(
@@ -1547,7 +1543,7 @@ namespace FilesBackup
 
             try
             {
-                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual", targetTaskIndex));
+                result = await Task.Run(() => manager.ExecuteAllWithResult(token, progressReporter, dryRun, "manual", targetTaskIndex, scope));
             }
             catch (Exception ex)
             {
@@ -2121,6 +2117,7 @@ namespace FilesBackup
             sb.AppendLine(L.F("日時: {0:yyyy/MM/dd HH:mm:ss}（{1}）", h.Timestamp, TriggerLabel(h.Trigger)));
             sb.AppendLine(L.F("所要時間: {0}", FormatDuration(h.Duration)));
             sb.AppendLine(L.F("コピー: {0:N0} 件（{1}）　スキップ: {2:N0} 件　削除: {3:N0} 件　エラー: {4:N0} 件", h.FilesCopied, FormatBytes(h.BytesCopied), h.FilesSkipped, h.FilesDeleted, h.Errors));
+            if (!string.IsNullOrEmpty(h.ScheduleName)) sb.AppendLine(L.F("スケジュール: {0}", h.ScheduleName));
             if (h.Cancelled) sb.AppendLine(L.T("※ 途中で中止されました"));
             sb.AppendLine();
 
@@ -2199,22 +2196,12 @@ namespace FilesBackup
             bannerScheduleUnsaved.Visible = _scheduleDirty;
             page.Controls.Add(bannerScheduleUnsaved);
 
-            var timing = new Card(L.T("実行のタイミング"), L.T("実行頻度は左の一覧で選びます"));
-            lblFrequency = Label("", ThemedLabel.Style.Body, 24);
-            cmbHour = Combo(Enumerable.Range(0, 24).Select(h => h.ToString("00")), 80);
-            cmbMinute = Combo(Enumerable.Range(0, 60).Select(m => m.ToString("00")), 80);
-            rowTime = new RowPanel { Height = S(38), BackColor = Theme.Card };
-            var colon = Label(":", width: 14);
-            colon.AutoEllipsis = false;
-            colon.TextAlign = ContentAlignment.MiddleCenter;
-            rowTime.AddLeft(Label(L.T("時刻"), width: 60)).AddLeft(cmbHour).AddLeft(colon).AddLeft(cmbMinute);
-            dayChips = new DayChips { Height = S(40), Width = S(7 * 48) };
-            rowDays = new RowPanel { Height = S(44), BackColor = Theme.Card };
-            rowDays.AddLeft(Label(L.T("曜日"), width: 60)).AddLeft(dayChips);
-            timing.Add(lblFrequency, rowTime, rowDays);
-            page.Controls.Add(timing);
+            _scheduleUiIndex = -1;
+            page.Controls.Add(BuildScheduleIdentityCard());
+            page.Controls.Add(BuildScheduleTimingCard());
+            page.Controls.Add(BuildScheduleTargetsCard());
 
-            var conditions = new Card(L.T("実行の条件"));
+            var conditions = new Card(L.T("実行の条件"), L.T("すべてのスケジュールに共通です"));
             tglHighest = Toggle(L.T("最高特権で実行する"), L.T("管理者権限が必要なフォルダがある場合だけオンにします（登録に管理者権限が必要）"));
             tglAcOnly = Toggle(L.T("AC電源に接続している時だけ実行する"));
             tglWake = Toggle(L.T("スリープ中なら、スリープを解除して実行する"));
@@ -2237,18 +2224,17 @@ namespace FilesBackup
             btnUnregisterSchedule = Btn(L.T("スケジュールを解除"), Glyph.Delete, ButtonKind.Danger, (s, e) => UnregisterSchedule());
             var actions = new RowPanel { Height = S(40), BackColor = Theme.Surface };
             actions.AddRight(btnSaveSchedule);
-            actions.AddLeft(btnUnregisterSchedule);
+            btnDeleteSchedule = Btn(L.T("このスケジュールを削除"), Glyph.Delete, click: (s, e) => DeleteSchedule());
+            actions.AddLeft(btnDeleteSchedule).AddLeft(btnUnregisterSchedule);
             page.Controls.Add(actions);
 
             var status = new Card(L.T("登録状況"));
             lblScheduleStatus = Label("", ThemedLabel.Style.Body, AppEdition.CanRunTaskHighest ? 74 : 96);   // Store 版は最高特権の案内の分だけ高くする
+            lblScheduleStatus.SizeChanged += (s, e) => FitScheduleStatusLabel();
             status.Add(lblScheduleStatus);
             page.Controls.Add(status);
 
             EventHandler dirty = (s, e) => { if (!_loading) { CaptureScheduleUi(); MarkScheduleDirty(); } };
-            cmbHour.SelectedIndexChanged += dirty;
-            cmbMinute.SelectedIndexChanged += dirty;
-            dayChips.SelectionChanged += dirty;
             tglHighest.CheckedChanged += dirty;
             tglAcOnly.CheckedChanged += dirty;
             tglWake.CheckedChanged += dirty;
@@ -2262,17 +2248,7 @@ namespace FilesBackup
             _loading = true;
             try
             {
-                lblFrequency.Text = _schedule.Frequency switch
-                {
-                    "毎週" => L.T("毎週、選んだ曜日に実行します"),
-                    "起動時" => L.T("サインイン時に実行します"),
-                    _ => L.T("毎日、決まった時刻に実行します"),
-                };
-                cmbHour.SelectedIndex = Math.Clamp(_schedule.Time.Hours, 0, 23);
-                cmbMinute.SelectedIndex = Math.Clamp(_schedule.Time.Minutes, 0, 59);
-                rowTime.Enabled = _schedule.Frequency != "起動時";
-                rowDays.Visible = _schedule.Frequency == "毎週";
-                dayChips.SetSelected(_schedule.DaysOfWeek ?? new List<DayOfWeek>());
+                LoadScheduleEntryUi();
                 tglHighest.Checked = _schedule.EffectiveHighest;
                 tglAcOnly.Checked = _schedule.AcPowerOnly;
                 tglWake.Checked = _schedule.WakeToRun;
@@ -2291,9 +2267,8 @@ namespace FilesBackup
         /// <summary>画面の内容を _schedule に書き戻す（テーマ切替で画面を作り直す前にも呼ぶ）</summary>
         private void CaptureScheduleUi()
         {
-            if (cmbHour == null || cmbHour.IsDisposed || cmbHour.SelectedIndex < 0) return;
-            _schedule.Time = new TimeSpan(cmbHour.SelectedIndex, Math.Max(0, cmbMinute.SelectedIndex), 0);
-            _schedule.DaysOfWeek = _schedule.Frequency == "毎週" ? dayChips.Selected.OrderBy(d => d).ToList() : null;
+            if (_scheduleUiIndex < 0 || tglAcOnly == null || tglAcOnly.IsDisposed) return;   // まだ画面に読み込んでいない
+            CaptureScheduleEntryUi();
             // 最高特権を使えない版では、保存するまで以前の設定の値を残す（ConfigStore.SaveSchedule で false にする）
             if (AppEdition.CanRunTaskHighest) _schedule.RunWithHighestPrivileges = tglHighest.Checked;
             _schedule.AcPowerOnly = tglAcOnly.Checked;
@@ -2312,13 +2287,12 @@ namespace FilesBackup
         private bool SaveSchedule(bool showMessage = true)
         {
             CaptureScheduleUi();
-            if (_schedule.Frequency == "毎週" && (_schedule.DaysOfWeek == null || _schedule.DaysOfWeek.Count == 0))
-            {
-                MessageBox.Show(L.T("曜日を1つ以上選んでください。"), L.T("入力エラー"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return false;
-            }
-            return RegisterSchedule(_schedule, showMessage: showMessage);
+            return CheckAndRegisterSchedule(showMessage);
         }
+
+        private bool CheckAndRegisterSchedule(bool showMessage) =>
+            RemoveMissingTargets() && ValidateSchedules() && EnsureScheduleTargetsSaved() &&
+            RegisterSchedule(_schedule, showMessage: showMessage);
 
         private bool RegisterSchedule(ScheduleConfig config, bool showMessage, bool overwriteOtherUsersTask = false)
         {
@@ -2337,6 +2311,7 @@ namespace FilesBackup
                 SchedulerService.Register(config, PackageInfo.LaunchPath, overwriteOtherUsersTask);
                 ConfigStore.SaveSchedule(config);
                 _scheduleDirty = false;
+                if (_page == "schedule") LoadScheduleUi();   // 時刻の重複を除いて並べ直した内容を表示する
                 RefreshScheduleStatus();
                 string done = L.T("スケジュールを保存し、タスクに登録しました。");
                 if (_taskStatus != null && SchedulerService.LegacyTaskWarning(_taskStatus) is string legacyWarning)
@@ -2431,6 +2406,8 @@ namespace FilesBackup
                 }
 
                 string message = L.F("タスク スケジューラの自動実行（{0}）を削除します。\n時刻などの設定は残るので、「スケジュールを保存」でもう一度登録できます。", status.TaskName ?? SchedulerService.TaskName);
+                if (status.Schedules is { Count: > 1 } all)
+                    message += "\n\n" + L.F("登録されているスケジュール {0} 件をすべて解除します。", all.Count);
                 if (!string.IsNullOrEmpty(status.OtherUserOwner))
                     message += "\n\n" + L.F("※ 別のユーザー（{0}）が登録したタスクです。削除すると、そのユーザーの自動バックアップも動かなくなります。", status.OtherUserOwner);
                 if (MessageBox.Show(message, L.T("スケジュールを解除"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
@@ -2485,6 +2462,9 @@ namespace FilesBackup
                 sb.AppendLine(L.F("登録済み（{0}）　次回: {1}　前回: {2}", L.T(status.RunLevel), FormatDate(status.NextRun), FormatDate(status.LastRun)));
                 foreach (string note in SchedulerService.StatusNotes(status))
                     sb.AppendLine(note);
+                if (!_scheduleDirty)
+                    foreach (string note in SchedulerService.ScheduleMismatchNotes(status, _schedule))
+                        sb.AppendLine(note);
             }
             if (!PackageInfo.LaunchPathExists)
                 sb.AppendLine(L.T("※ アプリ実行エイリアスが見つかりません。Windows の「設定」→「アプリ」→「詳細設定」→「アプリ実行エイリアス」で FilesBackup をオンにしてください"));
@@ -2494,8 +2474,19 @@ namespace FilesBackup
                 sb.AppendLine(L.F("最後のバックアップ: {0:yyyy/MM/dd HH:mm}（{1}、コピー {2:N0} 件、エラー {3:N0} 件）", last.Timestamp, TriggerLabel(last.Trigger), last.FilesCopied, last.Errors));
 
             lblScheduleStatus.Text = sb.ToString().TrimEnd();
+            FitScheduleStatusLabel();
             if (btnUnregisterSchedule != null && !btnUnregisterSchedule.IsDisposed)
                 btnUnregisterSchedule.Enabled = status.Exists || !string.IsNullOrEmpty(status.Error);
+        }
+
+        /// <summary>注意書きが多くても切れないように、必要なら登録状況の高さを広げる</summary>
+        private void FitScheduleStatusLabel()
+        {
+            if (lblScheduleStatus.IsDisposed) return;
+            int height = TextRenderer.MeasureText(lblScheduleStatus.Text, lblScheduleStatus.Font, new Size(Math.Max(1, lblScheduleStatus.Width), int.MaxValue),
+                TextFormatFlags.WordBreak).Height + S(6);
+            height = Math.Max(height, S(AppEdition.CanRunTaskHighest ? 74 : 96));
+            if (lblScheduleStatus.Height != height) lblScheduleStatus.Height = height;
         }
 
         /// <summary>警告の全文が見えるように、文言と幅に合わせて高さを決める</summary>
@@ -2506,22 +2497,6 @@ namespace FilesBackup
                 TextFormatFlags.WordBreak).Height + S(6);
             if (lblLegacyTask.Height != height) lblLegacyTask.Height = height;
         }
-
-        private static string ScheduleSummary(ScheduleConfig s)
-        {
-            string time = $"{s.Time.Hours:00}:{s.Time.Minutes:00}";
-            return s.Frequency switch
-            {
-                "毎週" => L.F("毎週 {0} {1}", string.Join(L.IsEnglish ? ", " : "・", (s.DaysOfWeek ?? new()).OrderBy(d => d).Select(DayName)), time),
-                "起動時" => L.T("サインイン時"),
-                _ => L.F("毎日 {0}", time),
-            };
-        }
-
-        /// <summary>曜日の短い名前（英語では Sun・Mon …）。手で書き換えた設定などの範囲外の値は "?"</summary>
-        private static string DayName(DayOfWeek d) =>
-            !Enum.IsDefined(d) ? "?" :
-            L.IsEnglish ? System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.AbbreviatedDayNames[(int)d] : "日月火水木金土"[(int)d].ToString();
 
         private static string FormatDate(DateTime? value) => value?.ToString("yyyy/MM/dd HH:mm") ?? "—";
 
@@ -3446,7 +3421,7 @@ namespace FilesBackup
                 L.T("次の設定で、現在の設定を上書きします。よろしいですか？\n\n") +
                 L.F("・バックアップ設定: {0} 件\n", bundle.Tasks.Count) +
                 L.F("・除外設定: {0} 件\n", ignoreCount) +
-                L.F("・スケジュール: {0}\n", bundle.Schedule == null ? L.T("含まれていません（現在の設定のまま）") : ScheduleSummary(bundle.Schedule)) +
+                L.F("・スケジュール: {0}\n", bundle.Schedule == null ? L.T("含まれていません（現在の設定のまま）") : ScheduleEntries.Summary(bundle.Schedule)) +
                 L.F("・ミラーモード: {0}\n", mirrorSummary) +
                 L.F("（エクスポート日時: {0:yyyy/MM/dd HH:mm}）", bundle.ExportedAt);
 
@@ -3470,11 +3445,15 @@ namespace FilesBackup
             ResetRestoreView();   // 設定が入れ替わったので、復元画面は読み込み直す
             BuildUi();
 
-            if (bundle.Schedule != null &&
+            // スケジュールを含まないファイルでは、今のスケジュールが、入れ替わる前の設定を対象に指していることがある
+            if (ScheduleCoverageNote() is string coverage)
+                MessageBox.Show(coverage, L.T("インポート"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+            if (bundle.Schedule != null && Schedules.Any(e => e.Enabled) &&
                 MessageBox.Show(L.T("読み込んだスケジュールをタスク スケジューラに登録しますか？"), L.T("インポート"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                RegisterSchedule(_schedule, showMessage: true);
+                CheckAndRegisterSchedule(showMessage: true);
             }
             else
             {
@@ -3558,7 +3537,7 @@ namespace FilesBackup
                 try
                 {
                     var alert = ConfigStore.LoadAlert();
-                    ApplyHealth(AlertService.Evaluate(_history, alert, DateTime.Now), alert.NotifyOnFailure);
+                    ApplyHealth(AlertService.EvaluateSaved(_history, alert, DateTime.Now), alert.NotifyOnFailure);
                 }
                 catch (Exception ex) { Logger.Warn($"言語の切り替え後に状態を更新できませんでした: {ex.Message}"); }
             }
@@ -3797,30 +3776,39 @@ namespace FilesBackup
                 if (!taskStatus.Exists) return;
 
                 DateTime savedAt = File.GetLastWriteTime(AppPaths.ScheduleConfigPath);
-                var missed = SchedulerService.FindMissedRun(cfg, _history, DateTime.Now, savedAt);
-                if (missed == null || RunLock.IsBackupRunning()) return;
+                var missedRuns = SchedulerService.FindMissedRuns(cfg, _history, DateTime.Now, savedAt);
+                // 対象の設定が残っていないスケジュールは、今すぐ実行しても何もできない（スケジュールの画面で知らせる）
+                var withoutTargets = ScheduleTargets.WithoutTargets(cfg, ConfigStore.LoadTasks()).Select(e => e.Id).ToHashSet();
+                missedRuns.RemoveAll(m => withoutTargets.Contains(m.Entry.Id));
+                missedRuns.RemoveAll(m => !SchedulerService.IsRegistered(taskStatus, m.Entry));
+                if (missedRuns.Count == 0 || RunLock.IsBackupRunning()) return;
+                var missed = missedRuns.Max(m => m.Scheduled);
+
+                // 実行されていないスケジュールの対象だけを実行する
+                var scope = ScheduleTargets.Combine(missedRuns.Select(m => m.Entry).ToList());
+                string missedName = ScheduleEntries.Of(cfg).Count > 1 ? "\n" + L.F("スケジュール: {0}", scope.Name) : "";
 
                 async void RunNow()
                 {
                     ShowWindow();
                     Navigate("backup", "overview");
-                    await RunBackupAsync(dryRun: false);
+                    await RunBackupAsync(dryRun: false, scope: scope);
                 }
 
                 if (!Visible)
                 {
                     // トレイ常駐中は通知で知らせ、クリックされたら実行する
                     ShowBalloon(L.T("予定のバックアップが実行されていません"),
-                        L.F("{0:MM/dd HH:mm} の予定が実行されていません。クリックすると今すぐ実行します。", missed),
+                        L.F("{0:MM/dd HH:mm} の予定が実行されていません。クリックすると今すぐ実行します。", missed) + missedName,
                         ToolTipIcon.Warning, RunNow);
                     return;
                 }
 
-                if (MessageBox.Show(L.F("{0:yyyy/MM/dd HH:mm} に予定されていたバックアップが実行されていません。\n今すぐ実行しますか？", missed),
+                if (MessageBox.Show(L.F("{0:yyyy/MM/dd HH:mm} に予定されていたバックアップが実行されていません。\n今すぐ実行しますか？", missed) + missedName,
                         L.T("予定のバックアップ"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     Navigate("backup", "overview");
-                    await RunBackupAsync(dryRun: false);
+                    await RunBackupAsync(dryRun: false, scope: scope);
                 }
             }
             catch (Exception ex)

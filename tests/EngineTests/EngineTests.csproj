@@ -39,6 +39,7 @@
     <Compile Include="Program.ResultDetail.cs" />
     <Compile Include="Program.IgnoreGuardAndPresets.cs" />
     <Compile Include="Program.RestoreBrowser.cs" />
+    <Compile Include="Program.Schedules.cs" />
   </ItemGroup>
 
 </Project>
