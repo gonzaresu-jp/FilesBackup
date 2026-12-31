@@ -42,7 +42,6 @@ namespace FilesBackup.Services
             d["手動実行"] = "Manual runs";
             d["結果"] = "Result";
             d["要確認"] = "Needs attention";
-            d["実行頻度"] = "Frequency";
             d["毎日"] = "Daily";
             d["毎週"] = "Weekly";
             d["サインイン時"] = "At sign-in";

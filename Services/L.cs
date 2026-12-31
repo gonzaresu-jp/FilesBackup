@@ -26,6 +26,7 @@ namespace FilesBackup.Services
             RegisterForm1Second(En);
             RegisterFeatures(En);
             RegisterServices(En);
+            RegisterSchedules(En);
             RegisterCommon(En);
         }
 
@@ -34,6 +35,7 @@ namespace FilesBackup.Services
         static partial void RegisterForm1Second(Dictionary<string, string> d);
         static partial void RegisterFeatures(Dictionary<string, string> d);
         static partial void RegisterServices(Dictionary<string, string> d);
+        static partial void RegisterSchedules(Dictionary<string, string> d);
         static partial void RegisterCommon(Dictionary<string, string> d);
 
         /// <summary>言語を決める。setting は "auto"（Windows の表示言語に合わせる）・"ja"・"en"</summary>

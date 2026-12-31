@@ -153,6 +153,16 @@ internal static partial class Program
             ("#71 除外マッチャー回帰：ミラー保護・世代フォルダコピー元・ドライブ直下テスト", IgnoreMatcherRegressions),
             ("#72 復元画面のフィルタ・ソート純粋関数", RestoreFilterAndSortPure),
             ("#72 復元画面の配下検索・上限・キャンセル・世代変更ファイル一覧", RestoreSearchAndVersionFlat),
+            ("#74 複数スケジュール：以前の設定の移行（同じ時刻・対象・タスク名）", ScheduleLegacyMigration),
+            ("#74 複数スケジュール：以前の版が登録したタスクは全設定を実行する", ScheduleLegacyTaskRunsEverything),
+            ("#74 複数スケジュール：複数時刻・毎週・毎月のトリガーと検証", ScheduleTriggersAndValidation),
+            ("#74 複数スケジュール：自動実行の対象の設定", ScheduleTargetSelection),
+            ("#74 複数スケジュール：設定とスケジュールの識別子", ScheduleTaskIdentifiers),
+            ("#74 複数スケジュール：登録・削除・失敗時の復旧", ScheduleRegistrationPlan),
+            ("#74 複数スケジュール：取りこぼし判定と履歴の保持", ScheduleMissedRunsAndHistory),
+            ("#74 複数スケジュール：失敗と停止の判定", ScheduleHealthPerSchedule),
+            ("#74 複数スケジュール：同時刻の起動は順番に実行する", ScheduleWaitsForRunningBackup),
+            ("#74 複数スケジュール：インポート/エクスポートの互換", ScheduleBundleCompatibility),
         };
 
         foreach (var (name, body) in tests)
@@ -669,6 +679,7 @@ internal static partial class Program
     {
         Logger.SaveHistory(new List<BackupResult>());
         ConfigStore.SaveAlert(config);
+        File.Delete(AppPaths.ScheduleConfigPath);   // 予定の間隔も判定に使うので、ほかのテストが残した設定を読まないようにする
         string state = AppPaths.AlertStatePath;
         if (Directory.Exists(state)) Directory.Delete(state, true);
         if (File.Exists(state)) File.Delete(state);
@@ -913,6 +924,27 @@ internal static partial class Program
 
             SchedulerService.Register(onStart, exe, taskName: name);   // 自分のタスクの上書きは確認なしで通る
             Check(SchedulerService.GetStatus(name).Exists, "自分が登録したタスクは、そのまま上書きできる");
+
+            // 登録に失敗したときに元へ戻す処理（RegisterXml）で、ログオンの種類とトリガーが変わらない
+            using (var ts = new TaskService())
+            {
+                var registry = new SchedulerService.WindowsTaskRegistry(ts);
+                string original = registry.ReadXml(name)!;
+                bool Restored()
+                {
+                    using var task = ts.FindTask(name);
+                    return task != null && task.Xml == original && task.Definition.Principal.LogonType == TaskLogonType.InteractiveToken &&
+                           task.Definition.Triggers.Count == 1 && task.Definition.Triggers[0] is LogonTrigger;
+                }
+                registry.Delete(name);
+                registry.RegisterXml(name, original);
+                Check(Restored(), "削除したタスクを元に戻しても、InteractiveToken・サインイン時のトリガーを含む定義が変わらない");
+
+                SchedulerService.Register(new ScheduleConfig { Frequency = "毎日", Time = new TimeSpan(3, 0, 0), RunWithHighestPrivileges = false }, exe, taskName: name);
+                Check(registry.ReadXml(name) != original, "元に戻す前は、別の内容で上書きされている");
+                registry.RegisterXml(name, original);
+                Check(Restored(), "上書きしたタスクも、元の定義に戻せる");
+            }
 
             Check(SchedulerService.Unregister(name), "解除するとタスクを削除する");
             Check(!SchedulerService.GetStatus(name).Exists, "解除後は未登録になる");

@@ -8,7 +8,7 @@ FilesBackup is an app for **backing up folders on a Windows PC on a schedule**.
 
 It copies only new and changed files from a source to a destination (incremental copy).
 A file is copied when the source is newer (the modified times differ by more than 2 seconds) or when the sizes differ. If the sizes differ, the destination is overwritten even when it is newer (with versioning on, the overwritten file is kept as a previous version).
-It registers with Windows Task Scheduler so backups can run daily, weekly or at sign-in.
+It registers with Windows Task Scheduler so backups can run daily, weekly, monthly or at sign-in. Different jobs can run on different schedules, and a schedule can run several times a day.
 
 The app is available in **English and Japanese**. Switch the language in Settings → General → Language. By default it follows the Windows display language.
 
@@ -74,9 +74,17 @@ There are light and dark modes (toggle with the button at the bottom left; at st
 
 ![Schedule](docs/schedule.png)
 
-- Choose how often (daily, weekly, at sign-in) and at what time, then **Save schedule** to register it with Task Scheduler.
+- Choose how often (daily, weekly, monthly, at sign-in) and at what time, then **Save schedule** to register it with Task Scheduler.
   "At sign-in" runs every time you sign in (it cannot run before sign-in, when Windows starts).
-- **Remove schedule** deletes the registered task (your time and other settings are kept).
+- **Multiple schedules**: click **Add schedule** on the left to create as many as you need. Each has its own name, on/off switch, frequency, times and jobs (for example, "Photos" daily at 12:00 and 21:00, "NAS" every Sunday, and "Everything" on the last day of each month).
+- **Several times a day**: click **Add time** to give one schedule up to 24 times.
+- **Monthly**: pick one or more dates, and/or the last day of the month. Days 29–31 are skipped in months that don't have them; to run on the final day of every month, choose the last day.
+- **Jobs to run**: choose all jobs (including ones you add later) or only the ones you select. Disabled jobs never run either way. The page tells you when an enabled job isn't covered by any enabled schedule.
+- If your schedules run less often than the "no successful backup" period (3 days by default), such as weekly or monthly only, you are not alerted until the next scheduled run is overdue.
+- If several schedules start at the same time, they run one after another (each waits up to 12 hours for the previous backup to finish).
+- The power, wake, privilege and missed-run settings are shared by all schedules.
+- Settings from earlier versions, which had a single schedule, carry over as the first schedule (covering all jobs). The task that is already registered also keeps running at the same time for the same jobs, even if you don't save again.
+- **Remove schedule** deletes all registered tasks (your time and other settings are kept).
 - The task name (`FilesBackupAutoTask_<your user SID>`) is per user. If the earlier shared `FilesBackupAutoTask` task still exists for you and starts the same executable as the FilesBackup you are using, saving migrates to the new name and removes the old task (another user's task is left untouched).
   If it starts a different executable (such as an earlier version you haven't uninstalled), the old task remains after saving. The app shows a warning while it remains; uninstall the earlier version, or delete `FilesBackupAutoTask` in Task Scheduler.
 - You can choose **Run only on AC power**, **Wake the computer to run** and **Run with highest privileges** (off by default; GitHub version only, the Microsoft Store version always uses standard privileges).
@@ -84,7 +92,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   The app also tells you about missed runs when you open it, and lets you run the backup right there.
 - If a scheduled run ends abnormally, it is retried every 15 minutes, up to 3 times.
 - Shows the registration status (next and last run, privileges) and the result of the last backup.
-- The Task Scheduler task is named **FilesBackupAutoTask_<your user SID>**. It starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (unpackaged versions start the exe directly).
+- One Task Scheduler task is registered for each enabled schedule. The first is named **FilesBackupAutoTask_<your user SID>**; schedules you add have `_<id>` appended. Each task starts the app through the app execution alias `%LocalAppData%\Microsoft\WindowsApps\FilesBackup.exe` (unpackaged versions start the exe directly).
 
 ### Exclusions
 
@@ -244,7 +252,7 @@ There are light and dark modes (toggle with the button at the bottom left; at st
   - the copy didn't finish because of insufficient space, cancellation or a lost connection
 - With versioning on, files are kept for the retention period before being overwritten or deleted by mirror mode (if you set a size limit, the oldest versions beyond it are deleted).
 - Jobs whose drive or NAS can't be reached are postponed, so the history isn't flooded with errors.
-- Scheduled and manual runs never run at the same time.
+- Scheduled and manual runs never run at the same time. A scheduled run waits (up to 12 hours) for another backup to finish before it starts.
 
 ## Settings files
 
@@ -271,7 +279,7 @@ Click **Switch to this user's data folder** in Settings → Data location to cop
 | --- | --- |
 | `backup_config.json` | Backup jobs (list of sources and destinations) |
 | `ignore_config.json` | Exclusions (`Paths`, `Extensions`, `Patterns`, `FolderNames`) |
-| `schedule_config.json` | Schedule |
+| `schedule_config.json` | Schedules (`Schedules` is the list; the top-level `Frequency`, `Time` and `DaysOfWeek` are a copy of the first one so that earlier versions can still read it) |
 | `options_config.json` | Mirror mode, parallel copies, hash comparison, hidden files, links, versioning, renaming, online-only files, verification after copying, snapshots, speed limit and periodic check |
 | `alert_config.json` | Notification and email settings (the password is encrypted with DPAPI and not included in exports) |
 | `archive_config.json` | Encrypted archive settings (the password is encrypted with DPAPI and not included in exports) |
@@ -284,11 +292,12 @@ Settings → Export settings saves all settings to a single JSON file.
 
 ```jsonc
 {
-  "SchemaVersion": 1,                       // Format version (currently 1)
+  "SchemaVersion": 2,                       // Format version (currently 2; 1 can also be imported)
   "ExportedAt": "2026-11-26T22:00:00+09:00",
   "AppVersion": "2.0.0.0",
   "Tasks": [                                // Run from top to bottom
     {
+      "Id": "3f9a1c20",                     // Job ID (optional; referenced by TaskIds in schedules)
       "Source": "E:\\",
       "Destination": "Z:\\",
       "Archive": false,                     // Also save as an encrypted ZIP
@@ -308,9 +317,29 @@ Settings → Export settings saves all settings to a single JSON file.
     "FolderNames": [".git"]                 // Folder names
   },
   "Schedule": {                             // Optional (if omitted, the current schedule is kept)
-    "Frequency": "毎週",                    // 毎日 (daily) / 毎週 (weekly) / 起動時 (at sign-in); the values are always written in Japanese
+    "Frequency": "毎週",                    // Copy of the first schedule (read only when Schedules is missing)
     "Time": "17:17:00",
     "DaysOfWeek": [0, 3],                   // 0 = Sunday … 6 = Saturday (for weekly)
+    "Schedules": [                          // List of schedules
+      {
+        "Id": "default",                    // Lowercase letters and digits; must be unique
+        "Name": "NAS twice a week",         // Display name (if empty, the frequency and time are shown)
+        "Enabled": true,
+        "Frequency": "毎週",                // 毎日 (daily) / 毎週 (weekly) / 毎月 (monthly) / 起動時 (at sign-in); the values are always written in Japanese
+        "Times": ["17:17:00"],              // Up to 24 times
+        "DaysOfWeek": [0, 3],
+        "TaskIds": ["3f9a1c20"]             // IDs of the jobs to run (if omitted, all jobs)
+      },
+      {
+        "Id": "5b07de41",
+        "Name": "",
+        "Enabled": true,
+        "Frequency": "毎月",
+        "Times": ["09:00:00", "21:00:00"],
+        "DaysOfMonth": [1, 15],             // Dates (for monthly)
+        "LastDayOfMonth": true              // Also run on the last day of the month (defaults to false)
+      }
+    ],
     "RunWithHighestPrivileges": false,      // The Microsoft Store version always uses standard privileges and saves false
     "AcPowerOnly": true,
     "WakeToRun": false,
@@ -334,6 +363,8 @@ Settings → Export settings saves all settings to a single JSON file.
   }
 }
 ```
+
+If the first schedule is the only one, it is enabled, it is daily, weekly or at sign-in with a single time, and it covers all jobs, the file is written with `SchemaVersion` 1 so earlier versions can import it. Otherwise it is 2 and earlier versions refuse it, which keeps them from importing only part of your schedules.
 
 On import, the format version and dangerous settings (such as a destination inside the source) are checked before anything is overwritten.
 
@@ -371,7 +402,7 @@ Follow these steps in order.
 
 ## Uninstallation
 
-Before uninstalling, click **Remove schedule** in Schedule to turn off the automatic run (or delete the **FilesBackupAutoTask_<your user SID>** task in Task Scheduler; if an earlier shared **FilesBackupAutoTask** task is still there, delete that too).
+Before uninstalling, click **Remove schedule** in Schedule to turn off the automatic run (or, in Task Scheduler, delete the **FilesBackupAutoTask_<your user SID>** task and every task with the same name followed by `_<id>`; if an earlier shared **FilesBackupAutoTask** task is still there, delete that too).
 The Microsoft Store version can't remove this task when it is uninstalled, so a leftover task would keep failing.
 
 Then uninstall **FilesBackup** from Windows Settings → Apps → Installed apps.

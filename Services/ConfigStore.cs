@@ -22,11 +22,30 @@ namespace FilesBackup.Services
 
         // ---- 個別の設定 ----
 
-        public static List<BackupTask> LoadTasks() =>
-            Read<List<BackupTask>>(AppPaths.BackupConfigPath) ?? new();
+        public static List<BackupTask> LoadTasks()
+        {
+            var tasks = Read<List<BackupTask>>(AppPaths.BackupConfigPath) ?? new();
+            BackupTaskIds.Ensure(tasks);
+            return tasks;
+        }
 
-        public static void SaveTasks(List<BackupTask> tasks) =>
+        public static void SaveTasks(List<BackupTask> tasks)
+        {
+            AppPaths.EnsureConfigWritable(AppPaths.BackupConfigPath);   // 保存できないなら、渡された設定も書き換えない
+            BackupTaskIds.Ensure(tasks);
             Write(AppPaths.BackupConfigPath, tasks);
+        }
+
+        /// <summary>
+        /// 以前の版の設定に補った識別子を、ファイルにも残す（既にあれば何もしない）。
+        /// スケジュールの対象を選んだ後で、コピー元・コピー先を変えても、同じ設定を指し続けるため
+        /// </summary>
+        public static void PersistTaskIds()
+        {
+            var saved = Read<List<BackupTask>>(AppPaths.BackupConfigPath);
+            if (saved != null && saved.Any(t => t != null && string.IsNullOrWhiteSpace(t.Id)))
+                SaveTasks(saved);
+        }
 
         /// <summary>
         /// 保存する設定を整える。空の設定・コピー元とコピー先が同じもの・重複を除き、残りは全項目（Archive・ScheduledTime を含む）を複製する
@@ -51,14 +70,17 @@ namespace FilesBackup.Services
         public static void SaveIgnore(IgnoreConfig config) =>
             Write(AppPaths.IgnoreConfigPath, config.Normalize());
 
+        /// <summary>スケジュールの設定。以前の版の形式（スケジュールが1つだけ）なら、読み込むときに移行する（ファイルは書き換えない）</summary>
         public static ScheduleConfig? LoadSchedule() =>
-            Read<ScheduleConfig>(AppPaths.ScheduleConfigPath);
+            Read<ScheduleConfig>(AppPaths.ScheduleConfigPath) is { } config ? ScheduleEntries.Normalize(config) : null;
 
         public static void SaveSchedule(ScheduleConfig config)
         {
             AppPaths.EnsureConfigWritable(AppPaths.ScheduleConfigPath);   // 保存できないなら、渡された設定も書き換えない
             // 最高特権を使えない版では、以前の版の設定（null・true）を引き継いでいても、実際の登録内容（標準権限）に合わせて残す
             if (!AppEdition.CanRunTaskHighest) config.RunWithHighestPrivileges = false;
+            ScheduleEntries.Normalize(config);
+            ScheduleEntries.WriteLegacyFields(config);
             Write(AppPaths.ScheduleConfigPath, config);
         }
 
@@ -131,16 +153,24 @@ namespace FilesBackup.Services
 
         // ---- インポート/エクスポート ----
 
-        public static SettingsBundle CreateBundle() => new()
+        public static SettingsBundle CreateBundle()
         {
-            SchemaVersion = SettingsBundle.CurrentSchemaVersion,
-            ExportedAt = DateTime.Now,
-            AppVersion = typeof(ConfigStore).Assembly.GetName().Version?.ToString() ?? "",
-            Tasks = LoadTasks(),
-            Ignore = LoadIgnore(),
-            Schedule = LoadSchedule(),
-            Options = LoadOptions(),
-        };
+            var schedule = LoadSchedule();
+            // 以前の版は直下の値を読むので、Schedules だけを手で書き換えたファイルでも、内容を合わせて書き出す
+            if (schedule != null) ScheduleEntries.WriteLegacyFields(schedule);
+            return new()
+            {
+                // 以前の版が、読めないスケジュールを黙って落として取り込まないよう、必要なときだけ新しい形式にする
+                SchemaVersion = schedule == null || ScheduleEntries.FitsLegacyFormat(schedule)
+                    ? SettingsBundle.LegacySchemaVersion : SettingsBundle.CurrentSchemaVersion,
+                ExportedAt = DateTime.Now,
+                AppVersion = typeof(ConfigStore).Assembly.GetName().Version?.ToString() ?? "",
+                Tasks = LoadTasks(),
+                Ignore = LoadIgnore(),
+                Schedule = schedule,
+                Options = LoadOptions(),
+            };
+        }
 
         public static void Export(string path) => Write(path, CreateBundle());
 
@@ -164,24 +194,27 @@ namespace FilesBackup.Services
             if (errors.Count > 0)
                 throw new InvalidDataException(L.T("危険な設定が含まれているため読み込めません。") + "\n" + string.Join("\n", errors));
 
-            if (bundle.Schedule != null && FindScheduleError(bundle.Schedule) is string scheduleError)
-                throw new InvalidDataException(L.T("スケジュールの設定が正しくないため読み込めません。") + "\n" + scheduleError);
+            BackupTaskIds.Ensure(bundle.Tasks);
+            if (bundle.Schedule != null)
+            {
+                ScheduleEntries.Normalize(bundle.Schedule);
+                if (FindScheduleError(bundle.Schedule) is string scheduleError)
+                    throw new InvalidDataException(L.T("スケジュールの設定が正しくないため読み込めません。") + "\n" + scheduleError);
+            }
 
             return bundle;
         }
 
-        /// <summary>画面で選べない（表示・登録で失敗する）スケジュールの値か。正しければ null</summary>
+        /// <summary>画面で選べない（表示・登録で失敗する）スケジュールの値か。正しければ null。複数あるときは、どのスケジュールかも書く</summary>
         public static string? FindScheduleError(ScheduleConfig schedule)
         {
-            if (schedule.Frequency is not ("毎日" or "毎週" or "起動時"))
-                return L.F("実行頻度が正しくありません: {0}", schedule.Frequency);
-            if (schedule.Time < TimeSpan.Zero || schedule.Time >= TimeSpan.FromDays(1))
-                return L.F("時刻が正しくありません: {0}", schedule.Time);
-            var badDays = schedule.DaysOfWeek?.Where(d => !Enum.IsDefined(d)).Select(d => (int)d).ToList();
-            if (badDays is { Count: > 0 })
-                return L.F("曜日が正しくありません: {0}", string.Join(", ", badDays));
-            if (schedule.Frequency == "毎週" && (schedule.DaysOfWeek == null || schedule.DaysOfWeek.Count == 0))
-                return L.T("毎週の実行に曜日がありません");
+            var entries = ScheduleEntries.Of(schedule);
+            foreach (var entry in entries)
+            {
+                // 無効なスケジュールは登録しないので、入力の途中（曜日が無いなど）でも構わない
+                if (!entry.Enabled || ScheduleEntries.FindError(entry) is not string error) continue;
+                return entries.Count > 1 ? L.F("{0}: {1}", ScheduleEntries.DisplayName(entry), error) : error;
+            }
             return null;
         }
 

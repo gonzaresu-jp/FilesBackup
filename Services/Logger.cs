@@ -9,6 +9,7 @@ namespace FilesBackup.Services
     {
         private const int LogRetentionDays = 30;        // ログの保持日数
         private const int MaxHistoryEntries = 100;      // 履歴の最大件数
+        private const int MaxOldScheduleEntries = 20;   // 最大件数とは別に残す、スケジュールごとの最後の実行の数
         private const int MaxErrorMessagesPerEntry = 100; // 1回分の履歴に残すエラー数（多すぎると履歴が肥大化する）
         // データフォルダごとの名前（管理者運用モードでは、別のセッションのプロセスとも共有する）と、以前の版の名前の両方を取る。
         // テストで差し替える
@@ -181,13 +182,54 @@ namespace FilesBackup.Services
             WithHistoryLock(write: true, () => SaveHistoryCore(history));
         }
 
+        /// <summary>
+        /// 履歴を最大件数までにする。1日に何回も実行するスケジュールがあると、月に1回のスケジュールの記録がすぐに押し出されて
+        /// 「実行されていない」と誤って知らせてしまうため、押し出される分のうち、スケジュールごとに最後の1回は残す。
+        /// 全設定の実行より前の記録は、その実行がすべてを受け持つので残さない（解消した失敗だけが残って、また知らせないように）
+        /// </summary>
+        internal static List<BackupResult> TrimHistory(List<BackupResult> history)
+        {
+            if (history.Count <= MaxHistoryEntries) return history;
+
+            int cut = history.Count - MaxHistoryEntries;
+            var seen = history.Skip(cut).Where(h => !h.Cancelled).SelectMany(h => h.ScheduleIds ?? new())
+                              .ToHashSet(StringComparer.Ordinal);
+            var kept = new SortedSet<int>();
+            bool covered = history.Skip(cut).Any(CoversAllSchedules);
+            for (int i = cut - 1; i >= 0 && !covered && kept.Count < MaxOldScheduleEntries; i--)
+            {
+                var h = history[i];
+                int before = seen.Count;
+                if (!h.Cancelled && h.ScheduleIds != null) seen.UnionWith(h.ScheduleIds);
+                covered = CoversAllSchedules(h);
+                if (seen.Count > before || covered) kept.Add(i);
+            }
+
+            // 残した回の失敗を後の実行（単体実行など）が解消していたら、その記録も残す
+            foreach (int i in kept.ToList())
+                foreach (var failure in history[i].TaskResults.Where(t => AlertService.IsFailedStatus(t.Status) || t.Errors > 0))
+                {
+                    // ファイルごとのエラーを失敗とみなすかは通知の設定によるので、エラーの無い回を優先し、無ければエラーのある回を残す
+                    int Resolver(bool countFileErrors) =>
+                        history.FindLastIndex(cut - 1, cut - 1 - i, h => AlertService.Supersedes(h, failure, countFileErrors));
+                    int resolved = Resolver(countFileErrors: true);
+                    if (resolved < 0) resolved = Resolver(countFileErrors: false);
+                    if (resolved > i) kept.Add(resolved);
+                }
+
+            return kept.Select(i => history[i]).Concat(history.Skip(cut)).ToList();
+        }
+
+        /// <summary>すべてのスケジュールの分を受け持つ、全設定の実行か（始める前に止まった回・すべて無効だった回は除く）</summary>
+        private static bool CoversAllSchedules(BackupResult h) =>
+            !h.Cancelled && !h.SingleTask && !h.Partial && !AlertService.IsNotStarted(h) && !AlertService.IsAllDisabledSkip(h);
+
         private static bool SaveHistoryCore(List<BackupResult> history)
         {
             try
             {
                 Directory.CreateDirectory(AppPaths.DataDir);
-                if (history.Count > MaxHistoryEntries)
-                    history = history.TakeLast(MaxHistoryEntries).ToList();
+                history = TrimHistory(history);
 
                 foreach (var h in history)
                 {

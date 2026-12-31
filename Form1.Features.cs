@@ -43,7 +43,7 @@ namespace FilesBackup
                 {
                     var n = AlertService.CheckAndRecord(sendEmail: true);
                     var cfg = ConfigStore.LoadAlert();
-                    var h = AlertService.Evaluate(Logger.LoadHistory(), cfg, DateTime.Now);
+                    var h = AlertService.EvaluateSaved(Logger.LoadHistory(), cfg, DateTime.Now);
                     return (h, n, cfg);
                 });
                 if (IsDisposed) return;
@@ -313,7 +313,7 @@ namespace FilesBackup
 
             void ShowHealth()
             {
-                var h = _health ?? AlertService.Evaluate(_history, cfg, DateTime.Now);
+                var h = _health ?? AlertService.EvaluateSaved(_history, cfg, DateTime.Now);
                 lblHealth.Text = h.Level == AlertService.Level.Ok
                     ? L.F("現在の状態: 正常（最後に成功: {0}）", h.LastSuccess.HasValue ? h.LastSuccess.Value.ToString("yyyy/MM/dd HH:mm") : L.T("なし"))
                     : L.F("現在の状態: 要確認 - {0}", h.Title);
