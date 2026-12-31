@@ -7,6 +7,8 @@ FilesBackup の主な変更を記録します。形式は
 
 ## [Unreleased]
 
+## [3.1.0]
+
 ### 追加
 
 - 手動バックアップ完了・プレビュー結果と履歴詳細のダイアログを改善した。スクロール・テキスト選択に加えて「全文コピー」「ログを開く／この日のログを開く」ボタンを備え、該当日のログが無い場合は案内を表示する。エラーが多い回は先頭にフォルダ別・エラー種別の件数サマリーを表示し、エラーが発生したフォルダをその場から「除外設定に追加」（未保存状態に追加・重複防止）できるようにした（#73）
@@ -230,7 +232,8 @@ FilesBackup の主な変更を記録します。形式は
 
 - 初回公開。フォルダの差分コピー、タスク スケジューラへの登録、除外設定
 
-[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/gonzaresu-jp/FilesBackup/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.6.0...v3.0.0
 [2.6.0]: https://github.com/gonzaresu-jp/FilesBackup/compare/v2.5.0...v2.6.0

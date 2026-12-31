@@ -47,15 +47,15 @@ FilesBackup は、Windows PC のフォルダを定期的にバックアップす
 フォルダを定期的に差分バックアップ。NAS・世代管理・復元・失敗の通知に対応した、シンプルな Windows 用バックアップ アプリです。
 ```
 
-### このバージョンの新機能 (What's new in this version) — 3.0.1
+### このバージョンの新機能 (What's new in this version) — 3.1.0
 
 ```
-不具合の修正と、スケジュール・通知の改善です。
-・スケジュールの「PC の起動時」を「サインイン時」に改めました。以前の版で「PC の起動時」を使っていた場合は、「スケジュールを保存」をもう一度押してください
-・スケジュール画面に「スケジュールを解除」を追加しました
-・失敗の通知メールを送れなかったときは、あとで送り直すようにしました
-・コピーの途中で失敗・中止しても、既存のバックアップや前の版が壊れないようにしました
-・ミラーモード、暗号化アーカイブ、復元、除外設定などの不具合を修正しました
+新機能の追加と使い勝手の改善、不具合の修正です。
+・バックアップ設定ごとに有効/無効の切り替え、単体実行・プレビュー、ミラー・世代管理・ハッシュ比較の個別設定ができるようになりました
+・世代管理（前の版）に容量の上限を設定できるようになり、次回容量不足になりそうなときは事前に知らせるようにしました
+・復元画面に検索・ソートと変更ファイル一覧の表示を追加し、結果・履歴詳細ダイアログで全文コピー・ログを開く・エラーフォルダの除外追加ができるようになりました
+・除外設定のプリセット・パステスト・未保存の確認、ドラッグ＆ドロップ、コピー先の空き容量表示、完了後のスリープ／シャットダウンに対応しました
+・失敗通知メールの SSL/TLS（ポート 465）対応、ユーザーごとのスケジュール登録、Store 版での管理者昇格の廃止、ネットワークドライブや権限まわりの修正を行いました
 ```
 
 ### 製品の機能 (Product features, up to 7, each ≤ 200 chars)
@@ -116,15 +116,15 @@ Note: don't rely on a single tool for important data. Mirror mode deletes files 
 Scheduled incremental folder backups for Windows, with NAS support, versioning and restore, and failure notifications.
 ```
 
-### What's new in this version — 3.0.1
+### What's new in this version — 3.1.0
 
 ```
-Bug fixes and improvements to schedules and notifications.
-- The "At PC startup" schedule is now "At sign-in". If you used "At PC startup" in an earlier version, click "Save schedule" again
-- Added "Remove schedule" to the Schedule page
-- Failure notification emails that could not be sent are now retried later
-- A failed or cancelled copy no longer damages existing backups or previous versions
-- Fixed issues in mirror mode, encrypted archives, restore, exclusions and more
+New features, usability improvements, and bug fixes.
+- Enable or disable individual backup sets, run or preview a single set, and override mirror mode, versioning, and hash comparison per set
+- Added a size limit for previous versions (versioning) and early warnings when disk space is likely to run out on the next run
+- Added search, sorting, and a changed-files view to Restore, and improved result/history dialogs with copy all, open log, and quick exclusion of error folders
+- Added exclusion presets, path testing, unsaved-change prompts, drag-and-drop, destination free space display, and optional sleep/shutdown after manual backup
+- Added SSL/TLS (port 465) for failure notification emails, per-user scheduled tasks, removed elevation in the Store edition, and fixed network drive and permission issues
 ```
 
 ### Product features (up to 7, each ≤ 200 chars)
