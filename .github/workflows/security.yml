@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   security:
-    uses: gonzaresu-jp/ci-templates/.github/workflows/security.yml@679b49b570ae645bc3db313adcfdf87aeb707d8f # v1.1.1
+    uses: gonzaresu-jp/ci-templates/.github/workflows/security.yml@eeb306c8515ab304bd3162eede3d319d16501553 # v1.2.0
     with:
       profile: auto
       # high: 新規の high 以上の所見（gitleaks の秘密混入を含む）で PR を失敗させる。
